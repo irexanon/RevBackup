@@ -1,0 +1,925 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PhoneCallback
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.data.engine.LocalNativeEngine
+import com.example.data.model.*
+import com.example.ui.components.*
+import com.example.ui.theme.LocalVaultColors
+import com.example.ui.theme.MonoFontFamily
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AppBackupRulesSheet(
+    overview: EnvironmentOverview,
+    config: AppEngineConfig,
+    presets: List<BackupPreset>,
+    onUpdateConfig: ((AppEngineConfig) -> AppEngineConfig) -> Unit,
+    onSavePreset: (String, List<String>) -> Unit,
+    onDeletePreset: (String) -> Unit,
+    onOpenSpoofPkgDialog: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val vault = LocalVaultColors.current
+    var newPresetName by remember { mutableStateOf("") }
+    var newPresetItems by remember { mutableStateOf(setOf("apk", "data", "permissions")) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 640.dp)
+                .padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("App backups & rules", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text(
+                        "Default mode, compression, presets, retention & restore behavior",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            // Default Backup Mode (VD-Backup parity)
+            item {
+                VaultCard(contentPadding = PaddingValues(16.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Default backup mode", style = MaterialTheme.typography.titleSmall)
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            val modes = listOf("full" to "Full", "snapshot" to "Snapshot", "mirror" to "Mirror")
+                            modes.forEachIndexed { idx, (key, lbl) ->
+                                SegmentedButton(
+                                    selected = config.defaultBackupMode == key,
+                                    onClick = { onUpdateConfig { it.copy(defaultBackupMode = key) } },
+                                    shape = SegmentedButtonDefaults.itemShape(idx, modes.size)
+                                ) { Text(lbl, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                            }
+                        }
+
+                        Text("Compression level", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 4.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(CompressionCodec.entries) { codec ->
+                                FilterChip(
+                                    selected = config.compression.equals(codec.apiKey, ignoreCase = true),
+                                    onClick = { onUpdateConfig { it.copy(compression = codec.apiKey) } },
+                                    label = { Text(codec.label) }
+                                )
+                            }
+                        }
+
+                        Text("Cloud transfer network", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 4.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val policies = listOf("any" to "Wi-Fi & Mobile", "wifi" to "Wi-Fi only", "mobile" to "Mobile only", "off" to "Offline only")
+                            items(policies) { (k, lbl) ->
+                                FilterChip(
+                                    selected = config.networkPolicy == k,
+                                    onClick = { onUpdateConfig { it.copy(networkPolicy = k) } },
+                                    label = { Text(lbl) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Named Backup Presets (VD-Backup parity)
+            item {
+                VaultCard(contentPadding = PaddingValues(16.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Backup presets", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Named sets of items you can apply in one tap when backing up apps.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        presets.forEach { preset ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(preset.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        preset.items.joinToString(" · ") { it.uppercase() },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                IconButton(onClick = { onDeletePreset(preset.id) }) {
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete preset", tint = vault.danger)
+                                }
+                            }
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        OutlinedTextField(
+                            value = newPresetName,
+                            onValueChange = { newPresetName = it },
+                            label = { Text("New preset name") },
+                            placeholder = { Text("e.g. Banking Light") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val itemChoices = listOf(
+                                "apk" to "APK",
+                                "data" to "Data",
+                                "data_de" to "Protected",
+                                "external" to "External",
+                                "obb" to "OBB",
+                                "media" to "Media",
+                                "permissions" to "Perms",
+                                "profiles" to "ART Profiles"
+                            )
+                            items(itemChoices) { (k, lbl) ->
+                                val selected = newPresetItems.contains(k)
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        newPresetItems = if (selected) newPresetItems - k else newPresetItems + k
+                                    },
+                                    label = { Text(lbl) }
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                onSavePreset(newPresetName, newPresetItems.toList())
+                                newPresetName = ""
+                            },
+                            enabled = newPresetName.isNotBlank() && newPresetItems.isNotEmpty(),
+                            shape = CircleShape,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Add preset")
+                        }
+                    }
+                }
+            }
+
+            // Behavior & Safety Rules
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    ConnectedGroupItem(
+                        title = "Verify backups automatically",
+                        subtitle = "Validate SHA-256 manifest after every archive",
+                        icon = Icons.Rounded.Verified,
+                        iconBg = vault.verifiedContainer,
+                        iconTint = vault.onVerifiedContainer,
+                        position = ConnectedGroupPosition.TOP,
+                        trailing = {
+                            RevBackupSwitch(
+                                checked = config.verifyByDefault,
+                                onCheckedChange = { v -> onUpdateConfig { it.copy(verifyByDefault = v) } }
+                            )
+                        }
+                    )
+                    ConnectedGroupItem(
+                        title = "Thermal cooldown pause",
+                        subtitle = "Pause briefly between apps if device runs hot",
+                        icon = Icons.Rounded.Thermostat,
+                        iconBg = vault.warningContainer,
+                        iconTint = vault.onWarningContainer,
+                        position = ConnectedGroupPosition.MIDDLE,
+                        trailing = {
+                            RevBackupSwitch(
+                                checked = config.thermalThrottle,
+                                onCheckedChange = { v -> onUpdateConfig { it.copy(thermalThrottle = v) } }
+                            )
+                        }
+                    )
+                    ConnectedGroupItem(
+                        title = "Check free space first",
+                        subtitle = "Preflight storage check before starting batch runs",
+                        icon = Icons.Rounded.SdStorage,
+                        iconBg = MaterialTheme.colorScheme.secondaryContainer,
+                        iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        position = ConnectedGroupPosition.MIDDLE,
+                        trailing = {
+                            RevBackupSwitch(
+                                checked = config.spacePreflight,
+                                onCheckedChange = { v -> onUpdateConfig { it.copy(spacePreflight = v) } }
+                            )
+                        }
+                    )
+                    ConnectedGroupItem(
+                        title = "Keep local copy on cloud uploads",
+                        subtitle = "Retain an on-device copy after uploading remotely",
+                        icon = Icons.Rounded.CopyAll,
+                        iconBg = MaterialTheme.colorScheme.primaryContainer,
+                        iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        position = ConnectedGroupPosition.MIDDLE,
+                        trailing = {
+                            RevBackupSwitch(
+                                checked = config.localCopy,
+                                onCheckedChange = { v -> onUpdateConfig { it.copy(localCopy = v) } }
+                            )
+                        }
+                    )
+                    ConnectedGroupItem(
+                        title = "Auto-prune manual backups",
+                        subtitle = "Apply 'Keep last ${config.autoBackupKeep}' to manual runs too",
+                        icon = Icons.Rounded.AutoDelete,
+                        iconBg = MaterialTheme.colorScheme.tertiaryContainer,
+                        iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                        position = if (overview.isRooted) ConnectedGroupPosition.MIDDLE else ConnectedGroupPosition.BOTTOM,
+                        trailing = {
+                            RevBackupSwitch(
+                                checked = config.manualKeep,
+                                onCheckedChange = { v -> onUpdateConfig { it.copy(manualKeep = v) } }
+                            )
+                        }
+                    )
+
+                    if (overview.isRooted) {
+                        ConnectedGroupItem(
+                            title = "Set Play Store as install source",
+                            subtitle = "Link restored apps to ${config.spoofInstallerPkg} (tap to edit)",
+                            icon = Icons.Rounded.Shop,
+                            iconBg = vault.verifiedContainer,
+                            iconTint = vault.onVerifiedContainer,
+                            position = ConnectedGroupPosition.MIDDLE,
+                            onClick = onOpenSpoofPkgDialog,
+                            trailing = {
+                                RevBackupSwitch(
+                                    checked = config.spoofInstallerDefault,
+                                    onCheckedChange = { v -> onUpdateConfig { it.copy(spoofInstallerDefault = v) } }
+                                )
+                            }
+                        )
+                        ConnectedGroupItem(
+                            title = "Auto-backup on install & update",
+                            subtitle = "Save newly updated apps automatically (keep ${config.autoBackupKeep})",
+                            icon = Icons.Rounded.AutoMode,
+                            iconBg = MaterialTheme.colorScheme.secondaryContainer,
+                            iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            position = ConnectedGroupPosition.MIDDLE,
+                            trailing = {
+                                RevBackupSwitch(
+                                    checked = config.autoBackupOnInstall,
+                                    onCheckedChange = { v -> onUpdateConfig { it.copy(autoBackupOnInstall = v) } }
+                                )
+                            }
+                        )
+                        ConnectedGroupItem(
+                            title = "Include app cache folders",
+                            subtitle = "Back up temporary cache directories too",
+                            icon = Icons.Rounded.Cached,
+                            iconBg = vault.warningContainer,
+                            iconTint = vault.onWarningContainer,
+                            position = ConnectedGroupPosition.MIDDLE,
+                            trailing = {
+                                RevBackupSwitch(
+                                    checked = config.includeCache,
+                                    onCheckedChange = { v -> onUpdateConfig { it.copy(includeCache = v) } }
+                                )
+                            }
+                        )
+                        ConnectedGroupItem(
+                            title = "Reopen app after single backup",
+                            subtitle = "Relaunch foreground app paused for snapshot",
+                            icon = Icons.Rounded.Replay,
+                            iconBg = MaterialTheme.colorScheme.primaryContainer,
+                            iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            position = ConnectedGroupPosition.MIDDLE,
+                            trailing = {
+                                RevBackupSwitch(
+                                    checked = config.relaunchApps,
+                                    onCheckedChange = { v -> onUpdateConfig { it.copy(relaunchApps = v) } }
+                                )
+                            }
+                        )
+                        ConnectedGroupItem(
+                            title = "Include Device ID (SSAID) by default",
+                            subtitle = "Opt-in: rewrites app SSAID on restore (reboot required)",
+                            icon = Icons.Rounded.Fingerprint,
+                            iconBg = vault.dangerContainer,
+                            iconTint = vault.onDangerContainer,
+                            position = ConnectedGroupPosition.MIDDLE,
+                            trailing = {
+                                RevBackupSwitch(
+                                    checked = config.includeSsaidDefault,
+                                    onCheckedChange = { v -> onUpdateConfig { it.copy(includeSsaidDefault = v) } }
+                                )
+                            }
+                        )
+                        ConnectedGroupItem(
+                            title = "Include per-app network policy",
+                            subtitle = "Opt-in: preserves ROM deny-network firewall flags",
+                            icon = Icons.Rounded.Policy,
+                            iconBg = MaterialTheme.colorScheme.tertiaryContainer,
+                            iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                            position = ConnectedGroupPosition.BOTTOM,
+                            trailing = {
+                                RevBackupSwitch(
+                                    checked = config.includeNetpolicyDefault,
+                                    onCheckedChange = { v -> onUpdateConfig { it.copy(includeNetpolicyDefault = v) } }
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun EncryptionStrategySheet(
+    isRooted: Boolean,
+    config: AppEngineConfig,
+    globalPassSet: Boolean,
+    onUpdateConfig: ((AppEngineConfig) -> AppEngineConfig) -> Unit,
+    onOpenPassphraseDialog: () -> Unit,
+    onGenerateKeypair: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val vault = LocalVaultColors.current
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text("Encryption & password strategy", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Text(
+                "Uses standard portable age / AES-256-GCM encryption so archives can also be decrypted on desktop.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                if (isRooted) {
+                    ConnectedGroupItem(
+                        title = "Encrypt app data by default",
+                        subtitle = "Protect /data/data & databases before writing",
+                        icon = Icons.Rounded.EnhancedEncryption,
+                        iconBg = vault.verifiedContainer,
+                        iconTint = vault.onVerifiedContainer,
+                        position = ConnectedGroupPosition.TOP,
+                        trailing = {
+                            RevBackupSwitch(
+                                checked = config.encryptDataDefault,
+                                onCheckedChange = { v -> onUpdateConfig { it.copy(encryptDataDefault = v) } }
+                            )
+                        }
+                    )
+                }
+                ConnectedGroupItem(
+                    title = "Encrypt APK packages by default",
+                    subtitle = "Encrypt base and split APK archives too",
+                    icon = Icons.Rounded.Lock,
+                    iconBg = MaterialTheme.colorScheme.primaryContainer,
+                    iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    position = if (isRooted) ConnectedGroupPosition.MIDDLE else ConnectedGroupPosition.TOP,
+                    trailing = {
+                        RevBackupSwitch(
+                            checked = config.encryptApkDefault,
+                            onCheckedChange = { v -> onUpdateConfig { it.copy(encryptApkDefault = v) } }
+                        )
+                    }
+                )
+                ConnectedGroupItem(
+                    title = "Master default passphrase",
+                    subtitle = if (globalPassSet) "Saved securely on device · Tap to change or clear" else "Optional: encrypt/unlock automatically without retyping",
+                    icon = Icons.Rounded.Password,
+                    iconBg = vault.warningContainer,
+                    iconTint = vault.onWarningContainer,
+                    position = ConnectedGroupPosition.MIDDLE,
+                    onClick = onOpenPassphraseDialog
+                )
+                ConnectedGroupItem(
+                    title = "Device age keypair",
+                    subtitle = if (config.hasAgeKeypair) config.agePublicKey.take(36) + "…" else "Generate portable X25519 age keypair",
+                    icon = Icons.Rounded.VpnKey,
+                    iconBg = MaterialTheme.colorScheme.secondaryContainer,
+                    iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    position = ConnectedGroupPosition.BOTTOM,
+                    onClick = onGenerateKeypair
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ManageSpaceSheet(
+    overview: EnvironmentOverview,
+    config: AppEngineConfig,
+    susfsHintDismissed: Boolean,
+    onDismissSusfsHint: () -> Unit,
+    onRunMaintenance: (String) -> Unit,
+    onWipeCredentials: () -> Unit,
+    onResetData: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val vault = LocalVaultColors.current
+    val total = overview.totalStorageBytes.coerceAtLeast(1L)
+    val used = (overview.totalStorageBytes - overview.freeStorageBytes).coerceAtLeast(0L)
+    val usedPct = ((used.toDouble() / total.toDouble()) * 100).toInt().coerceIn(0, 100)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text("Manage backup space", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+
+            VaultCard(contentPadding = PaddingValues(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            LocalNativeEngine.formatBytes(overview.backupsSizeBytes),
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            "${overview.backupInstances} app snapshots · ${overview.pathBackupsCount} folder archives",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            "${LocalNativeEngine.formatBytes(overview.freeStorageBytes)} free on device",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = vault.verified
+                        )
+                    }
+                    StorageRingGauge(
+                        progress = usedPct / 100f,
+                        centerLabel = "$usedPct%",
+                        subLabel = "Used",
+                        size = 68.dp
+                    )
+                }
+            }
+
+            // VD-Backup SUSFS stealth path recommendation
+            if (overview.isRooted && !susfsHintDismissed) {
+                FriendlyInfoBanner(
+                    icon = Icons.Rounded.VisibilityOff,
+                    title = "Tip: Hide backup folder with SUSFS",
+                    subtitle = "Add ${config.backupsDir} to sus_path in your KernelSU/SUSFS manager so banking apps cannot detect local backups.",
+                    tint = vault.warning,
+                    actionLabel = "Got it",
+                    onAction = onDismissSusfsHint
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                if (overview.isRooted) {
+                    ConnectedGroupItem(
+                        title = "Fix backup folder visibility",
+                        subtitle = "Repair permissions & media visibility across profiles",
+                        icon = Icons.Rounded.FolderShared,
+                        iconBg = MaterialTheme.colorScheme.secondaryContainer,
+                        iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        position = ConnectedGroupPosition.TOP,
+                        onClick = { onRunMaintenance("sanitize") }
+                    )
+                }
+                ConnectedGroupItem(
+                    title = "Clear temporary staging files",
+                    subtitle = "Clean leftover files from interrupted backup runs",
+                    icon = Icons.Rounded.CleaningServices,
+                    iconBg = vault.warningContainer,
+                    iconTint = vault.onWarningContainer,
+                    position = if (overview.isRooted) ConnectedGroupPosition.MIDDLE else ConnectedGroupPosition.TOP,
+                    onClick = { onRunMaintenance("boot-sweep") }
+                )
+                ConnectedGroupItem(
+                    title = "Wipe saved passwords & keys",
+                    subtitle = "Clears remote passwords & device key; keeps all backups",
+                    icon = Icons.Rounded.KeyOff,
+                    iconBg = vault.dangerContainer,
+                    iconTint = vault.onDangerContainer,
+                    position = ConnectedGroupPosition.MIDDLE,
+                    onClick = onWipeCredentials
+                )
+                ConnectedGroupItem(
+                    title = "Reset RevBackup data",
+                    subtitle = "Reset settings or permanently delete all local backups",
+                    icon = Icons.Rounded.RestartAlt,
+                    iconBg = vault.dangerContainer,
+                    iconTint = vault.onDangerContainer,
+                    position = ConnectedGroupPosition.BOTTOM,
+                    onClick = onResetData
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MessagesBackupSettingsSheet(
+    includeMms: Boolean,
+    includeRcs: Boolean,
+    portableJson: Boolean,
+    maxCount: Int,
+    encrypt: Boolean,
+    isRooted: Boolean,
+    onSave: (includeMms: Boolean, includeRcs: Boolean, portableJson: Boolean, maxCount: Int, encrypt: Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val vault = LocalVaultColors.current
+    var mms by remember(includeMms) { mutableStateOf(includeMms) }
+    var rcs by remember(includeRcs) { mutableStateOf(includeRcs) }
+    var json by remember(portableJson) { mutableStateOf(portableJson) }
+    var limit by remember(maxCount) { mutableStateOf(maxCount) }
+    var enc by remember(encrypt) { mutableStateOf(encrypt) }
+
+    fun persist() = onSave(mms, rcs, json, limit, enc)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 620.dp)
+                .padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Messages backup settings",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Configure SMS/MMS/RCS payload, message retention limits & encryption",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (!isRooted) {
+                item {
+                    FriendlyInfoBanner(
+                        icon = Icons.Rounded.AdminPanelSettings,
+                        title = "Root required for full MMS/RCS databases",
+                        subtitle = "Standard mode exports portable SMS JSON where permitted; root unlocks raw Telephony & RCS databases.",
+                        tint = vault.warning
+                    )
+                }
+            }
+
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    ConnectedGroupItem(
+                        title = "Include MMS media attachments",
+                        subtitle = "Save photos, audio clips, and group MMS payloads",
+                        icon = Icons.Rounded.PermMedia,
+                        iconBg = vault.verifiedContainer,
+                        iconTint = vault.onVerifiedContainer,
+                        position = ConnectedGroupPosition.TOP,
+                        trailing = {
+                            RevBackupSwitch(
+                                checked = mms,
+                                onCheckedChange = { mms = it; persist() }
+                            )
+                        }
+                    )
+                    ConnectedGroupItem(
+                        title = "Include RCS chats (Root)",
+                        subtitle = "Back up Google Messages RCS database tables",
+                        icon = Icons.Rounded.Forum,
+                        iconBg = MaterialTheme.colorScheme.primaryContainer,
+                        iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        position = ConnectedGroupPosition.MIDDLE,
+                        trailing = {
+                            RevBackupSwitch(
+                                checked = rcs,
+                                onCheckedChange = { rcs = it; persist() }
+                            )
+                        }
+                    )
+                    ConnectedGroupItem(
+                        title = "Portable JSON mirror",
+                        subtitle = "Also save human-readable JSON for cross-ROM restore",
+                        icon = Icons.Rounded.DataObject,
+                        iconBg = MaterialTheme.colorScheme.secondaryContainer,
+                        iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        position = ConnectedGroupPosition.MIDDLE,
+                        trailing = {
+                            RevBackupSwitch(
+                                checked = json,
+                                onCheckedChange = { json = it; persist() }
+                            )
+                        }
+                    )
+                    ConnectedGroupItem(
+                        title = "Encrypt message backups",
+                        subtitle = "Protect message archives with your default password",
+                        icon = Icons.Rounded.Lock,
+                        iconBg = vault.warningContainer,
+                        iconTint = vault.onWarningContainer,
+                        position = ConnectedGroupPosition.BOTTOM,
+                        trailing = {
+                            RevBackupSwitch(
+                                checked = enc,
+                                onCheckedChange = { enc = it; persist() }
+                            )
+                        }
+                    )
+                }
+            }
+
+            item {
+                VaultCard(contentPadding = PaddingValues(16.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Message backup limit", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Limit how many most-recent messages are stored per backup run.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val limits = listOf(0 to "All messages", 1000 to "Last 1,000", 5000 to "Last 5,000", 10000 to "Last 10,000")
+                            items(limits) { (count, label) ->
+                                FilterChip(
+                                    selected = limit == count,
+                                    onClick = { limit = count; persist() },
+                                    label = { Text(label) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CallLogsBackupSettingsSheet(
+    maxCount: Int,
+    includeBlocked: Boolean,
+    encrypt: Boolean,
+    onSave: (maxCount: Int, includeBlocked: Boolean, encrypt: Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val vault = LocalVaultColors.current
+    var limit by remember(maxCount) { mutableStateOf(maxCount) }
+    var blocked by remember(includeBlocked) { mutableStateOf(includeBlocked) }
+    var enc by remember(encrypt) { mutableStateOf(encrypt) }
+
+    fun persist() = onSave(limit, blocked, enc)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 560.dp)
+                .padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Call logs backup settings",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Configure call history entry limits, blocked numbers & encryption",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            item {
+                VaultCard(contentPadding = PaddingValues(16.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Call history retention limit", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val limits = listOf(0 to "All calls", 500 to "Last 500", 1000 to "Last 1,000", 5000 to "Last 5,000")
+                            items(limits) { (count, label) ->
+                                FilterChip(
+                                    selected = limit == count,
+                                    onClick = { limit = count; persist() },
+                                    label = { Text(label) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    ConnectedGroupItem(
+                        title = "Include blocked & voicemail entries",
+                        subtitle = "Keep rejected, missed, and carrier voicemail logs",
+                        icon = Icons.AutoMirrored.Rounded.PhoneCallback,
+                        iconBg = vault.warningContainer,
+                        iconTint = vault.onWarningContainer,
+                        position = ConnectedGroupPosition.TOP,
+                        trailing = {
+                            RevBackupSwitch(
+                                checked = blocked,
+                                onCheckedChange = { blocked = it; persist() }
+                            )
+                        }
+                    )
+                    ConnectedGroupItem(
+                        title = "Encrypt call log backups",
+                        subtitle = "Encrypt exported call history archives automatically",
+                        icon = Icons.Rounded.Lock,
+                        iconBg = MaterialTheme.colorScheme.primaryContainer,
+                        iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        position = ConnectedGroupPosition.BOTTOM,
+                        trailing = {
+                            RevBackupSwitch(
+                                checked = enc,
+                                onCheckedChange = { enc = it; persist() }
+                            )
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FolderBackupSettingsSheet(
+    config: AppEngineConfig,
+    includeHidden: Boolean,
+    skipCache: Boolean,
+    preserveTimestamps: Boolean,
+    encrypt: Boolean,
+    onUpdateConfig: ((AppEngineConfig) -> AppEngineConfig) -> Unit,
+    onSave: (includeHidden: Boolean, skipCache: Boolean, preserveTimestamps: Boolean, encrypt: Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val vault = LocalVaultColors.current
+    var hidden by remember(includeHidden) { mutableStateOf(includeHidden) }
+    var noCache by remember(skipCache) { mutableStateOf(skipCache) }
+    var keepTs by remember(preserveTimestamps) { mutableStateOf(preserveTimestamps) }
+    var enc by remember(encrypt) { mutableStateOf(encrypt) }
+
+    fun persist() = onSave(hidden, noCache, keepTs, enc)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 620.dp)
+                .padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Folder backup settings",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Default compression, dotfiles, cache exclusion & encryption for custom folders",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            item {
+                VaultCard(contentPadding = PaddingValues(16.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Archive compression", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(CompressionCodec.entries) { codec ->
+                                FilterChip(
+                                    selected = config.compression.equals(codec.apiKey, ignoreCase = true),
+                                    onClick = { onUpdateConfig { it.copy(compression = codec.apiKey) } },
+                                    label = { Text(codec.label) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    ConnectedGroupItem(
+                        title = "Skip thumbnails & temp cache",
+                        subtitle = "Exclude .thumbnails, cache, and temp files for faster runs",
+                        icon = Icons.Rounded.CleaningServices,
+                        iconBg = vault.verifiedContainer,
+                        iconTint = vault.onVerifiedContainer,
+                        position = ConnectedGroupPosition.TOP,
+                        trailing = {
+                            RevBackupSwitch(
+                                checked = noCache,
+                                onCheckedChange = { noCache = it; persist() }
+                            )
+                        }
+                    )
+                    ConnectedGroupItem(
+                        title = "Include hidden files (dotfiles)",
+                        subtitle = "Back up files and folders starting with '.' (e.g. .nomedia)",
+                        icon = Icons.Rounded.Visibility,
+                        iconBg = MaterialTheme.colorScheme.tertiaryContainer,
+                        iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                        position = ConnectedGroupPosition.MIDDLE,
+                        trailing = {
+                            RevBackupSwitch(
+                                checked = hidden,
+                                onCheckedChange = { hidden = it; persist() }
+                            )
+                        }
+                    )
+                    ConnectedGroupItem(
+                        title = "Preserve file timestamps",
+                        subtitle = "Keep original modified dates on photos and documents",
+                        icon = Icons.Rounded.Schedule,
+                        iconBg = MaterialTheme.colorScheme.secondaryContainer,
+                        iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        position = ConnectedGroupPosition.MIDDLE,
+                        trailing = {
+                            RevBackupSwitch(
+                                checked = keepTs,
+                                onCheckedChange = { keepTs = it; persist() }
+                            )
+                        }
+                    )
+                    ConnectedGroupItem(
+                        title = "Encrypt folder archives",
+                        subtitle = "Apply default encryption passphrase to folder backups",
+                        icon = Icons.Rounded.Lock,
+                        iconBg = vault.warningContainer,
+                        iconTint = vault.onWarningContainer,
+                        position = ConnectedGroupPosition.BOTTOM,
+                        trailing = {
+                            RevBackupSwitch(
+                                checked = enc,
+                                onCheckedChange = { enc = it; persist() }
+                            )
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
