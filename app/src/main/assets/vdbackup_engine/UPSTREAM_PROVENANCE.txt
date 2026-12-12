@@ -1,0 +1,17 @@
+repo=https://github.com/VD171/VD-Backup
+version=v1.25
+versionCode=102500
+commit=02de0c6475b4e0db76f071a044836daaa022a03f
+note=Synced from upstream git repo; module/bin/<abi>/ contains only .gitkeep upstream (release ZIP carries binaries).
+
+sha256:
+52b7a1d35095062d4c373a31398266b551ac605195f52d2ff8faa58bb2314745  module.prop
+0cb55cfd2f59ba78872e2ef7d3b2c613c67126f96fc53cf5067f9b93bc873487  scripts/common.sh
+ee8e9d5c9482fe16099c111294ff228172e60029e63f06f526b146220b3812fe  scripts/helper.sh
+a4e423dd2f245d5d3de2641d49b8cbe4bbddd85a7a9506e0180cb0d47daa4622  scripts/worker.sh
+1782de3f4bca4151b6f59873bde915eee5a0e3e920ee5333c1441e86c66c17ca  etc/RECOVERY.md
+ce4466d1df867eb59ac3d4165b8bfbb27bbd1d089d1a9a49e6e73cd8047ccb16  etc/authorize-landing.html
+5f604918bf7132dee2aac42470436c15961a6071dcc380f47b1a0d4752aebd61  etc/curl-ca.sh
+f60ffa55a055fa8aff1de979c7a8edb73cd189ed8144547793ea0aa8e00e8d7b  etc/notify.sh
+66ca2fe02372e650b35a45eb5f0fa29abb0d6895b1a678629f8862e9d1d8ffa1  etc/vdbackup_helper.dex
+0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0  LICENSE

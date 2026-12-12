@@ -1,0 +1,835 @@
+package com.example.ui.screens
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.data.engine.LocalNativeEngine
+import com.example.data.model.*
+import com.example.ui.components.*
+import com.example.ui.theme.LocalVaultColors
+
+private enum class RestoreTabSource(val label: String) {
+    THIS_PHONE("This phone"),
+    SWIFT("Swift Backup"),
+    NEO("Neo-Backup"),
+    DATABACKUP("DataBackup")
+}
+
+/**
+ * Calm, state-driven Restore screen inspired by Swift Backup:
+ * - True Empty State when no local backups exist (no 0-B hero, no disabled CTA, no empty password box).
+ * - Clean Populated State with snapshot summary, app restore picker, conditional encryption input,
+ *   first-class Swift Backup importer + APK/Bundle (.apks/.apkm/.xapk) installer.
+ */
+@Composable
+fun MigrateScreen(
+    source: ImportSourceType,
+    scanPath: String,
+    candidates: List<ImportCandidate>,
+    isScanning: Boolean,
+    backups: List<BackupRecord> = emptyList(),
+    specialBackupsCount: Int = 0,
+    pathBackupsCount: Int = 0,
+    messagesBackupsCount: Int = 0,
+    contactsBackupsCount: Int = 0,
+    notInstalledCount: Int = 0,
+    isRooted: Boolean = false,
+    onBack: () -> Unit,
+    onOpenRestoreApps: () -> Unit = {},
+    onOpenUninstalledApps: () -> Unit = {},
+    onOpenRestoreMessages: () -> Unit = {},
+    onOpenRestoreContacts: () -> Unit = {},
+    onOpenRestoreFolders: () -> Unit = {},
+    onOpenCloud: () -> Unit = {},
+    onOpenPhoneData: () -> Unit = {},
+    onBatchRestoreLatest: (passphrase: String, spoofInstaller: Boolean, newPhoneSafe: Boolean) -> Unit = { _, _, _ -> },
+    onUpdateConfig: (ImportSourceType, String) -> Unit,
+    onScan: () -> Unit,
+    onStartImport: (ImportCandidate, String, Boolean) -> Unit,
+    onScanSwiftSafTree: (Uri) -> Unit = {},
+    onInstallApkBundle: (Uri) -> Unit = {}
+) {
+    BackHandler(onBack = onBack)
+    val cs = MaterialTheme.colorScheme
+    val vault = LocalVaultColors.current
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var activeTab by remember { mutableStateOf(RestoreTabSource.THIS_PHONE) }
+    var newPhoneMode by remember { mutableStateOf(true) }
+    var spoofInstaller by remember { mutableStateOf(true) }
+    var passphrase by remember { mutableStateOf("") }
+    var showPasswordInput by remember { mutableStateOf(false) }
+    var includeSsaid by remember { mutableStateOf(false) }
+    var showBatchRestoreConfirm by remember { mutableStateOf(false) }
+
+    val swiftSafPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            onUpdateConfig(ImportSourceType.SWIFT_BACKUP, uri.toString())
+            onScanSwiftSafTree(uri)
+        }
+    }
+
+    val apkBundlePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) onInstallApkBundle(uri)
+    }
+
+    var canInstallPackages by remember {
+        mutableStateOf(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(true)
+            } else true
+        )
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                canInstallPackages = runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(true)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val uniqueAppBackups = remember(backups) {
+        backups.groupBy { it.packageName }.mapNotNull { (_, list) -> list.maxByOrNull { it.createdAt } }
+    }
+    val hasEncryptedBackups = remember(uniqueAppBackups) {
+        uniqueAppBackups.any { it.encrypted || it.locked }
+    }
+    val totalRestoreBytes = remember(uniqueAppBackups) { uniqueAppBackups.sumOf { it.sizeBytes } }
+    val latestTimestamp = remember(uniqueAppBackups) {
+        uniqueAppBackups.maxByOrNull { it.createdAt }?.createdAt
+    }
+
+    Scaffold(
+        containerColor = cs.background,
+        topBar = {
+            SubScreenTopBar(
+                title = "Restore",
+                subtitle = if (uniqueAppBackups.isEmpty()) "Bring back saved apps & data" else "${uniqueAppBackups.size} saved apps ready",
+                onBack = onBack
+            )
+        }
+    ) { pad ->
+        val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(pad),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = navBottom + 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            // Source Filter Row (This phone, Cloud, Swift Backup, plus Neo/DataBackup on Root)
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        FilterChip(
+                            selected = activeTab == RestoreTabSource.THIS_PHONE,
+                            onClick = { activeTab = RestoreTabSource.THIS_PHONE },
+                            label = { Text("This phone") }
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = false,
+                            onClick = onOpenCloud,
+                            label = { Text("From cloud") }
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = activeTab == RestoreTabSource.SWIFT,
+                            onClick = {
+                                activeTab = RestoreTabSource.SWIFT
+                                onUpdateConfig(ImportSourceType.SWIFT_BACKUP, "/sdcard/SwiftBackup")
+                            },
+                            label = { Text("Swift Backup") },
+                            modifier = Modifier.testTag("restore_tab_swift")
+                        )
+                    }
+                    if (isRooted) {
+                        item {
+                            FilterChip(
+                                selected = activeTab == RestoreTabSource.NEO,
+                                onClick = {
+                                    activeTab = RestoreTabSource.NEO
+                                    onUpdateConfig(ImportSourceType.NEO_BACKUP, "/sdcard/NeoBackup")
+                                },
+                                label = { Text("Neo-Backup") }
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = activeTab == RestoreTabSource.DATABACKUP,
+                                onClick = {
+                                    activeTab = RestoreTabSource.DATABACKUP
+                                    onUpdateConfig(ImportSourceType.ANDROID_DATABACKUP, "/sdcard/DataBackup")
+                                },
+                                label = { Text("DataBackup") }
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (activeTab == RestoreTabSource.THIS_PHONE) {
+                // TRUE EMPTY STATE — clean, calm, actionable, zero clutter
+                if (uniqueAppBackups.isEmpty() && specialBackupsCount == 0 && pathBackupsCount == 0) {
+                    item {
+                        val emptyBrush = remember(cs.secondary, cs.secondaryContainer, cs.surfaceContainerLowest) {
+                            expressiveHeroBrush(cs.secondary, cs.secondaryContainer, cs.surfaceContainerLowest)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(28.dp))
+                                .background(emptyBrush)
+                                .border(1.dp, cs.secondary.copy(alpha = 0.16f), RoundedCornerShape(28.dp))
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 22.dp, vertical = 28.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                ExpressiveShapeBadge(
+                                    icon = Icons.Rounded.Restore,
+                                    containerColor = cs.secondary,
+                                    iconTint = cs.onSecondary,
+                                    size = 64.dp,
+                                    iconSize = 28.dp,
+                                    lobes = 8
+                                )
+                                Text(
+                                    text = "Nothing to restore yet",
+                                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = cs.onSecondaryContainer
+                                )
+                                Text(
+                                    text = "Back up your apps first, or download an existing backup from your connected cloud storage.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSecondaryContainer.copy(alpha = 0.82f),
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                ConnectedSplitButtons(
+                                    leftText = "Back up now",
+                                    leftIcon = Icons.Rounded.CloudUpload,
+                                    onLeftClick = onBack,
+                                    rightText = "Open Cloud",
+                                    rightIcon = Icons.Rounded.CloudDownload,
+                                    onRightClick = onOpenCloud,
+                                    leftContainer = cs.secondary,
+                                    leftContent = cs.onSecondary,
+                                    rightContainer = cs.surface.copy(alpha = 0.55f),
+                                    rightContent = cs.onSecondaryContainer,
+                                    buttonHeight = 48.dp
+                                )
+                            }
+                        }
+                    }
+
+                    // Always offer direct APK / Split Bundle installer + Swift Backup import card even in empty state
+                    item {
+                        ConnectedGroupItem(
+                            title = "Install APK or Split Bundle",
+                            subtitle = "Install .apk, .apks, .apkm, or .xapk files directly",
+                            icon = Icons.Rounded.InstallMobile,
+                            iconBg = cs.primaryContainer,
+                            iconTint = cs.onPrimaryContainer,
+                            position = ConnectedGroupPosition.TOP,
+                            trailing = {
+                                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = cs.onSurfaceVariant)
+                            },
+                            onClick = {
+                                apkBundlePicker.launch(arrayOf("application/vnd.android.package-archive", "application/zip", "application/octet-stream", "*/*"))
+                            }
+                        )
+                        Spacer(Modifier.height(5.dp))
+                        ConnectedGroupItem(
+                            title = "Import Swift Backup folder",
+                            subtitle = "Restore unencrypted Swift Backup apps, SMS, calls & wallpapers",
+                            icon = Icons.Rounded.MoveUp,
+                            iconBg = cs.tertiaryContainer,
+                            iconTint = cs.onTertiaryContainer,
+                            position = ConnectedGroupPosition.BOTTOM,
+                            trailing = {
+                                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = cs.onSurfaceVariant)
+                            },
+                            onClick = {
+                                activeTab = RestoreTabSource.SWIFT
+                                onUpdateConfig(ImportSourceType.SWIFT_BACKUP, "/sdcard/SwiftBackup")
+                            }
+                        )
+                    }
+                } else {
+                    // POPULATED STATE
+                    // 1. Non-root Preflight Card: Allow installing unknown apps once before restoring
+                    if (!isRooted && !canInstallPackages && uniqueAppBackups.isNotEmpty()) {
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(24.dp),
+                                color = vault.warningContainer,
+                                contentColor = vault.onWarningContainer,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("restore_install_permission_card")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .clip(CircleShape)
+                                                .background(vault.warning.copy(alpha = 0.18f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.InstallMobile,
+                                                contentDescription = null,
+                                                tint = vault.onWarningContainer,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = "Allow app installs first",
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = vault.onWarningContainer
+                                            )
+                                            Text(
+                                                text = "Grant once so RevBackup can reinstall your saved apps.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = vault.onWarningContainer.copy(alpha = 0.85f)
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Surface(
+                                        onClick = {
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                                runCatching {
+                                                    context.startActivity(
+                                                        Intent(
+                                                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                                            Uri.parse("package:${context.packageName}")
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        shape = CircleShape,
+                                        color = vault.onWarningContainer,
+                                        modifier = Modifier.testTag("restore_allow_installs_button")
+                                    ) {
+                                        Text(
+                                            text = "Allow",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = vault.warningContainer,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. Clean Snapshot Summary Card
+                    item {
+                        val restBrush = remember(cs.secondary, cs.secondaryContainer, cs.surfaceContainerLowest) {
+                            expressiveHeroBrush(cs.secondary, cs.secondaryContainer, cs.surfaceContainerLowest)
+                        }
+                        val heroInk = cs.onSecondaryContainer
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(28.dp))
+                                .background(restBrush)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(20.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    StatusPill(
+                                        text = Build.MODEL ?: "This phone",
+                                        icon = Icons.Rounded.Smartphone,
+                                        color = heroInk,
+                                        containerColor = cs.surface.copy(alpha = 0.44f),
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = LocalNativeEngine.formatBytes(totalRestoreBytes),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = heroInk,
+                                        maxLines = 1
+                                    )
+                                }
+
+                                Text(
+                                    text = when {
+                                        uniqueAppBackups.isNotEmpty() ->
+                                            "${uniqueAppBackups.size} saved ${if (uniqueAppBackups.size == 1) "app" else "apps"}"
+                                        specialBackupsCount > 0 ->
+                                            "$specialBackupsCount phone data ${if (specialBackupsCount == 1) "backup" else "backups"}"
+                                        else ->
+                                            "$pathBackupsCount saved ${if (pathBackupsCount == 1) "folder" else "folders"}"
+                                    },
+                                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = heroInk
+                                )
+
+                                Text(
+                                    text = buildString {
+                                        val stamp = formatFriendlyTimestamp(latestTimestamp)
+                                        if (stamp.isNotBlank()) append("Latest: $stamp")
+                                        if (specialBackupsCount > 0 && uniqueAppBackups.isNotEmpty()) {
+                                            if (isNotEmpty()) append(" · ")
+                                            append("$specialBackupsCount phone data")
+                                        }
+                                        if (pathBackupsCount > 0) {
+                                            if (isNotEmpty()) append(" · ")
+                                            append("$pathBackupsCount folders")
+                                        }
+                                    }.ifBlank { "Verified & ready to restore" },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = heroInk.copy(alpha = 0.82f)
+                                )
+                            }
+                        }
+                    }
+
+                    // 3. Clean Full-Category Restore Choices
+                    item {
+                        data class RestoreCategoryRow(
+                            val title: String,
+                            val subtitle: String,
+                            val icon: androidx.compose.ui.graphics.vector.ImageVector,
+                            val bg: androidx.compose.ui.graphics.Color,
+                            val tint: androidx.compose.ui.graphics.Color,
+                            val onClick: () -> Unit
+                        )
+                        val rows = buildList {
+                            if (uniqueAppBackups.isNotEmpty()) {
+                                add(
+                                    RestoreCategoryRow(
+                                        title = "Apps (${uniqueAppBackups.size})",
+                                        subtitle = "Pick specific apps, versions, or restore data only",
+                                        icon = Icons.Rounded.Checklist,
+                                        bg = cs.primaryContainer,
+                                        tint = cs.onPrimaryContainer,
+                                        onClick = onOpenRestoreApps
+                                    )
+                                )
+                            }
+                            if (notInstalledCount > 0) {
+                                add(
+                                    RestoreCategoryRow(
+                                        title = "Uninstalled apps ($notInstalledCount)",
+                                        subtitle = "Reinstall apps you previously backed up and removed",
+                                        icon = Icons.Rounded.InstallMobile,
+                                        bg = cs.secondaryContainer,
+                                        tint = cs.onSecondaryContainer,
+                                        onClick = onOpenUninstalledApps
+                                    )
+                                )
+                            }
+                            if (messagesBackupsCount > 0) {
+                                add(
+                                    RestoreCategoryRow(
+                                        title = "Messages ($messagesBackupsCount)",
+                                        subtitle = "Restore saved SMS & MMS message snapshots",
+                                        icon = Icons.Rounded.Sms,
+                                        bg = cs.tertiaryContainer,
+                                        tint = cs.onTertiaryContainer,
+                                        onClick = onOpenRestoreMessages
+                                    )
+                                )
+                            }
+                            if (contactsBackupsCount > 0) {
+                                add(
+                                    RestoreCategoryRow(
+                                        title = "Contacts & Call Logs ($contactsBackupsCount)",
+                                        subtitle = "Restore phonebook contacts, call history & calendar",
+                                        icon = Icons.Rounded.Contacts,
+                                        bg = cs.primaryContainer,
+                                        tint = cs.onPrimaryContainer,
+                                        onClick = onOpenRestoreContacts
+                                    )
+                                )
+                            }
+                            if (pathBackupsCount > 0) {
+                                add(
+                                    RestoreCategoryRow(
+                                        title = "Saved folders ($pathBackupsCount)",
+                                        subtitle = "Restore backed-up Downloads, Documents & media folders",
+                                        icon = Icons.Rounded.FolderCopy,
+                                        bg = cs.secondaryContainer,
+                                        tint = cs.onSecondaryContainer,
+                                        onClick = onOpenRestoreFolders
+                                    )
+                                )
+                            }
+                            val remainingSpecial = (specialBackupsCount - messagesBackupsCount - contactsBackupsCount).coerceAtLeast(0)
+                            if (remainingSpecial > 0 || (specialBackupsCount > 0 && messagesBackupsCount == 0 && contactsBackupsCount == 0)) {
+                                add(
+                                    RestoreCategoryRow(
+                                        title = "Other phone data ($specialBackupsCount)",
+                                        subtitle = "Wallpapers, Wi-Fi networks, Bluetooth & system settings",
+                                        icon = Icons.Rounded.Wallpaper,
+                                        bg = cs.tertiaryContainer,
+                                        tint = cs.onTertiaryContainer,
+                                        onClick = onOpenPhoneData
+                                    )
+                                )
+                            }
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Text(
+                                text = "Choose what to restore",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = cs.onSurface,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                            )
+                            rows.forEachIndexed { idx, row ->
+                                ConnectedGroupItem(
+                                    title = row.title,
+                                    subtitle = row.subtitle,
+                                    icon = row.icon,
+                                    iconBg = row.bg,
+                                    iconTint = row.tint,
+                                    position = groupPositionFor(idx, rows.size),
+                                    trailing = {
+                                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = cs.onSurfaceVariant)
+                                    },
+                                    onClick = row.onClick
+                                )
+                            }
+                        }
+                    }
+
+                    // Install External APK / Split Bundle utility
+                    item {
+                        ConnectedGroupItem(
+                            title = "Install APK / Split Bundle",
+                            subtitle = "Install .apk, .apks, .apkm, or .xapk from your files",
+                            icon = Icons.Rounded.InstallMobile,
+                            iconBg = cs.primaryContainer,
+                            iconTint = cs.onPrimaryContainer,
+                            position = ConnectedGroupPosition.SINGLE,
+                            trailing = {
+                                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = cs.onSurfaceVariant)
+                            },
+                            onClick = {
+                                apkBundlePicker.launch(arrayOf("application/vnd.android.package-archive", "application/zip", "application/octet-stream", "*/*"))
+                            }
+                        )
+                    }
+
+                    // 4. Root-only Restore Options (hidden when not rooted since they have no effect in Standard Mode)
+                    if (isRooted && uniqueAppBackups.isNotEmpty()) {
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text(
+                                    text = "Restore options",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = cs.onSurface,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                                )
+                                ConnectedGroupItem(
+                                    title = "New phone compatibility",
+                                    subtitle = "Skip device-specific IDs & network rules for a clean move",
+                                    icon = Icons.Rounded.PhoneAndroid,
+                                    iconBg = cs.secondaryContainer,
+                                    iconTint = cs.onSecondaryContainer,
+                                    position = ConnectedGroupPosition.TOP,
+                                    trailing = {
+                                        RevBackupSwitch(checked = newPhoneMode, onCheckedChange = { newPhoneMode = it })
+                                    }
+                                )
+                                ConnectedGroupItem(
+                                    title = "Keep Play Store install source",
+                                    subtitle = "Ensures future Play Store updates work smoothly",
+                                    icon = Icons.Rounded.Shop,
+                                    iconBg = vault.verifiedContainer,
+                                    iconTint = vault.onVerifiedContainer,
+                                    position = ConnectedGroupPosition.BOTTOM,
+                                    trailing = {
+                                        RevBackupSwitch(checked = spoofInstaller, onCheckedChange = { spoofInstaller = it })
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    // 5. Conditional Password Field (only shown if encrypted backups exist or user expands it)
+                    if (uniqueAppBackups.isNotEmpty()) {
+                        if (hasEncryptedBackups || showPasswordInput) {
+                            item {
+                                SecretTextField(
+                                    value = passphrase,
+                                    onValueChange = { passphrase = it },
+                                    label = "Backup password",
+                                    supportingText = if (hasEncryptedBackups) "Required for password-locked backups" else null
+                                )
+                            }
+                        } else {
+                            item {
+                                TextButton(
+                                    onClick = { showPasswordInput = true },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Enter a backup password (optional)")
+                                }
+                            }
+                        }
+
+                        // 6. Primary Batch Restore CTA (asks confirmation first)
+                        item {
+                            Button(
+                                onClick = { showBatchRestoreConfirm = true },
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(52.dp)
+                                    .testTag("restore_selected_button")
+                            ) {
+                                Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "Restore all ${uniqueAppBackups.size} saved ${if (uniqueAppBackups.size == 1) "app" else "apps"}",
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                // External Importer (Swift Backup, Neo-Backup, DataBackup)
+                item {
+                    VaultCard {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text(
+                                text = "Import from ${source.label}",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                            if (activeTab == RestoreTabSource.SWIFT) {
+                                Text(
+                                    text = "Supports unencrypted Swift Backup apps (.apk + .tar.zst/.tar.gz), SMS, call logs, contacts & wallpapers. Encrypted .sba archives use Swift's closed key format.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant
+                                )
+                                FilledTonalButton(
+                                    onClick = { swiftSafPicker.launch(null) },
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(46.dp)
+                                        .testTag("swift_saf_pick_button")
+                                ) {
+                                    Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Pick SwiftBackup folder (Android Files)", fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            OutlinedTextField(
+                                value = scanPath,
+                                onValueChange = { onUpdateConfig(source, it) },
+                                label = { Text("Backup folder path") },
+                                shape = RoundedCornerShape(16.dp),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (activeTab != RestoreTabSource.SWIFT) {
+                                SecretTextField(
+                                    value = passphrase,
+                                    onValueChange = { passphrase = it },
+                                    label = "Password (if encrypted)"
+                                )
+                            }
+                            if (isRooted) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Include app device IDs", style = MaterialTheme.typography.bodyMedium)
+                                    RevBackupSwitch(checked = includeSsaid, onCheckedChange = { includeSsaid = it })
+                                }
+                            }
+                            Button(
+                                onClick = onScan,
+                                enabled = !isScanning && scanPath.isNotBlank(),
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("migrate_scan_button")
+                            ) {
+                                if (isScanning) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(8.dp))
+                                }
+                                Text("Scan folder path", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+
+                if (candidates.isEmpty()) {
+                    item {
+                        VaultCard(contentPadding = PaddingValues(18.dp)) {
+                            EmptyVaultState(
+                                icon = Icons.Rounded.MoveUp,
+                                title = "Ready to scan",
+                                subtitle = if (activeTab == RestoreTabSource.SWIFT) {
+                                    "Pick your SwiftBackup folder via Files above or enter its path and tap Scan folder path."
+                                } else {
+                                    "Point to your ${source.label} folder and tap Scan folder path."
+                                }
+                            )
+                        }
+                    }
+                } else {
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            candidates.forEachIndexed { idx, cand ->
+                                val subtitleText = buildString {
+                                    if (cand.summary.isNotBlank()) append(cand.summary)
+                                    else append(cand.packageName)
+                                    if (cand.sizeBytes > 0L) append(" · ${LocalNativeEngine.formatBytes(cand.sizeBytes)}")
+                                }
+                                ConnectedGroupItem(
+                                    title = cand.label,
+                                    subtitle = subtitleText,
+                                    icon = when {
+                                        cand.encrypted -> Icons.Rounded.Lock
+                                        cand.kind == "sms" -> Icons.Rounded.Sms
+                                        cand.kind == "calls" -> Icons.Rounded.Call
+                                        cand.kind == "contacts" -> Icons.Rounded.Contacts
+                                        cand.kind == "wallpaper" -> Icons.Rounded.Wallpaper
+                                        else -> Icons.Rounded.Archive
+                                    },
+                                    iconBg = if (cand.encrypted) vault.warningContainer else cs.primaryContainer,
+                                    iconTint = if (cand.encrypted) vault.onWarningContainer else cs.onPrimaryContainer,
+                                    position = groupPositionFor(idx, candidates.size),
+                                    trailing = {
+                                        if (cand.encrypted && source == ImportSourceType.SWIFT_BACKUP) {
+                                            StatusPill(
+                                                text = "Encrypted .sba",
+                                                color = vault.onWarningContainer,
+                                                containerColor = vault.warningContainer
+                                            )
+                                        } else {
+                                            Surface(
+                                                onClick = { onStartImport(cand, passphrase, includeSsaid) },
+                                                shape = CircleShape,
+                                                color = cs.primary
+                                            ) {
+                                                Text(
+                                                    text = "Import",
+                                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = cs.onPrimary,
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showBatchRestoreConfirm) {
+        AlertDialog(
+            onDismissRequest = { showBatchRestoreConfirm = false },
+            title = { Text("Restore ${uniqueAppBackups.size} ${if (uniqueAppBackups.size == 1) "app" else "apps"}?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (isRooted) {
+                            "This will restore the latest backup (APK and app data) for ${uniqueAppBackups.size} saved app(s)."
+                        } else {
+                            "Android will prompt you to confirm reinstalling ${uniqueAppBackups.size} saved app(s) one by one."
+                        },
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    if (!isRooted && !canInstallPackages) {
+                        Text(
+                            text = "Note: Enable 'Install unknown apps' first so Android allows RevBackup to reinstall apps.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = vault.warning
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    shape = CircleShape,
+                    onClick = {
+                        showBatchRestoreConfirm = false
+                        onBatchRestoreLatest(passphrase, spoofInstaller, newPhoneMode)
+                    }
+                ) { Text("Restore now") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBatchRestoreConfirm = false }) { Text("Cancel") }
+            }
+        )
+    }
+}

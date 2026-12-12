@@ -1,0 +1,135 @@
+package com.example.data.engine
+
+import com.example.data.model.AppEntry
+import com.example.data.model.BackupItemType
+import com.example.data.model.BackupRecord
+import com.example.data.privilege.Capability
+import com.example.data.privilege.PrivilegeProvider
+import com.example.data.privilege.SecurityValidators
+
+/**
+ * Capability-driven backup & restore planner.
+ * Never checks mode names directly — only asks [PrivilegeProvider] which capabilities exist,
+ * returning explicit enabled/skipped/unavailable entries with human-readable reasons.
+ */
+data class PlannedPart(
+    val itemType: BackupItemType,
+    val status: PlanPartStatus,
+    val reason: String = ""
+)
+
+enum class PlanPartStatus {
+    INCLUDED,
+    SKIPPED_UNCHANGED,
+    UNAVAILABLE_MODE,
+    SKIPPED_INVALID
+}
+
+data class BackupPlan(
+    val packageName: String,
+    val allowed: Boolean,
+    val blockReason: String = "",
+    val parts: List<PlannedPart> = emptyList()
+) {
+    val includedItems: Set<BackupItemType>
+        get() = parts.filter { it.status == PlanPartStatus.INCLUDED }.map { it.itemType }.toSet()
+}
+
+object BackupPlanner {
+
+    fun planAppBackup(
+        app: AppEntry,
+        requestedItems: Set<BackupItemType>,
+        provider: PrivilegeProvider,
+        latestBackup: BackupRecord? = null,
+        skipIfUnchanged: Boolean = false
+    ): BackupPlan {
+        if (!SecurityValidators.isValidPackageName(app.packageName)) {
+            return BackupPlan(
+                packageName = app.packageName,
+                allowed = false,
+                blockReason = "Invalid package name."
+            )
+        }
+        if (!app.isInstalled) {
+            return BackupPlan(
+                packageName = app.packageName,
+                allowed = false,
+                blockReason = "App is not currently installed."
+            )
+        }
+
+        val parts = requestedItems.map { item ->
+            val requiredCap = requiredBackupCapability(item)
+            val missing = requiredCap?.let { provider.missingReason(it) }
+            when {
+                missing != null -> PlannedPart(item, PlanPartStatus.UNAVAILABLE_MODE, missing)
+                skipIfUnchanged && isApkUnchanged(app, latestBackup, item) ->
+                    PlannedPart(item, PlanPartStatus.SKIPPED_UNCHANGED, "Matches latest backup version.")
+                else -> PlannedPart(item, PlanPartStatus.INCLUDED)
+            }
+        }
+        return BackupPlan(
+            packageName = app.packageName,
+            allowed = parts.any { it.status == PlanPartStatus.INCLUDED },
+            blockReason = if (parts.none { it.status == PlanPartStatus.INCLUDED }) {
+                "No requested parts can be backed up in the current mode."
+            } else "",
+            parts = parts
+        )
+    }
+
+    fun planAppRestore(
+        record: BackupRecord,
+        requestedItems: Set<BackupItemType>,
+        provider: PrivilegeProvider
+    ): BackupPlan {
+        if (!SecurityValidators.isValidPackageName(record.packageName)) {
+            return BackupPlan(
+                packageName = record.packageName,
+                allowed = false,
+                blockReason = "Invalid package name in backup record."
+            )
+        }
+        val parts = requestedItems.map { item ->
+            val requiredCap = requiredRestoreCapability(item)
+            val missing = requiredCap?.let { provider.missingReason(it) }
+            if (missing != null) {
+                PlannedPart(item, PlanPartStatus.UNAVAILABLE_MODE, missing)
+            } else {
+                PlannedPart(item, PlanPartStatus.INCLUDED)
+            }
+        }
+        return BackupPlan(
+            packageName = record.packageName,
+            allowed = parts.any { it.status == PlanPartStatus.INCLUDED },
+            blockReason = if (parts.none { it.status == PlanPartStatus.INCLUDED }) {
+                "No requested parts can be restored in the current mode."
+            } else "",
+            parts = parts
+        )
+    }
+
+    private fun isApkUnchanged(app: AppEntry, latest: BackupRecord?, item: BackupItemType): Boolean {
+        if (latest == null || item != BackupItemType.APK) return false
+        return latest.versionCode > 0L && latest.versionCode == app.versionCode
+    }
+
+    private fun requiredBackupCapability(item: BackupItemType): Capability? = when (item) {
+        BackupItemType.APK -> Capability.BACKUP_APK
+        BackupItemType.DATA, BackupItemType.DATA_DE, BackupItemType.PROFILES -> Capability.READ_APP_DATA
+        BackupItemType.EXTERNAL, BackupItemType.OBB -> Capability.READ_EXT_DATA
+        BackupItemType.MEDIA -> Capability.READ_MEDIA_STORAGE
+        BackupItemType.PERMISSIONS -> Capability.GRANT_PERMISSIONS
+        BackupItemType.SSAID -> Capability.READ_SSAID
+    }
+
+    private fun requiredRestoreCapability(item: BackupItemType): Capability? = when (item) {
+        BackupItemType.APK -> null // Standard prompt OR silent install depending on provider
+        BackupItemType.DATA, BackupItemType.DATA_DE, BackupItemType.PROFILES -> Capability.WRITE_APP_DATA
+        BackupItemType.EXTERNAL, BackupItemType.OBB -> Capability.WRITE_EXT_DATA
+        BackupItemType.MEDIA -> Capability.READ_MEDIA_STORAGE
+        BackupItemType.PERMISSIONS -> Capability.GRANT_PERMISSIONS
+        BackupItemType.SSAID -> Capability.READ_SSAID
+    }
+}

@@ -1,0 +1,7 @@
+id=vdbackup
+name=VDBackup
+version=v1.25
+versionCode=102500
+author=VD171
+description=Full app and data backup & restore.
+updateJson=https://raw.githubusercontent.com/VD171/VD-Backup/main/module/update.json

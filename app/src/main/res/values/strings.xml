@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">RevBackup</string>
+    <string name="notification_channel_backup_name">Backup &amp; Restore Operations</string>
+    <string name="notification_channel_backup_desc">Live progress and completion alerts for background backup and restore jobs</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_apps">Apps</string>
+    <string name="nav_system">System</string>
+    <string name="nav_cloud">Cloud</string>
+    <string name="nav_automate">Automate</string>
+    <string name="root_status_active">Root Active</string>
+    <string name="root_status_non_root">Non-Root Mode</string>
+    <string name="action_backup">Backup</string>
+    <string name="action_restore">Restore</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_confirm">Confirm</string>
+    <string name="action_refresh">Refresh</string>
+</resources>
