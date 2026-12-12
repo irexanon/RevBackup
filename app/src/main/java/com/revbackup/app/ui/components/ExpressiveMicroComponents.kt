@@ -10,6 +10,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -306,7 +307,7 @@ fun ConnectedGroupItem(
     iconTint: Color,
     position: ConnectedGroupPosition,
     modifier: Modifier = Modifier,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
     titleColor: Color = MaterialTheme.colorScheme.onSurface,
     subtitleColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     trailing: (@Composable () -> Unit)? = null,
@@ -362,11 +363,13 @@ fun ConnectedGroupItem(
         }
     }
 
+    val itemBorder = BorderStroke(0.9.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.50f))
     if (onClick != null) {
         Surface(
             onClick = onClick,
             shape = shape,
             color = containerColor,
+            border = itemBorder,
             modifier = modifier.fillMaxWidth()
         ) {
             rowContent()
@@ -375,6 +378,7 @@ fun ConnectedGroupItem(
         Surface(
             shape = shape,
             color = containerColor,
+            border = itemBorder,
             modifier = modifier.fillMaxWidth()
         ) {
             rowContent()

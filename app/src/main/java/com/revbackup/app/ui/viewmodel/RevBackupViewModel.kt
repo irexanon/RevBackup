@@ -218,12 +218,42 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
     private val _isScanningHealth = MutableStateFlow(false)
     val isScanningHealth: StateFlow<Boolean> = _isScanningHealth.asStateFlow()
 
+    private val processedCompletedOpIds = HashSet<String>()
+
     init {
         ScheduleWorker.enqueuePeriodicHeartbeat(application.applicationContext)
         viewModelScope.launch {
             engine.vault.observeCachedBackups().collect { cached ->
-                if (cached.isNotEmpty() && _appsState.value.backups.isEmpty()) {
-                    _appsState.update { it.copy(backups = cached) }
+                _appsState.update { st ->
+                    if (cached.isEmpty() && st.isLoading) {
+                        st
+                    } else {
+                        val grouped = cached.groupBy { it.packageName }
+                        val updatedApps = if (st.apps.isEmpty()) st.apps else st.apps.map { app ->
+                            val pkgBackups = grouped[app.packageName].orEmpty()
+                            val latest = pkgBackups.maxByOrNull { it.createdAt }
+                            app.copy(
+                                backupCount = pkgBackups.size,
+                                latestBackupAt = latest?.createdAt
+                            )
+                        }
+                        val updatedInspected = st.inspectedApp?.let { curr ->
+                            updatedApps.firstOrNull { it.packageName == curr.packageName } ?: curr
+                        }
+                        st.copy(backups = cached, apps = updatedApps, inspectedApp = updatedInspected)
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
+            engine.observeProgress().collect { ops ->
+                val newlyCompleted = ops.filter { it.done && processedCompletedOpIds.add(it.opid) }
+                if (newlyCompleted.isNotEmpty()) {
+                    refreshApps()
+                    refreshSystemTools()
+                    refreshCloud()
+                    refreshAutomate()
+                    engine.probeEnvironment(reattachOps = false)
                 }
             }
         }

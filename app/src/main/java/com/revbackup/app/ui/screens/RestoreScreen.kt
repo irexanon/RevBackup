@@ -254,7 +254,7 @@ fun MigrateScreen(
                                     onRightClick = onOpenCloud,
                                     leftContainer = cs.secondary,
                                     leftContent = cs.onSecondary,
-                                    rightContainer = cs.surface.copy(alpha = 0.55f),
+                                    rightContainer = cs.surfaceContainerHigh.copy(alpha = 0.94f),
                                     rightContent = cs.onSecondaryContainer,
                                     buttonHeight = 48.dp
                                 )
@@ -402,7 +402,7 @@ fun MigrateScreen(
                                         text = Build.MODEL ?: "This phone",
                                         icon = Icons.Rounded.Smartphone,
                                         color = heroInk,
-                                        containerColor = cs.surface.copy(alpha = 0.44f),
+                                        containerColor = cs.surfaceContainerHigh.copy(alpha = 0.92f),
                                         modifier = Modifier.weight(1f, fill = false)
                                     )
                                     Spacer(Modifier.width(8.dp))

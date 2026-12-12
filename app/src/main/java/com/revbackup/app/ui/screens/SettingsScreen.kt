@@ -55,6 +55,20 @@ fun SettingsScreen(
     showBackButton: Boolean = false,
     onBack: () -> Unit = {},
     onOpenStoragePicker: () -> Unit = {},
+    healthReport: BackupHealthReport? = null,
+    isScanningHealth: Boolean = false,
+    backedUpAppsCount: Int = 0,
+    mountsCount: Int = 0,
+    shizukuStatus: ShizukuStatus = ShizukuStatus(),
+    onRunHealthScan: () -> Unit = {},
+    onClearHealthReport: () -> Unit = {},
+    onVerifyAllBackups: () -> Unit = {},
+    onOpenMigrate: () -> Unit = {},
+    onOpenDeviceBt: () -> Unit = {},
+    onOpenAdbTree: () -> Unit = {},
+    onOpenUnbackedApps: () -> Unit = {},
+    onOpenCloud: () -> Unit = {},
+    onRequestShizuku: () -> Unit = {},
     onOpenActivityLog: () -> Unit = {},
     onOpenSysMount: () -> Unit = {},
     onOpenUpdatesAbout: () -> Unit = {},
@@ -104,6 +118,7 @@ fun SettingsScreen(
     var showSpoofPkgDialog by remember { mutableStateOf(false) }
     var confirmWipeCreds by remember { mutableStateOf(false) }
     var showResetDataDialog by remember { mutableStateOf(false) }
+    var showHealthSheet by remember { mutableStateOf(false) }
 
     val themeModeLabel = when (uiPreferences.theme) {
         ThemePreference.SYSTEM -> "System default"
@@ -424,20 +439,97 @@ fun SettingsScreen(
             }
         }
 
-        // 5. Advanced tools
+        // 5. Advanced tools (diagnostics, migration, verification & root power utilities)
         item {
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                SettingsGroupHeader("Advanced tools")
+                SettingsGroupHeader("Advanced")
 
+                ConnectedGroupItem(
+                    title = "Backup health check",
+                    subtitle = healthReport?.let {
+                        "Score ${it.score}% · ${it.verifiedSnapshots} verified"
+                    } ?: "Scan archives, permissions & app coverage",
+                    icon = Icons.Rounded.HealthAndSafety,
+                    iconBg = MaterialTheme.colorScheme.primaryContainer,
+                    iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    position = ConnectedGroupPosition.TOP,
+                    trailing = healthReport?.let { rep ->
+                        {
+                            StatusPill(
+                                text = "${rep.score}%",
+                                color = if (rep.score >= 80) vault.onVerifiedContainer else vault.onWarningContainer,
+                                containerColor = if (rep.score >= 80) vault.verifiedContainer else vault.warningContainer
+                            )
+                        }
+                    },
+                    onClick = {
+                        showHealthSheet = true
+                        onRunHealthScan()
+                    },
+                    modifier = Modifier.testTag("settings_health_check")
+                )
+                ConnectedGroupItem(
+                    title = "Verify saved snapshots",
+                    subtitle = if (backedUpAppsCount > 0) "Check SHA-256 integrity across $backedUpAppsCount backed-up apps"
+                    else "Check SHA-256 integrity across local backups",
+                    icon = Icons.Rounded.Verified,
+                    iconBg = vault.verifiedContainer,
+                    iconTint = vault.onVerifiedContainer,
+                    position = ConnectedGroupPosition.MIDDLE,
+                    onClick = onVerifyAllBackups,
+                    modifier = Modifier.testTag("settings_verify_snapshots")
+                )
+                ConnectedGroupItem(
+                    title = "Import & migrate",
+                    subtitle = "Swift Backup, Neo-Backup & APK bundles",
+                    icon = Icons.Rounded.MoveUp,
+                    iconBg = MaterialTheme.colorScheme.secondaryContainer,
+                    iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    position = ConnectedGroupPosition.MIDDLE,
+                    onClick = onOpenMigrate,
+                    modifier = Modifier.testTag("settings_import_migrate")
+                )
                 ConnectedGroupItem(
                     title = "Back up & restore settings",
                     subtitle = if (configExports.isNotEmpty()) "${configExports.size} saved backup(s) · Export or import" else "Export or restore encrypted preferences",
                     icon = Icons.Rounded.ImportExport,
                     iconBg = vault.verifiedContainer,
                     iconTint = vault.onVerifiedContainer,
-                    position = ConnectedGroupPosition.TOP,
+                    position = ConnectedGroupPosition.MIDDLE,
                     onClick = { showConfigPortabilityDialog = true }
                 )
+                if (overview.isRooted) {
+                    ConnectedGroupItem(
+                        title = "Device settings & Bluetooth",
+                        subtitle = "Paired gear, permissions & Private DNS",
+                        icon = Icons.Rounded.Tune,
+                        iconBg = vault.dangerContainer,
+                        iconTint = vault.onDangerContainer,
+                        position = ConnectedGroupPosition.MIDDLE,
+                        onClick = onOpenDeviceBt,
+                        modifier = Modifier.testTag("settings_device_bt")
+                    )
+                    ConnectedGroupItem(
+                        title = "System app & stealth tools",
+                        subtitle = if (mountsCount > 0) "$mountsCount mounted · Hide root tells" else "Install as system app & hide tells",
+                        icon = Icons.Rounded.VisibilityOff,
+                        iconBg = vault.warningContainer,
+                        iconTint = vault.onWarningContainer,
+                        position = ConnectedGroupPosition.MIDDLE,
+                        onClick = onOpenSysMount,
+                        modifier = Modifier.testTag("settings_sys_mount")
+                    )
+                    ConnectedGroupItem(
+                        title = "System & Root files",
+                        subtitle = "Modules, scripts & /data/adb backups",
+                        icon = Icons.Rounded.Terminal,
+                        iconBg = MaterialTheme.colorScheme.primaryContainer,
+                        iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        position = ConnectedGroupPosition.MIDDLE,
+                        onClick = onOpenAdbTree,
+                        modifier = Modifier.testTag("settings_adb_tree")
+                    )
+                }
                 ConnectedGroupItem(
                     title = "Activity log",
                     subtitle = if (auditLogs.isNotEmpty()) "${auditLogs.size} events · History & diagnostics" else "History & diagnostics",
@@ -495,6 +587,44 @@ fun SettingsScreen(
     }
 
     // Dialogs & Sheets
+    if (showHealthSheet) {
+        HealthScanModalSheet(
+            report = healthReport,
+            isScanning = isScanningHealth,
+            onRescan = onRunHealthScan,
+            onActionFix = { route ->
+                showHealthSheet = false
+                when (route) {
+                    "backup_missing" -> onOpenUnbackedApps()
+                    "open_install_settings" -> {
+                        runCatching {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
+                                )
+                            }
+                        }
+                    }
+                    "open_battery_settings" -> {
+                        runCatching {
+                            context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                        }
+                    }
+                    "request_shizuku" -> {
+                        if (shizukuStatus.running && !shizukuStatus.permissionGranted) onRequestShizuku()
+                    }
+                    "open_storage_location" -> onOpenStoragePicker()
+                    "open_cloud" -> onOpenCloud()
+                    else -> Unit
+                }
+            },
+            onDismiss = {
+                showHealthSheet = false
+                onClearHealthReport()
+            }
+        )
+    }
+
     if (showThemeModeDialog) {
         AlertDialog(
             onDismissRequest = { showThemeModeDialog = false },

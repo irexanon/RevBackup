@@ -80,7 +80,6 @@ fun CloudScreen(
     var pendingDeleteRcloneRemote by remember { mutableStateOf<String?>(null) }
     var cloudBackupFilter by remember { mutableStateOf("") }
     var pendingSafCloudName by remember { mutableStateOf("") }
-    var selectedEmptyServiceId by remember { mutableStateOf("gdrive") }
 
     val safCloudLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
@@ -116,59 +115,83 @@ fun CloudScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (hasAnyCloud) "Cloud" else "Select a cloud service",
+                        text = "Cloud",
                         fontSize = 22.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = cs.onSurface
                     )
                     Text(
                         text = if (hasAnyCloud) "Keep an off-device copy of your backups"
-                        else "Tap any service to connect an off-device backup vault",
+                        else "Not connected · Link a cloud vault when ready",
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant,
                         modifier = Modifier.padding(top = 2.dp)
                     )
                 }
-                if (hasAnyCloud) {
-                    Spacer(Modifier.width(8.dp))
-                    SwiftTonalPillButton(
-                        text = "Add",
-                        icon = Icons.Rounded.Add,
-                        onClick = { showProviderGallery = true },
-                        modifier = Modifier.testTag("cloud_add_button")
-                    )
-                }
+                Spacer(Modifier.width(8.dp))
+                SwiftTonalPillButton(
+                    text = "Add",
+                    icon = Icons.Rounded.Add,
+                    onClick = { showProviderGallery = true },
+                    modifier = Modifier.testTag("cloud_add_button")
+                )
             }
         }
 
         if (!hasAnyCloud) {
-            // Stitch revbackup_select_cloud_service Expandable Segmented Stack
             item {
-                CloudEmptyStateStack(
-                    isRooted = isRooted,
-                    selectedEmptyServiceId = selectedEmptyServiceId,
-                    onSelectEmptyServiceId = { selectedEmptyServiceId = it },
-                    onLaunchProvider = { opt ->
-                        when (opt.flow) {
-                            CloudProviderFlow.SAF_FOLDER -> {
-                                pendingSafCloudName = ""
-                                safCloudLauncher.launch(null)
-                            }
-                            CloudProviderFlow.TELEGRAM -> onOpenTelegram()
-                            else -> activeProviderSetup = opt
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = cs.surfaceContainer,
+                    border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.60f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 30.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(60.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(cs.secondaryContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CloudOff,
+                                contentDescription = null,
+                                tint = cs.onSecondaryContainer,
+                                modifier = Modifier.size(30.dp)
+                            )
                         }
-                    },
-                    onOpenGallery = { showProviderGallery = true }
-                )
-            }
-            // Show compact Cloud Engines card if rooted and rclone/restic/companion aren't installed yet
-            if (isRooted && (!state.binaryStatus.rcloneAvailable || !state.binaryStatus.resticAvailable)) {
-                item {
-                    CloudEnginesCard(
-                        status = state.binaryStatus,
-                        onFetchCloudBinaries = onFetchCloudBinaries,
-                        onInstallGdriveCompanion = onInstallGdriveCompanion
-                    )
+                        Text(
+                            text = "Not connected",
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = cs.onSurface
+                        )
+                        Text(
+                            text = "No cloud storage is linked yet. Tap below to connect Google Drive, WebDAV, Nextcloud, NAS, or Telegram for encrypted off-device backups.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Button(
+                            onClick = { showProviderGallery = true },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("cloud_empty_add_button")
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Add cloud service", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
                 }
             }
         } else {
@@ -178,8 +201,8 @@ fun CloudScreen(
                     val totalSyncedEntries = state.rcloneBackups.size + state.gdriveBackups.size + state.telegramBackups.size
                     Surface(
                         shape = RoundedCornerShape(18.dp),
-                        color = cs.surfaceContainerLow,
-                        border = BorderStroke(0.75.dp, cs.outlineVariant.copy(alpha = 0.35f)),
+                        color = cs.surfaceContainer,
+                        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.60f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(

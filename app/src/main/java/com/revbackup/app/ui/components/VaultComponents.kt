@@ -238,8 +238,8 @@ fun FloatingPillBottomBar(
                     spotColor = Color.Black.copy(alpha = 0.28f)
                 ),
             shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.95f),
-            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.98f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
             tonalElevation = 4.dp
         ) {
             Row(
@@ -398,7 +398,7 @@ fun VaultCard(
     contentPadding: PaddingValues = PaddingValues(18.dp),
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val border = borderColor?.let { BorderStroke(1.dp, it) }
+    val border = BorderStroke(1.dp, borderColor ?: MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
     if (onClick != null) {
         Surface(
             onClick = onClick,
@@ -424,7 +424,7 @@ fun VaultCard(
 @Composable
 fun GroupedListCard(
     modifier: Modifier = Modifier,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
     shape: RoundedCornerShape = RoundedCornerShape(18.dp),
     content: @Composable ColumnScope.() -> Unit
 ) {
@@ -432,7 +432,7 @@ fun GroupedListCard(
         modifier = modifier.fillMaxWidth(),
         shape = shape,
         color = containerColor,
-        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.60f))
     ) {
         Column(content = content)
     }

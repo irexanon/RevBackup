@@ -1,23 +1,47 @@
-# RevBackup (Android)
+# RevBackup
 
-Native Kotlin + Jetpack Compose Android backup & restore vault powered by the self-contained **RevCore (`:revcore`)** engine across **Standard**, **Shizuku**, and **Root** modes.
+**Fast, private, and complete Android backup & restore — with or without root.**
 
-## Architecture & Highlights
+RevBackup protects your apps, app data, messages, call logs, contacts, Wi-Fi networks, wallpapers, and custom folders on-device or in your own cloud, with zero subscriptions and zero vendor lock-in.
 
-- **Three-Mode Privilege Layer (`PrivilegeProvider` & `:revcore` AIDL Daemon)**:
-  - **Standard (Mode A):** APK & split APK export/install (`PackageInstaller`), SMS/MMS/Call Logs/Contacts/Calendar/Wallpapers, shared folders, WebDAV, SAF Cloud Folders, and Telegram Bot API Vault.
-  - **Shizuku (Mode B):** Binder IPC via `RevShizukuService` + `IRevDaemon` AIDL for silent split-APK installation, user-scoped privileged ops, and permission/AppOps management.
-  - **Root (Mode C):** Privileged root daemon (`RevRootService` via Magisk / KernelSU / APatch `libsu`) supporting full `/data/data`, DE data, AppOps, per-app SSAID (`settings_ssaid.xml`), UID network policy, install-source spoofing, system-app mounting, root phone categories (Wi-Fi, Bluetooth, Messaging/RCS, Private DNS, System Settings), and external `rclone` CLI remotes.
-- **RevCore Archive & Streaming Crypto (`RVB2`)**:
-  - **Streaming Chunked AEAD (`RVB2`):** AES-256-GCM in 1 MiB streaming chunks (zero whole-file memory buffering), **600,000 PBKDF2-HMAC-SHA256** iterations, random salt + nonce prefix + per-chunk AAD binding, atomic `.tmp` rename, plus read-only legacy `VDB2`/`VDB1` decryption.
-  - **Posix FS & Tar+Zstd (`RevArchiveEngine`):** Pure-Kotlin POSIX `tar` + `zstd-jni` streaming archives preserving permissions/symlinks, gated by `RevSecurityGuards` canonical path containment and traversal/symlink-escape checks.
-- **Cloud Transports**:
-  - **WebDAV & SAF Cloud Folder (`WebDavCloudClient`):** Pure-Kotlin HTTP/WebDAV and Android DocumentProvider tree sync.
-  - **Telegram Cloud (`TelegramCloudClient`):** Pure-Kotlin Bot API vault (works root & non-root) with auto chat detection, 45 MiB multi-part splitting, and a pinned channel catalog (`revbackup_index.json`).
-  - **Rclone CLI (`RevSystemManager`):** INI remote management, probing, push/pull, and deletion using an external `rclone` binary when installed.
+---
 
-## Testing
+## Highlights
 
-```bash
-./gradlew :revcore:testDebugUnitTest :app:testDebugUnitTest --tests "com.revbackup.app.SecurityAndCryptoTest" --tests "com.revbackup.app.RevPhase3Test"
-```
+- **Complete App Backups** — Back up base & split APKs, private app data (CE & DE), external data, OBB, media, runtime permissions, AppOps, battery whitelist, and install source.
+- **Flexible Access Modes** — Works seamlessly in **Root mode** (Magisk, KernelSU, APatch), **Shizuku mode** (silent installs & batch APK backups without root), or **Standard mode** (no root required).
+- **Personal Data & Folders** — Back up and restore SMS/MMS messages, call logs, contacts, calendars, wallpapers, saved Wi-Fi networks, and any custom device folder.
+- **Smart Storage Modes** — Choose between **Full archives** (`None`, `GZIP`, `LZ4`, `ZSTD`), **Deduplicated Snapshots**, or **1:1 Delta Mirrors** to save time and storage space.
+- **Zero-Trust Encryption & Open PC Recovery** — Protect sensitive backups with **Argon2id + AES-256-GCM** encryption and sealed metadata. Every encrypted backup includes a standalone **PC Recovery Kit** so you can recover your data on Linux, macOS, or Windows anytime — even without a phone.
+- **Your Cloud, Your Rules** — Connect **Google Drive**, **WebDAV / Nextcloud**, **SMB / SFTP / NAS**, **rclone remotes**, or **Telegram** for encrypted off-device copies.
+- **Hands-Free Schedules** — Automate recurring backups (and scheduled restores) with Wi-Fi, charging, and battery-level rules, plus automatic retention pruning and snapshot locking.
+- **Easy Migration** — Import existing **Swift Backup** archives, **APK / APKS / XAPK / APKM** bundles, and legacy backups right into RevBackup.
+
+---
+
+## Access Modes at a Glance
+
+| Feature | Standard Mode | Shizuku Mode | Root Mode |
+| --- | :---: | :---: | :---: |
+| Installed & Split APKs | Yes | Yes | Yes |
+| Silent Batch App Restore | Guided | Yes | Yes |
+| Private App Data (CE / DE), Permissions & AppOps | — | — | Yes |
+| Messages, Call Logs, Contacts, Calendar & Wallpapers | Yes | Yes | Yes |
+| Custom Folders & Cloud Sync | Yes | Yes | Yes |
+| Saved Wi-Fi Networks, Bluetooth & System Tools | — | — | Yes |
+
+---
+
+## Getting Started
+
+1. Download the latest release APK from [**GitHub Releases**](https://github.com/irexanon/RevBackup/releases/latest).
+2. Install RevBackup and complete the quick 2-step setup:
+   - **Step 1:** Grant Storage and Notification permissions.
+   - **Step 2:** Choose **Root**, **Shizuku**, or **Standard** mode — RevBackup automatically verifies your selected mode.
+3. Start backing up individual apps with custom options, run a one-tap batch backup, or connect a cloud vault and schedule automatic backups.
+
+---
+
+## For Developers & Contributors
+
+Technical documentation covering module boundaries, streaming archive pipelines, encryption wire specs, and UI state architecture lives in [`doc/architecture/`](doc/architecture/README.md).

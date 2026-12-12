@@ -12,6 +12,7 @@ import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -38,6 +39,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -51,14 +53,15 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.revbackup.app.R
-import com.revbackup.core.model.EnvironmentOverview
 import com.revbackup.app.ui.components.*
 import com.revbackup.app.ui.theme.LocalVaultColors
+import com.revbackup.core.model.EnvironmentOverview
+import com.revbackup.core.model.ShizukuStatus
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Animated RevBackup Splash Screen matching stitch_swift_backup_ui_ux_design/splash_screen/code.html
+ * Animated RevBackup Splash Screen.
  */
 @Composable
 fun SplashScreen(
@@ -92,7 +95,6 @@ fun SplashScreen(
             .clickable(onClick = onFinished)
             .testTag("splash_screen")
     ) {
-        // Subtle radial ambient aura + decorative M3E scallop watermarks
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -142,7 +144,7 @@ fun SplashScreen(
                     shape = RoundedCornerShape(30.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     shadowElevation = 14.dp,
-                    border = BorderStroke(1.dp, primary.copy(alpha = 0.25f)),
+                    border = BorderStroke(1.dp, primary.copy(alpha = 0.35f)),
                     modifier = Modifier.size(112.dp)
                 ) {
                     Image(
@@ -194,218 +196,17 @@ fun SplashScreen(
 }
 
 /**
- * Onboarding Step 1 matching stitch_swift_backup_ui_ux_design/getting_started_setup/code.html
+ * Onboarding Step 1: Clean welcome + essential permissions collection.
  */
 @Composable
 fun GettingStartedScreen(
     onGetStarted: () -> Unit,
     onSkip: () -> Unit
 ) {
-    val vault = LocalVaultColors.current
-    val primary = MaterialTheme.colorScheme.primary
-
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        bottomBar = {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Button(
-                    onClick = onGetStarted,
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .widthIn(max = 560.dp)
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .testTag("onboarding_get_started_button")
-                ) {
-                    Text(
-                        text = "Get started",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-        }
-    ) { pad ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(pad),
-            contentAlignment = Alignment.TopCenter
-        ) {
-            Column(
-                modifier = Modifier
-                    .widthIn(max = 560.dp)
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp)
-            ) {
-                // Top progress pill & Skip
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .width(28.dp)
-                                .height(8.dp)
-                                .clip(CircleShape)
-                                .background(primary)
-                        )
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = "Step 1 of 2",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    TextButton(
-                        onClick = onSkip,
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
-                            .testTag("onboarding_skip_button")
-                    ) {
-                        Text(
-                            text = "Skip",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                // Expressive Welcome Banner
-                Surface(
-                    shape = RoundedCornerShape(30.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Box(modifier = Modifier.fillMaxWidth()) {
-                        ScallopShapeCanvas(
-                            color = primary.copy(alpha = 0.08f),
-                            lobes = 8,
-                            modifier = Modifier
-                                .size(170.dp)
-                                .align(Alignment.TopEnd)
-                                .offset(x = 46.dp, y = (-38).dp)
-                        )
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(22.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(14.dp)
-                            ) {
-                                Surface(
-                                    shape = RoundedCornerShape(20.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    modifier = Modifier.size(60.dp)
-                                ) {
-                                    Image(
-                                        painter = painterResource(id = R.drawable.revbackup_logo),
-                                        contentDescription = "RevBackup emblem",
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                }
-                                StatusPill(
-                                    text = "Welcome to RevBackup",
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    containerColor = MaterialTheme.colorScheme.primaryContainer
-                                )
-                            }
-
-                            Text(
-                                text = "Keep your apps & memories safe in one tap",
-                                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "Back up apps, contacts, wallpapers, and more to your phone or cloud — ready to restore anytime.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-
-                // 3 Expressive M3E Highlights (Connected Group)
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    ConnectedGroupItem(
-                        title = "Apps, contacts & personal data",
-                        subtitle = "Save apps, calendars, wallpapers, and custom folders",
-                        icon = Icons.Rounded.Apps,
-                        iconBg = MaterialTheme.colorScheme.primaryContainer,
-                        iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        position = ConnectedGroupPosition.TOP
-                    )
-                    ConnectedGroupItem(
-                        title = "Automatic cloud sync",
-                        subtitle = "Keep an extra encrypted copy in your cloud or NAS",
-                        icon = Icons.Rounded.CloudSync,
-                        iconBg = MaterialTheme.colorScheme.secondaryContainer,
-                        iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
-                        position = ConnectedGroupPosition.MIDDLE
-                    )
-                    ConnectedGroupItem(
-                        title = "Works with or without root",
-                        subtitle = "Automatically unlocks deeper backups if your phone is rooted",
-                        icon = Icons.Rounded.VerifiedUser,
-                        iconBg = vault.verifiedContainer,
-                        iconTint = vault.onVerifiedContainer,
-                        position = ConnectedGroupPosition.BOTTOM
-                    )
-                }
-            }
-        }
-    }
-}
-
-/**
- * Onboarding Step 2 matching stitch_swift_backup_ui_ux_design/access_mode_verification/code.html
- */
-@Composable
-fun AccessModeVerificationScreen(
-    overview: EnvironmentOverview,
-    onRecheck: () -> Unit,
-    onBack: () -> Unit,
-    onComplete: (selectedMode: String) -> Unit
-) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val cs = MaterialTheme.colorScheme
     val vault = LocalVaultColors.current
-    val scope = rememberCoroutineScope()
-    var selectedMode by remember(overview.isRooted) {
-        mutableStateOf(if (overview.isRooted) "root" else "standard")
-    }
-    var isChecking by remember { mutableStateOf(false) }
     var resumeTick by remember { mutableIntStateOf(0) }
 
     var hasNotifications by remember {
@@ -441,7 +242,18 @@ fun AccessModeVerificationScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val ignoringBattery = remember(isChecking, resumeTick) {
+    val hasAllFiles = remember(resumeTick) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { Environment.isExternalStorageManager() }.getOrDefault(false)
+        } else {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    val ignoringBattery = remember(resumeTick) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             runCatching {
                 val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -450,10 +262,8 @@ fun AccessModeVerificationScreen(
         } else true
     }
 
-    BackHandler(onBack = onBack)
-
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = cs.background,
         bottomBar = {
             Box(
                 modifier = Modifier
@@ -462,30 +272,27 @@ fun AccessModeVerificationScreen(
                     .padding(horizontal = 20.dp, vertical = 14.dp),
                 contentAlignment = Alignment.Center
             ) {
-                ConnectedSplitButtons(
-                    leftText = if (isChecking) "Checking…" else "Re-check",
-                    leftIcon = Icons.Rounded.Refresh,
-                    onLeftClick = {
-                        scope.launch {
-                            isChecking = true
-                            onRecheck()
-                            delay(550)
-                            isChecking = false
-                        }
-                    },
-                    rightText = "Verify & continue",
-                    rightIcon = Icons.Rounded.Check,
-                    onRightClick = { onComplete(selectedMode) },
-                    leftContainer = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    leftContent = MaterialTheme.colorScheme.onSurface,
-                    rightContainer = MaterialTheme.colorScheme.primary,
-                    rightContent = MaterialTheme.colorScheme.onPrimary,
-                    leftTag = "onboarding_recheck_button",
-                    rightTag = "onboarding_continue_button",
-                    leftWeight = 0.85f,
-                    rightWeight = 1.35f,
-                    modifier = Modifier.widthIn(max = 560.dp)
-                )
+                Button(
+                    onClick = onGetStarted,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .widthIn(max = 560.dp)
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .testTag("onboarding_get_started_button")
+                ) {
+                    Text(
+                        text = "Continue",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
     ) { pad ->
@@ -503,202 +310,167 @@ fun AccessModeVerificationScreen(
                     .padding(horizontal = 20.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
-                // Header Row
+                // Step indicator & Skip
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    CircularIconButton(
-                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Back",
-                        onClick = onBack
-                    )
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
-                        )
-                        Box(
-                            modifier = Modifier
                                 .width(28.dp)
                                 .height(8.dp)
                                 .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary)
+                                .background(cs.primary)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(cs.surfaceContainerHighest)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "Step 1 of 2",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant
                         )
                     }
-                    StatusPill(
-                        text = "Step 2 of 2",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                    )
+
+                    TextButton(
+                        onClick = onSkip,
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("onboarding_skip_button")
+                    ) {
+                        Text(
+                            text = "Skip",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = cs.onSurfaceVariant
+                        )
+                    }
                 }
 
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                // Clean Welcome Card
+                Surface(
+                    shape = RoundedCornerShape(26.dp),
+                    color = cs.surfaceContainer,
+                    border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.60f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = cs.surfaceContainerHighest,
+                                modifier = Modifier.size(54.dp)
+                            ) {
+                                Image(
+                                    painter = painterResource(id = R.drawable.revbackup_logo),
+                                    contentDescription = "RevBackup emblem",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Welcome to RevBackup",
+                                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = cs.onSurface
+                                )
+                                Text(
+                                    text = "Fast, private backups for apps & personal data",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Permissions Section right inside Setup Step 1
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "Choose access mode",
-                        style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface
+                        text = "Permissions",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = cs.onSurface,
+                        modifier = Modifier.padding(horizontal = 4.dp)
                     )
                     Text(
-                        text = "RevBackup detects your root provider automatically and adapts cleanly when running without root.",
+                        text = "Grant access below so backups can run smoothly and save to your storage.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                // Mode Cards — show the best-matching mode first
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    val renderRootCard: @Composable () -> Unit = {
-                        AccessModeChoiceCard(
-                            title = "Root mode",
-                            badge = when {
-                                overview.isRooted -> "${overview.rootBackend.displayName} Ready"
-                                overview.rootBinaryDenied -> "Permission Needed"
-                                else -> "Root Only"
-                            },
-                            badgeColor = if (overview.isRooted) vault.onVerifiedContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                            badgeBg = if (overview.isRooted) vault.verifiedContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                            subtitle = "Complete app data & logins, RCS, Wi-Fi passwords, Bluetooth & system settings.",
-                            icon = Icons.Rounded.AdminPanelSettings,
-                            selected = selectedMode == "root",
-                            onClick = { selectedMode = "root" },
-                            tag = "access_mode_root_card"
-                        )
-                    }
-                    val renderStandardCard: @Composable () -> Unit = {
-                        AccessModeChoiceCard(
-                            title = "Standard mode",
-                            badge = if (overview.isRooted) "No Root Needed" else "Recommended",
-                            badgeColor = if (!overview.isRooted) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer,
-                            badgeBg = if (!overview.isRooted) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer,
-                            subtitle = "Installed apps, SMS & call history, Contacts, Calendar, Wallpapers, Folders & Cloud.",
-                            icon = Icons.Rounded.Smartphone,
-                            selected = selectedMode == "standard",
-                            onClick = { selectedMode = "standard" },
-                            tag = "access_mode_standard_card"
-                        )
-                    }
-                    if (overview.isRooted) {
-                        renderRootCard()
-                        renderStandardCard()
-                    } else {
-                        renderStandardCard()
-                        renderRootCard()
-                    }
-                }
-
-                // Live Quick Setup Checklist
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text(
-                        text = "Quick setup checklist",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = cs.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
                     )
 
-                    val rootSubtitle = when {
-                        overview.isRooted -> "Connected via ${overview.rootBackend.displayName}"
-                        overview.rootBinaryDenied -> "Grant access in Magisk, KernelSU, or APatch"
-                        selectedMode == "standard" -> "Standard Android mode active"
-                        else -> "No root detected — Standard mode will be used"
-                    }
-                    ConnectedGroupItem(
-                        title = if (selectedMode == "root") "Root access" else "Standard backup mode",
-                        subtitle = rootSubtitle,
-                        icon = if (overview.isRooted || selectedMode == "standard") Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
-                        iconBg = if (overview.isRooted || selectedMode == "standard") vault.verifiedContainer else vault.warningContainer,
-                        iconTint = if (overview.isRooted || selectedMode == "standard") vault.onVerifiedContainer else vault.onWarningContainer,
-                        position = ConnectedGroupPosition.TOP,
-                        trailing = {
-                            StatusPill(
-                                text = when {
-                                    overview.isRooted -> "Ready"
-                                    selectedMode == "standard" -> "Ready"
-                                    else -> "Optional"
-                                },
-                                color = if (overview.isRooted || selectedMode == "standard") vault.onVerifiedContainer else vault.onWarningContainer,
-                                containerColor = if (overview.isRooted || selectedMode == "standard") vault.verifiedContainer else vault.warningContainer
-                            )
-                        }
-                    )
+                    Spacer(Modifier.height(4.dp))
 
-                    ConnectedGroupItem(
-                        title = "Progress notifications",
-                        subtitle = if (hasNotifications) "Shows live backup progress & completion alerts" else "Allow alerts so backups stay visible in the background",
-                        icon = Icons.Rounded.NotificationsActive,
-                        iconBg = MaterialTheme.colorScheme.primaryContainer,
-                        iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        position = ConnectedGroupPosition.MIDDLE,
-                        trailing = {
-                            if (hasNotifications || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                                StatusPill(
-                                    text = "Ready",
-                                    color = vault.onVerifiedContainer,
-                                    containerColor = vault.verifiedContainer
-                                )
-                            } else {
-                                FilledTonalButton(
-                                    onClick = { notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                    modifier = Modifier
-                                        .height(40.dp)
-                                        .minimumInteractiveComponentSize()
-                                ) {
-                                    Text("Allow", style = MaterialTheme.typography.labelMedium)
+                    // 1. Storage / All Files Access
+                    SetupPermissionRow(
+                        title = "Storage access",
+                        subtitle = if (hasAllFiles) "Ready to save backups on device storage"
+                        else "Needed to store backups outside app cache",
+                        icon = Icons.Rounded.FolderOpen,
+                        granted = hasAllFiles,
+                        position = ConnectedGroupPosition.TOP,
+                        onGrant = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(
+                                            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                            Uri.parse("package:${context.packageName}")
+                                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
                                 }
                             }
                         }
                     )
 
-                    ConnectedGroupItem(
-                        title = "Local backup storage",
-                        subtitle = "Private app vault & Android folder picker ready",
-                        icon = Icons.Rounded.FolderOpen,
-                        iconBg = MaterialTheme.colorScheme.secondaryContainer,
-                        iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    // 2. Notifications
+                    SetupPermissionRow(
+                        title = "Notifications",
+                        subtitle = if (hasNotifications) "Progress & completion alerts enabled"
+                        else "Shows live backup progress in the status bar",
+                        icon = Icons.Rounded.NotificationsActive,
+                        granted = hasNotifications,
                         position = ConnectedGroupPosition.MIDDLE,
-                        trailing = {
-                            StatusPill(
-                                text = "Ready",
-                                color = vault.onVerifiedContainer,
-                                containerColor = vault.verifiedContainer
-                            )
+                        onGrant = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
                         }
                     )
 
-                    ConnectedGroupItem(
-                        title = "Background schedules",
-                        subtitle = if (ignoringBattery) "Allowed to run nightly backups reliably" else "Exclude from battery saver so nightly backups run on time",
+                    // 3. Background / Battery optimization (optional)
+                    SetupPermissionRow(
+                        title = "Unrestricted background",
+                        subtitle = if (ignoringBattery) "Scheduled & large backups won't be paused"
+                        else "Optional · Keeps long backups running reliably",
                         icon = Icons.Rounded.BatteryChargingFull,
-                        iconBg = MaterialTheme.colorScheme.tertiaryContainer,
-                        iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                        granted = ignoringBattery,
                         position = ConnectedGroupPosition.BOTTOM,
-                        trailing = {
-                            if (ignoringBattery || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
-                                StatusPill(
-                                    text = "Ready",
-                                    color = vault.onVerifiedContainer,
-                                    containerColor = vault.verifiedContainer
-                                )
-                            } else {
-                                FilledTonalButton(
-                                    onClick = {
-                                        runCatching {
-                                            context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-                                        }
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                    modifier = Modifier
-                                        .height(40.dp)
-                                        .minimumInteractiveComponentSize()
-                                ) {
-                                    Text("Allow", style = MaterialTheme.typography.labelMedium)
+                        onGrant = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(
+                                            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                            Uri.parse("package:${context.packageName}")
+                                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
                                 }
                             }
                         }
@@ -710,85 +482,468 @@ fun AccessModeVerificationScreen(
 }
 
 @Composable
-private fun AccessModeChoiceCard(
+private fun SetupPermissionRow(
     title: String,
-    badge: String,
-    badgeColor: Color,
-    badgeBg: Color,
     subtitle: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    selected: Boolean,
-    onClick: () -> Unit,
-    tag: String
+    icon: ImageVector,
+    granted: Boolean,
+    position: ConnectedGroupPosition,
+    onGrant: () -> Unit
 ) {
-    val border = if (selected) {
-        BorderStroke(1.8.dp, MaterialTheme.colorScheme.primary)
-    } else {
-        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-    }
-    val container = if (selected) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh
+    val cs = MaterialTheme.colorScheme
+    val vault = LocalVaultColors.current
+    ConnectedGroupItem(
+        title = title,
+        subtitle = subtitle,
+        icon = icon,
+        iconBg = if (granted) vault.verifiedContainer else cs.secondaryContainer,
+        iconTint = if (granted) vault.onVerifiedContainer else cs.onSecondaryContainer,
+        position = position,
+        onClick = if (granted) null else onGrant,
+        trailing = {
+            if (granted) {
+                StatusPill(
+                    text = "Allowed",
+                    icon = Icons.Rounded.Check,
+                    color = vault.onVerifiedContainer,
+                    containerColor = vault.verifiedContainer
+                )
+            } else {
+                FilledTonalButton(
+                    onClick = onGrant,
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    modifier = Modifier.defaultMinSize(minHeight = 36.dp)
+                ) {
+                    Text("Allow", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    )
+}
+
+/**
+ * Onboarding Step 2: Simply ask user to pick a mode, then detect & verify cleanly.
+ */
+@Composable
+fun AccessModeVerificationScreen(
+    overview: EnvironmentOverview,
+    shizukuStatus: ShizukuStatus = ShizukuStatus(),
+    onRequestShizukuPermission: () -> Unit = {},
+    onRecheck: () -> Unit,
+    onBack: () -> Unit,
+    onComplete: (selectedMode: String) -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val vault = LocalVaultColors.current
+    val scope = rememberCoroutineScope()
+
+    var selectedMode by remember { mutableStateOf<String?>(null) }
+    var isDetecting by remember { mutableStateOf(false) }
+    var hasDetectedForMode by remember { mutableStateOf<String?>(null) }
+
+    BackHandler(onBack = onBack)
+
+    fun runDetectionFor(mode: String) {
+        selectedMode = mode
+        if (mode == "standard") {
+            isDetecting = false
+            hasDetectedForMode = "standard"
+            return
+        }
+        scope.launch {
+            isDetecting = true
+            hasDetectedForMode = null
+            onRecheck()
+            delay(550L)
+            isDetecting = false
+            hasDetectedForMode = mode
+        }
     }
 
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(24.dp),
-        color = container,
-        border = border,
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag(tag)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalAlignment = Alignment.Top
-        ) {
+    val modeReady = when (selectedMode) {
+        "root" -> overview.isRooted
+        "shizuku" -> shizukuStatus.running && shizukuStatus.permissionGranted
+        "standard" -> true
+        else -> false
+    }
+
+    Scaffold(
+        containerColor = cs.background,
+        bottomBar = {
             Box(
                 modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest),
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(22.dp)
-                )
+                val ctaEnabled = selectedMode != null && !isDetecting && (selectedMode == "standard" || modeReady)
+                val ctaLabel = when {
+                    selectedMode == null -> "Select a mode to continue"
+                    isDetecting -> "Detecting ${selectedMode?.replaceFirstChar { it.uppercase() }}..."
+                    selectedMode == "root" && !overview.isRooted -> "Root not detected"
+                    selectedMode == "shizuku" && !modeReady -> "Shizuku not ready"
+                    else -> "Finish setup"
+                }
+                Button(
+                    onClick = {
+                        selectedMode?.let { onComplete(it) }
+                    },
+                    enabled = ctaEnabled,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .widthIn(max = 560.dp)
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .testTag("onboarding_complete_button")
+                ) {
+                    if (isDetecting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = cs.onPrimary
+                        )
+                        Spacer(Modifier.width(10.dp))
+                    }
+                    Text(
+                        text = ctaLabel,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (ctaEnabled) {
+                        Spacer(Modifier.width(8.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
             }
+        }
+    ) { pad ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(pad),
+            contentAlignment = Alignment.TopCenter
+        ) {
             Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                modifier = Modifier
+                    .widthIn(max = 560.dp)
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
+                // Header: Back + Step 2 of 2
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Back",
+                            tint = cs.onSurface
+                        )
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(cs.primary.copy(alpha = 0.65f))
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(28.dp)
+                                .height(8.dp)
+                                .clip(CircleShape)
+                                .background(cs.primary)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "Step 2 of 2",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant
+                        )
+                    }
+                }
+
+                // Clean Title
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Choose backup mode",
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                        color = cs.onSurface
+                    )
+                    Text(
+                        text = "Pick how RevBackup should access your apps. We will verify your chosen mode right away.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = cs.onSurfaceVariant
+                    )
+                }
+
+                // 3 Clean Mode Selection Cards
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ModeSelectionCard(
+                        title = "Root mode",
+                        subtitle = "Full apps + private data, permissions, Wi-Fi & system backups",
+                        badge = "Full access",
+                        icon = Icons.Rounded.AdminPanelSettings,
+                        selected = selectedMode == "root",
+                        onClick = { runDetectionFor("root") },
+                        testTag = "mode_option_root"
+                    )
+
+                    ModeSelectionCard(
+                        title = "Shizuku mode",
+                        subtitle = "Silent installs & batch APK backups without root",
+                        badge = "Enhanced",
+                        icon = Icons.Rounded.Bolt,
+                        selected = selectedMode == "shizuku",
+                        onClick = { runDetectionFor("shizuku") },
+                        testTag = "mode_option_shizuku"
+                    )
+
+                    ModeSelectionCard(
+                        title = "Standard mode",
+                        subtitle = "Apps (APKs), messages, contacts, wallpapers & folders",
+                        badge = "No root",
+                        icon = Icons.Rounded.PhoneAndroid,
+                        selected = selectedMode == "standard",
+                        onClick = { runDetectionFor("standard") },
+                        testTag = "mode_option_standard"
+                    )
+                }
+
+                // Clean Detection Result Banner (only shown AFTER user picks a mode!)
+                AnimatedVisibility(visible = selectedMode != null) {
+                    val mode = selectedMode ?: return@AnimatedVisibility
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = when {
+                            isDetecting -> cs.surfaceContainerHigh
+                            modeReady -> vault.verifiedContainer
+                            else -> cs.surfaceContainerHigh
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            when {
+                                isDetecting -> cs.outlineVariant.copy(alpha = 0.65f)
+                                modeReady -> vault.verified.copy(alpha = 0.65f)
+                                else -> vault.warning.copy(alpha = 0.65f)
+                            }
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                if (isDetecting) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(22.dp),
+                                        strokeWidth = 2.4.dp,
+                                        color = cs.primary
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = if (modeReady) Icons.Rounded.CheckCircle else Icons.Rounded.Info,
+                                        contentDescription = null,
+                                        tint = if (modeReady) vault.onVerifiedContainer else vault.warning,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    val statusTitle = when {
+                                        isDetecting -> "Checking ${mode.replaceFirstChar { it.uppercase() }} access..."
+                                        mode == "root" && overview.isRooted ->
+                                            "Root ready (${overview.rootBackend.displayName})"
+                                        mode == "root" ->
+                                            "Root access not detected"
+                                        mode == "shizuku" && modeReady ->
+                                            "Shizuku ready"
+                                        mode == "shizuku" && shizukuStatus.running ->
+                                            "Shizuku running — permission required"
+                                        mode == "shizuku" ->
+                                            "Shizuku service not running"
+                                        else ->
+                                            "Standard mode ready"
+                                    }
+                                    val statusDesc = when {
+                                        isDetecting -> "Verifying permissions and system bridge..."
+                                        mode == "root" && overview.isRooted ->
+                                            "Full app data, permissions, and system backups are unlocked."
+                                        mode == "root" ->
+                                            "Approve RevBackup in Magisk, KernelSU, or APatch and tap Retry, or switch to Standard mode."
+                                        mode == "shizuku" && modeReady ->
+                                            "Shizuku bridge verified for silent app restores and batch jobs."
+                                        mode == "shizuku" && shizukuStatus.running ->
+                                            "Grant permission to RevBackup inside Shizuku."
+                                        mode == "shizuku" ->
+                                            "Start Shizuku first, then tap Retry — or choose Standard mode."
+                                        else ->
+                                            "Ready to back up APKs, messages, contacts, wallpapers, and folders."
+                                    }
+                                    Text(
+                                        text = statusTitle,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (!isDetecting && modeReady) vault.onVerifiedContainer else cs.onSurface
+                                    )
+                                    Text(
+                                        text = statusDesc,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (!isDetecting && modeReady) {
+                                            vault.onVerifiedContainer.copy(alpha = 0.88f)
+                                        } else {
+                                            cs.onSurfaceVariant
+                                        }
+                                    )
+                                }
+                            }
+
+                            if (!isDetecting && !modeReady && hasDetectedForMode == mode) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (mode == "shizuku" && shizukuStatus.running && !shizukuStatus.permissionGranted) {
+                                        Button(
+                                            onClick = {
+                                                onRequestShizukuPermission()
+                                                runDetectionFor("shizuku")
+                                            },
+                                            shape = CircleShape,
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text("Grant Shizuku", fontWeight = FontWeight.SemiBold)
+                                        }
+                                    } else {
+                                        Button(
+                                            onClick = { runDetectionFor(mode) },
+                                            shape = CircleShape,
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Retry", fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
+                                    FilledTonalButton(
+                                        onClick = { runDetectionFor("standard") },
+                                        shape = CircleShape,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("Use Standard", fontWeight = FontWeight.Medium)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModeSelectionCard(
+    title: String,
+    subtitle: String,
+    badge: String,
+    icon: ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    val cs = MaterialTheme.colorScheme
+    val border = if (selected) {
+        BorderStroke(1.8.dp, cs.primary)
+    } else {
+        BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.60f))
+    }
+    val container = if (selected) cs.secondaryContainer else cs.surfaceContainer
+
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(20.dp),
+        color = container,
+        border = border,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 15.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (selected) cs.primary else cs.surfaceContainerHigh),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (selected) cs.onPrimary else cs.primary,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(
                         text = title,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (selected) cs.onSecondaryContainer else cs.onSurface,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(Modifier.width(8.dp))
-                    StatusPill(text = badge, color = badgeColor, containerColor = badgeBg)
+                    StatusPill(
+                        text = badge,
+                        color = if (selected) cs.onPrimary else cs.onSurfaceVariant,
+                        containerColor = if (selected) cs.primary else cs.surfaceContainerHighest
+                    )
                 }
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = if (selected) cs.onSecondaryContainer.copy(alpha = 0.90f) else cs.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
+            RadioButton(
+                selected = selected,
+                onClick = onClick
+            )
         }
     }
 }

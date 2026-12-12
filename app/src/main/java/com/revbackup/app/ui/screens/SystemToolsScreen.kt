@@ -12,6 +12,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -983,56 +984,122 @@ private fun SpecialDataScreen(
                                 )
                             }
                         } else {
-                            scopedBackups.forEachIndexed { idx, rec ->
-                                val relevantCats = if (focusPreset.scopedIds.isEmpty()) {
-                                    rec.categories
-                                } else {
-                                    rec.categories.filter { it in focusPreset.scopedIds }.ifEmpty { rec.categories }
-                                }
-                                GroupedListRow(
-                                    title = formatFriendlyTimestamp(rec.createdAt),
-                                    subtitle = relevantCats.joinToString(", ") { friendlySpecialCategoryLabel(it) },
-                                    icon = if (rec.encrypted) Icons.Rounded.Lock else Icons.Rounded.Restore,
-                                    iconTint = cs.primary,
-                                    trailing = {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                scopedBackups.forEachIndexed { idx, rec ->
+                                    val relevantCats = if (focusPreset.scopedIds.isEmpty()) {
+                                        rec.categories
+                                    } else {
+                                        rec.categories.filter { it in focusPreset.scopedIds }.ifEmpty { rec.categories }
+                                    }
+                                    val friendlyTime = formatFriendlyTimestamp(rec.createdAt).ifBlank { rec.createdAt.ifBlank { "Saved backup" } }
+                                    val subtitleText = buildString {
+                                        append(relevantCats.joinToString(", ") { friendlySpecialCategoryLabel(it) })
+                                        if (rec.encrypted) append(" · Encrypted")
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(18.dp),
+                                        color = cs.surfaceContainerHigh,
+                                        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.55f)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(14.dp),
+                                            verticalArrangement = Arrangement.spacedBy(12.dp)
                                         ) {
-                                            IconButton(
-                                                onClick = { onShareBackup(rec.ref) },
-                                                modifier = Modifier
-                                                    .minimumInteractiveComponentSize()
-                                                    .testTag("special_share_backup_${idx}")
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                                             ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Share,
-                                                    contentDescription = "Export or share backup ZIP",
-                                                    tint = cs.onSurfaceVariant,
-                                                    modifier = Modifier.size(19.dp)
-                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(42.dp)
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .background(cs.secondaryContainer),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (rec.encrypted) Icons.Rounded.Lock else Icons.Rounded.Restore,
+                                                        contentDescription = null,
+                                                        tint = cs.onSecondaryContainer,
+                                                        modifier = Modifier.size(21.dp)
+                                                    )
+                                                }
+                                                Column(
+                                                    modifier = Modifier.weight(1f),
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                                ) {
+                                                    Text(
+                                                        text = friendlyTime,
+                                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                        color = cs.onSurface,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = subtitleText,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = cs.onSurfaceVariant,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
                                             }
-                                            IconButton(
-                                                onClick = { pendingDeleteBackup = rec },
-                                                modifier = Modifier
-                                                    .minimumInteractiveComponentSize()
-                                                    .testTag("special_delete_backup_${idx}")
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.DeleteOutline,
-                                                    contentDescription = "Delete backup snapshot",
-                                                    tint = vault.danger,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
+                                                Button(
+                                                    onClick = { pendingRestore = rec },
+                                                    shape = CircleShape,
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .height(44.dp)
+                                                        .testTag("special_restore_backup_${idx}")
+                                                ) {
+                                                    Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text("Restore", fontWeight = FontWeight.SemiBold)
+                                                }
+                                                FilledTonalIconButton(
+                                                    onClick = { onShareBackup(rec.ref) },
+                                                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                                        containerColor = cs.surfaceContainerHighest,
+                                                        contentColor = cs.onSurface
+                                                    ),
+                                                    modifier = Modifier
+                                                        .size(48.dp)
+                                                        .testTag("special_share_backup_${idx}")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Share,
+                                                        contentDescription = "Export or share backup ZIP",
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                }
+                                                FilledTonalIconButton(
+                                                    onClick = { pendingDeleteBackup = rec },
+                                                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                                        containerColor = cs.errorContainer,
+                                                        contentColor = cs.onErrorContainer
+                                                    ),
+                                                    modifier = Modifier
+                                                        .size(48.dp)
+                                                        .testTag("special_delete_backup_${idx}")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.DeleteOutline,
+                                                        contentDescription = "Delete backup snapshot",
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                }
                                             }
-                                            SwiftTonalPillButton(
-                                                text = "Restore",
-                                                onClick = { pendingRestore = rec }
-                                            )
                                         }
                                     }
-                                )
-                                if (idx < scopedBackups.lastIndex) SubtleRowDivider()
+                                }
                             }
                         }
                     }

@@ -284,33 +284,6 @@ fun AppsScreen(
                                 modifier = Modifier.testTag("apps_filter_sheet_button")
                             )
 
-                            val allSelected = state.selectedPackages.size >= filtered.size && filtered.isNotEmpty()
-                            CircularIconButton(
-                                icon = when {
-                                    !inSelectionMode -> Icons.AutoMirrored.Rounded.PlaylistAddCheck
-                                    allSelected -> Icons.Rounded.CheckBox
-                                    else -> Icons.Rounded.CheckBoxOutlineBlank
-                                },
-                                contentDescription = when {
-                                    !inSelectionMode -> "Select multiple apps"
-                                    allSelected -> "Deselect all"
-                                    else -> "Select all"
-                                },
-                                onClick = {
-                                    if (!inSelectionMode) {
-                                        explicitSelectMode = true
-                                    } else if (allSelected) {
-                                        onClearSelection()
-                                    } else {
-                                        onSelectAll()
-                                    }
-                                },
-                                containerColor = if (inSelectionMode) cs.primary else cs.surfaceContainerHigh,
-                                contentColor = if (inSelectionMode) cs.onPrimary else cs.onSurface,
-                                size = 40.dp,
-                                modifier = Modifier.testTag("apps_select_all_toggle")
-                            )
-
                             Box {
                                 CircularIconButton(
                                     icon = Icons.Rounded.MoreVert,
@@ -643,7 +616,7 @@ fun AppsScreen(
 
                                 val segShape = connectedGroupShape(groupPositionFor(index, filtered.size))
                                 val rowBg by animateColorAsState(
-                                    targetValue = if (isSelected) cs.secondaryContainer.copy(alpha = 0.72f) else cs.surfaceContainer,
+                                    targetValue = if (isSelected) cs.secondaryContainer.copy(alpha = 0.94f) else cs.surfaceContainer,
                                     animationSpec = tween(durationMillis = 140),
                                     label = "app_row_bg"
                                 )
@@ -883,7 +856,44 @@ fun AppsScreen(
                     .padding(end = 16.dp, bottom = 20.dp)
             ) {
                 if (state.selectedPackages.isEmpty()) {
-                    if (state.screenMode == AppsScreenMode.LOCAL_APPS && filtered.isNotEmpty()) {
+                    if (inSelectionMode && filtered.isNotEmpty()) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            SmallFloatingActionButton(
+                                onClick = {
+                                    explicitSelectMode = false
+                                    onClearSelection()
+                                },
+                                shape = CircleShape,
+                                containerColor = csDock.surfaceContainerHighest,
+                                contentColor = csDock.onSurface,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("apps_dock_cancel_select")
+                            ) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Exit selection")
+                            }
+                            ExtendedFloatingActionButton(
+                                onClick = onSelectAll,
+                                shape = RoundedCornerShape(24.dp),
+                                containerColor = csDock.primary,
+                                contentColor = csDock.onPrimary,
+                                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 8.dp),
+                                modifier = Modifier.testTag("apps_dock_select_all"),
+                                icon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DoneAll,
+                                        contentDescription = null
+                                    )
+                                },
+                                text = {
+                                    Text("Select all (${filtered.size})", fontWeight = FontWeight.SemiBold)
+                                }
+                            )
+                        }
+                    } else if (state.screenMode == AppsScreenMode.LOCAL_APPS && filtered.isNotEmpty()) {
                         ExtendedFloatingActionButton(
                             onClick = { explicitSelectMode = true },
                             shape = RoundedCornerShape(24.dp),

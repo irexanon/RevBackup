@@ -144,7 +144,7 @@ fun HomeScreen(
         String.format(java.util.Locale.US, "%.1f%% used", storageStats.third * 100f)
     }
     val pendingCount = (unbackedUserAppsCount + updatedAppsCount).coerceAtLeast(0)
-    val cardBorder = BorderStroke(0.75.dp, cs.outlineVariant.copy(alpha = 0.25f))
+    val cardBorder = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.60f))
 
     PullToRefreshBox(
         isRefreshing = isRefreshing,
@@ -187,27 +187,6 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Surface(
-                            onClick = {
-                                showHealthSheet = true
-                                onRunHealthScan()
-                            },
-                            shape = CircleShape,
-                            color = cs.surfaceContainerHigh,
-                            modifier = Modifier
-                                .size(44.dp)
-                                .testTag("home_health_button")
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.HealthAndSafety,
-                                    contentDescription = "Run Backup Health Check",
-                                    tint = if (healthReport != null) vault.verified else cs.onSurface,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-
-                        Surface(
                             onClick = { onNavigate(HomeDestination.GLOBAL_SEARCH) },
                             shape = CircleShape,
                             color = cs.surfaceContainerHigh,
@@ -243,7 +222,7 @@ fun HomeScreen(
                         onClick = onInspectProgress,
                         shape = RoundedCornerShape(24.dp),
                         color = cs.surfaceContainer,
-                        border = BorderStroke(1.dp, accent.copy(alpha = 0.38f)),
+                        border = BorderStroke(1.dp, accent.copy(alpha = 0.65f)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("home_active_op_banner")
@@ -873,142 +852,7 @@ fun HomeScreen(
             }
 
             // 8. Tools & Diagnostics (Preserved access to Health Check, Migrate, Verify, Root tools, Activity)
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "TOOLS & DIAGNOSTICS",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 1.2.sp
-                        ),
-                        color = cs.primary,
-                        modifier = Modifier.padding(horizontal = 4.dp)
-                    )
-                    GroupedListCard {
-                        GroupedListRow(
-                            title = "Backup health check",
-                            subtitle = healthReport?.let {
-                                "Score ${it.score}% · ${it.verifiedSnapshots} verified"
-                            } ?: "Scan archives, permissions & app coverage",
-                            icon = Icons.Rounded.HealthAndSafety,
-                            iconTint = cs.primary,
-                            trailing = {
-                                if (healthReport != null) {
-                                    StatusPill(
-                                        text = "${healthReport.score}%",
-                                        color = if (healthReport.score >= 80) vault.onVerifiedContainer else vault.onWarningContainer,
-                                        containerColor = if (healthReport.score >= 80) vault.verifiedContainer else vault.warningContainer
-                                    )
-                                } else {
-                                    Icon(
-                                        Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                        contentDescription = null,
-                                        tint = cs.onSurfaceVariant
-                                    )
-                                }
-                            },
-                            onClick = {
-                                showHealthSheet = true
-                                onRunHealthScan()
-                            }
-                        )
-                        SubtleRowDivider()
-                        GroupedListRow(
-                            title = "Import & migrate",
-                            subtitle = "Swift Backup, Neo-Backup & APK bundles",
-                            icon = Icons.Rounded.MoveUp,
-                            iconTint = cs.secondary,
-                            trailing = {
-                                Icon(
-                                    Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                    contentDescription = null,
-                                    tint = cs.onSurfaceVariant
-                                )
-                            },
-                            onClick = { onNavigate(HomeDestination.MIGRATE) }
-                        )
-                        if (backedUpAppsCount > 0) {
-                            SubtleRowDivider()
-                            GroupedListRow(
-                                title = "Verify saved snapshots",
-                                subtitle = "Check SHA-256 integrity across local backups",
-                                icon = Icons.Rounded.Verified,
-                                iconTint = vault.verified,
-                                trailing = {
-                                    Icon(
-                                        Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                        contentDescription = null,
-                                        tint = cs.onSurfaceVariant
-                                    )
-                                },
-                                onClick = onVerifyAllBackups
-                            )
-                        }
-                        if (overview.isRooted) {
-                            SubtleRowDivider()
-                            GroupedListRow(
-                                title = "Device settings & Bluetooth",
-                                subtitle = "Paired gear, permissions & Private DNS",
-                                icon = Icons.Rounded.Tune,
-                                iconTint = vault.danger,
-                                trailing = {
-                                    Icon(
-                                        Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                        contentDescription = null,
-                                        tint = cs.onSurfaceVariant
-                                    )
-                                },
-                                onClick = { onNavigate(HomeDestination.SPECIAL_DEVICE_BT) }
-                            )
-                            SubtleRowDivider()
-                            GroupedListRow(
-                                title = "System app & stealth tools",
-                                subtitle = if (mountsCount > 0) "$mountsCount mounted · Hide root tells" else "Install as system app & hide tells",
-                                icon = Icons.Rounded.VisibilityOff,
-                                iconTint = vault.warning,
-                                trailing = {
-                                    Icon(
-                                        Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                        contentDescription = null,
-                                        tint = cs.onSurfaceVariant
-                                    )
-                                },
-                                onClick = { onNavigate(HomeDestination.SYS_MOUNT) }
-                            )
-                            SubtleRowDivider()
-                            GroupedListRow(
-                                title = "System & Root files",
-                                subtitle = "Modules, scripts & /data/adb backups",
-                                icon = Icons.Rounded.Terminal,
-                                iconTint = cs.primary,
-                                trailing = {
-                                    Icon(
-                                        Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                        contentDescription = null,
-                                        tint = cs.onSurfaceVariant
-                                    )
-                                },
-                                onClick = { onNavigate(HomeDestination.ADB_TREE) }
-                            )
-                        }
-                        SubtleRowDivider()
-                        GroupedListRow(
-                            title = "Activity history",
-                            subtitle = "Recent backups, restores & diagnostics",
-                            icon = Icons.AutoMirrored.Rounded.ReceiptLong,
-                            iconTint = cs.onSurfaceVariant,
-                            trailing = {
-                                Icon(
-                                    Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                    contentDescription = null,
-                                    tint = cs.onSurfaceVariant
-                                )
-                            },
-                            onClick = { onNavigate(HomeDestination.ACTIVITY_LOG) }
-                        )
-                    }
-                }
-            }
+
         }
     }
 

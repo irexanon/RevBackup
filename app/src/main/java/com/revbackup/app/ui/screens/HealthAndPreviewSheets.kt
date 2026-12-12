@@ -149,7 +149,7 @@ fun HealthScanModalSheet(
                         StatusPill(
                             text = if (isHealthy) "Healthy" else "Needs attention",
                             color = if (isHealthy) vault.onVerifiedContainer else vault.onWarningContainer,
-                            containerColor = cs.surface.copy(alpha = 0.55f)
+                            containerColor = cs.surfaceContainerHigh.copy(alpha = 0.92f)
                         )
                     }
                 }
@@ -312,7 +312,7 @@ fun MessagePreviewBottomSheet(
                                     Text(
                                         text = formatFriendlyTimestamp(msg.dateMs.toString()),
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = cs.onSurfaceVariant.copy(alpha = 0.72f)
+                                        color = cs.onSurfaceVariant.copy(alpha = 0.92f)
                                     )
                                 }
                             }

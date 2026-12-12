@@ -283,13 +283,13 @@ fun OperationProgressScreen(
                             WavyProgressBar(
                                 progress = frac.coerceAtLeast(0.04f),
                                 waveColor = heroAccent,
-                                trackColor = cs.surface.copy(alpha = 0.40f),
+                                trackColor = cs.surfaceContainerHighest.copy(alpha = 0.90f),
                                 animated = true
                             )
 
                             Surface(
                                 shape = RoundedCornerShape(18.dp),
-                                color = cs.surface.copy(alpha = 0.42f),
+                                color = cs.surfaceContainerHigh.copy(alpha = 0.92f),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
@@ -344,7 +344,7 @@ fun OperationProgressScreen(
                         )
                         ops.forEachIndexed { idx, op ->
                             val isCurrent = !op.done && op.opid == primaryOp.opid
-                            val rowBg = if (isCurrent) cs.primaryContainer.copy(alpha = 0.65f) else cs.surfaceContainerHigh
+                            val rowBg = if (isCurrent) cs.primaryContainer.copy(alpha = 0.92f) else cs.surfaceContainerHigh
                             val (icon, iconBg, iconTint) = when {
                                 op.done && op.ok -> Triple(Icons.Rounded.Check, vault.verifiedContainer, vault.onVerifiedContainer)
                                 op.done -> Triple(Icons.Rounded.Close, vault.dangerContainer, vault.onDangerContainer)
@@ -473,7 +473,7 @@ fun OperationProgressScreen(
                             if (!nextStepTip.isNullOrBlank()) {
                                 Surface(
                                     shape = RoundedCornerShape(16.dp),
-                                    color = cs.surface.copy(alpha = 0.45f),
+                                    color = cs.surfaceContainerHigh.copy(alpha = 0.92f),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Row(
@@ -501,7 +501,7 @@ fun OperationProgressScreen(
                             ) {
                                 Surface(
                                     shape = CircleShape,
-                                    color = cs.surface.copy(alpha = 0.42f)
+                                    color = cs.surfaceContainerHigh.copy(alpha = 0.92f)
                                 ) {
                                     Text(
                                         text = "${ops.count { it.ok }}/${ops.size.coerceAtLeast(1)} succeeded",
@@ -513,7 +513,7 @@ fun OperationProgressScreen(
                                 if (totalFails > 0) {
                                     Surface(
                                         shape = CircleShape,
-                                        color = cs.surface.copy(alpha = 0.42f)
+                                        color = cs.surfaceContainerHigh.copy(alpha = 0.92f)
                                     ) {
                                         Text(
                                             text = "$totalFails warning(s)",

@@ -195,31 +195,6 @@ fun AppDetailScreen(
     BackHandler(onBack = onBack)
 
     val latestBackup = remember(backups) { backups.firstOrNull() }
-    val triggerBackup = {
-        if (encryptionNeedsPassphrase) {
-            showAdvancedSheet = true
-        } else {
-            onStartBackup(
-                BackupRequest(
-                    packageName = app.packageName,
-                    userId = app.userId,
-                    mode = mode,
-                    compression = codec,
-                    items = selectedItems.ifEmpty { setOf(BackupItemType.APK) },
-                    encryptData = encryptData,
-                    encryptApk = encryptApk,
-                    passphrase = passphrase,
-                    destId = destId,
-                    verify = verify,
-                    dryRun = false,
-                    includeSsaid = includeSsaid,
-                    includeNetpolicy = isRooted && includeNetpolicy,
-                    note = noteText
-                )
-            )
-        }
-    }
-
     val cs = MaterialTheme.colorScheme
     Scaffold(
         containerColor = cs.surface,
@@ -430,7 +405,7 @@ fun AppDetailScreen(
                                     Surface(
                                         onClick = { showEditTagsDialog = true },
                                         shape = CircleShape,
-                                        color = cs.primaryContainer.copy(alpha = 0.7f)
+                                        color = cs.primaryContainer.copy(alpha = 0.92f)
                                     ) {
                                         Text(
                                             text = "#$tag",
@@ -585,16 +560,8 @@ fun AppDetailScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    TextButton(
-                                        onClick = { showAdvancedSheet = true },
-                                        modifier = Modifier.testTag("app_dry_run_button")
-                                    ) {
-                                        Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(5.dp))
-                                        Text("Backup options")
-                                    }
                                     if (launchIntent != null && !app.isSystem) {
-                                        TextButton(
+                                        FilledTonalButton(
                                             onClick = {
                                                 runCatching {
                                                     context.startActivity(
@@ -605,22 +572,30 @@ fun AppDetailScreen(
                                                     )
                                                 }
                                             },
-                                            modifier = Modifier.testTag("app_detail_info_button")
+                                            shape = CircleShape,
+                                            colors = ButtonDefaults.filledTonalButtonColors(
+                                                containerColor = cs.surfaceContainerHighest,
+                                                contentColor = cs.onSurface
+                                            ),
+                                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                                            modifier = Modifier
+                                                .heightIn(min = 44.dp)
+                                                .testTag("app_detail_info_button")
                                         ) {
-                                            Text("App info")
+                                            Text("App info", fontWeight = FontWeight.Medium)
                                         }
                                     }
                                 }
                                 Button(
-                                    onClick = triggerBackup,
+                                    onClick = { showAdvancedSheet = true },
                                     shape = CircleShape,
-                                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                                    contentPadding = PaddingValues(horizontal = 22.dp, vertical = 12.dp),
                                     modifier = Modifier
-                                        .heightIn(min = 44.dp)
+                                        .heightIn(min = 48.dp)
                                         .testTag("app_start_backup_button")
                                 ) {
-                                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
+                                    Icon(Icons.Rounded.Backup, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
                                     Text("Backup", fontWeight = FontWeight.SemiBold)
                                 }
                             }
@@ -707,7 +682,7 @@ fun AppDetailScreen(
                                     var recMenuOpen by remember { mutableStateOf(false) }
 
                                     if (idx > 0) {
-                                        HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.3f))
+                                        HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.55f))
                                     }
 
                                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1422,7 +1397,7 @@ fun AppDetailScreen(
                         Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = if (encryptionNeedsPassphrase) "ENTER PASSWORD" else "BACKUP",
+                            text = if (encryptionNeedsPassphrase) "Enter Password" else "Start Backup",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold
                         )

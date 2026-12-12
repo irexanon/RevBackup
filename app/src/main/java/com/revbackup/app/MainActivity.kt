@@ -376,7 +376,12 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
         } else {
             AccessModeVerificationScreen(
                 overview = overview,
-                onRecheck = { vm.refreshAll() },
+                shizukuStatus = shizukuStatus,
+                onRequestShizukuPermission = vm::requestShizukuPermission,
+                onRecheck = {
+                    vm.refreshAll()
+                    vm.refreshShizukuStatus()
+                },
                 onBack = { onboardingStep = 0 },
                 onComplete = { mode -> vm.completeOnboarding(mode) }
             )
@@ -991,6 +996,23 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                                                         configExports = automateState.configExports,
                                                         uiPreferences = uiPrefs,
                                                         showBackButton = false,
+                                                        healthReport = healthReport,
+                                                        isScanningHealth = isScanningHealth,
+                                                        backedUpAppsCount = appsState.backedUpAppsCount,
+                                                        mountsCount = systemState.sysMounts.size,
+                                                        shizukuStatus = shizukuStatus,
+                                                        onRunHealthScan = vm::runBackupHealthScan,
+                                                        onClearHealthReport = vm::clearHealthReport,
+                                                        onVerifyAllBackups = vm::startVerifyAllBackups,
+                                                        onOpenMigrate = { activeSubScreen = ActiveSubScreen.MIGRATE },
+                                                        onOpenDeviceBt = {
+                                                            specialFocus = SpecialFocusPreset.DEVICE_BT
+                                                            activeSubScreen = ActiveSubScreen.SPECIAL
+                                                        },
+                                                        onOpenAdbTree = { activeSubScreen = ActiveSubScreen.ADB },
+                                                        onOpenUnbackedApps = { handleHomeDestination(HomeDestination.APPS_UNBACKED) },
+                                                        onOpenCloud = { currentTab = 1 },
+                                                        onRequestShizuku = vm::requestShizukuPermission,
                                                         onOpenStoragePicker = { activeSubScreen = ActiveSubScreen.STORAGE_LOCATION },
                                                         onOpenActivityLog = { activeSubScreen = ActiveSubScreen.ACTIVITY_LOG },
                                                         onOpenSysMount = { activeSubScreen = ActiveSubScreen.SYS_MOUNT },
