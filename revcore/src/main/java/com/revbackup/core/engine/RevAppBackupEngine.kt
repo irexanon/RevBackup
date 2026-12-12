@@ -10,6 +10,8 @@ import android.os.Build
 import android.os.Environment
 import com.revbackup.core.api.RevFormatters
 import com.revbackup.core.archive.ArchiveCodecEngine
+import com.revbackup.core.crypto.RevRecoveryKit
+import com.revbackup.core.crypto.RevSealedMetadata
 import com.revbackup.core.crypto.RevVaultCrypto
 import com.revbackup.core.daemon.RevDaemonClient
 import com.revbackup.core.security.RevSecurityGuards
@@ -56,6 +58,13 @@ class RevAppBackupEngine(
     suspend fun backupAppApk(
         app: AppEntry,
         request: BackupRequest,
+        onProgress: (percent: Int, phase: String, item: String) -> Unit
+    ): Result<BackupRecord> = backupAppApk(app, request, sealMetadata = true, onProgress = onProgress)
+
+    suspend fun backupAppApk(
+        app: AppEntry,
+        request: BackupRequest,
+        sealMetadata: Boolean,
         onProgress: (percent: Int, phase: String, item: String) -> Unit
     ): Result<BackupRecord> = withContext(Dispatchers.IO) {
         runCatching {
@@ -198,9 +207,12 @@ class RevAppBackupEngine(
                     apkTmp.copyTo(finalApkArchive, overwrite = true)
                     apkTmp.delete()
                 }
-                if (shouldEncrypt) {
-                    File(backupDir, "RECOVERY.md").writeText(RevSystemManager.readRecoveryGuide())
-                }
+                RevRecoveryKit.writeRecoveryKit(
+                    targetDir = backupDir,
+                    packageName = app.packageName,
+                    compression = request.compression.apiKey,
+                    encrypted = shouldEncrypt
+                )
                 apkOk = true
             } finally {
                 if (!apkOk) apkTmp.delete()
@@ -290,7 +302,7 @@ class RevAppBackupEngine(
                 put("mode", request.mode.apiKey)
                 put("compression", request.compression.apiKey)
                 put("encrypted", shouldEncrypt)
-                put("encryption_scheme", if (shouldEncrypt) "aes-256-gcm-pbkdf2" else "none")
+                put("encryption_scheme", if (shouldEncrypt) "rvb2-v3-argon2id-aes256gcm" else "none")
                 put("archive_file", finalApkArchive.name)
                 put("sha256", apkSha)
                 put("size_bytes", totalArchiveSize)
@@ -303,7 +315,12 @@ class RevAppBackupEngine(
                 put("user", request.userId)
                 put("split_count", app.splitCount)
             }
-            File(backupDir, "manifest.json").writeText(manifest.toString(2))
+            val manifestToWrite = if (sealMetadata && shouldEncrypt && effectivePass.isNotBlank()) {
+                RevSealedMetadata.sealManifest(backupDir, manifest, effectivePass)
+            } else {
+                manifest
+            }
+            File(backupDir, "manifest.json").writeText(manifestToWrite.toString(2))
 
             if (request.verify) {
                 val recheck = sha256OfFile(finalApkArchive)
@@ -354,13 +371,14 @@ class RevAppBackupEngine(
             val dir = File(ref)
             val manifestFile = File(dir, "manifest.json")
             if (!manifestFile.exists()) error("ERR_BAD_REF: manifest.json missing")
-            val manifest = JSONObject(manifestFile.readText())
-            val pkg = manifest.optString("package", dir.parentFile?.name.orEmpty())
-            val encrypted = manifest.optBoolean("encrypted", false)
+            val rawManifest = JSONObject(manifestFile.readText())
+            val pkg = rawManifest.optString("package", dir.parentFile?.name.orEmpty())
+            val encrypted = rawManifest.optBoolean("encrypted", false)
             val effectivePass = passphrase.ifBlank { resolvePassphrase(pkg) }
             if (encrypted && effectivePass.isBlank()) {
                 error("ERR_PASSPHRASE_REQUIRED: Enter passphrase to decrypt backup")
             }
+            val (manifest, _) = RevSealedMetadata.unsealManifest(dir, rawManifest, effectivePass, strict = true)
 
             val itemsMetaArr = manifest.optJSONArray("items_meta")
             val wantedKeys = if (selectedItems.isEmpty()) setOf("apk") else selectedItems.map { it.apiKey }.toSet()

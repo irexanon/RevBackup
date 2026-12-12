@@ -5,6 +5,8 @@ import android.os.Build
 import android.os.Environment
 import com.revbackup.core.privilege.RootShell
 import java.util.Locale
+import com.revbackup.core.crypto.RevRecoveryKit
+import com.revbackup.core.crypto.RevSealedMetadata
 import com.revbackup.core.crypto.RevVaultCrypto
 import com.revbackup.core.api.RevFormatters
 import com.revbackup.core.model.*
@@ -102,7 +104,7 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
                         BackupRecord(
                             ref = inst.absolutePath,
                             packageName = m.optString("package", pkgDir.name),
-                            label = m.optString("label", pkgDir.name),
+                            label = m.optString("label", "").ifBlank { pkgDir.name },
                             versionName = m.optString("versionName", "1.0"),
                             versionCode = m.optLong("versionCode", 1L),
                             createdAt = m.optString("created_at", ""),
@@ -167,12 +169,15 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
         true
     }
 
-    suspend fun getLocalBackupDetailInfo(ref: String): BackupDetailInfo? = withContext(Dispatchers.IO) {
+    suspend fun getLocalBackupDetailInfo(ref: String, passphrase: String = ""): BackupDetailInfo? = withContext(Dispatchers.IO) {
         val dir = File(ref)
         val mf = File(dir, "manifest.json")
         if (!mf.exists()) return@withContext null
         runCatching {
-            val m = JSONObject(mf.readText())
+            val rawM = JSONObject(mf.readText())
+            val pkgName = rawM.optString("package", dir.parentFile?.name ?: dir.name)
+            val effectivePass = passphrase.ifBlank { store.resolvePassphrase(pkgName) }
+            val (m, isUnlocked) = RevSealedMetadata.unsealManifest(dir, rawM, effectivePass, strict = false)
             val arcName = m.optString("archive_file", "apk.zip")
             val arcFile = File(dir, arcName)
             val enc = m.optBoolean("encrypted", false)
@@ -206,7 +211,7 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
                 userId = m.optInt("user", 0),
                 sizeBytes = m.optLong("size_bytes", calculateDirectorySize(dir)),
                 packageName = m.optString("package", dir.parentFile?.name ?: dir.name),
-                label = m.optString("label", dir.parentFile?.name ?: dir.name),
+                label = m.optString("label", "").ifBlank { dir.parentFile?.name ?: dir.name },
                 versionName = m.optString("versionName", "1.0"),
                 versionCode = m.optLong("versionCode", 1L),
                 deviceSdk = Build.VERSION.SDK_INT,
@@ -216,7 +221,7 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
                 grantedPermsCount = grantedCount,
                 encrypted = enc,
                 locked = File(dir, ".protectedBackup").exists() || File(dir, ".locked").exists() || m.optBoolean("locked", false),
-                unlocked = true,
+                unlocked = isUnlocked,
                 hasAccessibilityService = (m.optJSONArray("accessibility_services")?.length() ?: 0) > 0,
                 hasNotificationListener = (m.optJSONArray("notification_listeners")?.length() ?: 0) > 0,
                 hasNotificationPolicyXml = m.optString("notification_policy_xml", "").isNotBlank(),
@@ -318,7 +323,7 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
                 val enc = File(outDir, "path.zip.rvb2")
                 encryptFileAesGcm(zipFile, enc, passphrase)
                 zipFile.delete()
-                File(outDir, "RECOVERY.md").writeText(com.revbackup.core.system.RevSystemManager.readRecoveryGuide())
+                RevRecoveryKit.writeRecoveryKit(outDir, src.name, "zip", encrypted = true)
                 enc
             } else {
                 zipFile

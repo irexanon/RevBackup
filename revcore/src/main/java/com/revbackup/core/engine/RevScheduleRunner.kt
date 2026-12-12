@@ -67,6 +67,9 @@ internal class RevScheduleRunner(
         RevResult.catching {
             val cfg = store.readConfig()
             val effectiveTags = appTags.ifEmpty { env.readHostPrefs().appTags }
+            if (job.action.equals("restore", ignoreCase = true)) {
+                return@catching triggerScheduledRestore(job, effectiveTags, cfg.favoritePackages, awaitCompletion = false)
+            }
             when (job.category) {
                 "phone_data" -> {
                     val cats = job.items.ifEmpty { listOf("messages", "contacts", "call_logs", "calendar", "wallpapers") }
@@ -117,10 +120,12 @@ internal class RevScheduleRunner(
         tempTenthsC: Int
     ): RevResult<ScheduleTickSummary> = RevResult.catching {
         val autoBackedUp = checkNewInstalledPackages()
-        val enabled = store.readSchedules().filter { it.enabled && it.action == "backup" }
+        val enabled = store.readSchedules().filter {
+            it.enabled && (it.action.equals("backup", ignoreCase = true) || it.action.equals("restore", ignoreCase = true))
+        }
         if (trigger == "manual") {
             if (enabled.isEmpty()) {
-                return@catching ScheduleTickSummary(0, 0, 0, autoBackedUp, "No active backup schedule found. Turn on a schedule first.")
+                return@catching ScheduleTickSummary(0, 0, 0, autoBackedUp, "No active schedule found. Turn on a schedule first.")
             }
             val msg = runScheduleNow(enabled.first()).getOrNull() ?: "Triggered schedule"
             return@catching ScheduleTickSummary(1, 1, 0, autoBackedUp, msg)
@@ -258,8 +263,63 @@ internal class RevScheduleRunner(
         )
     }
 
+    private suspend fun triggerScheduledRestore(
+        job: ScheduleJob,
+        appTags: Map<String, List<String>>,
+        favoritePackages: Set<String>,
+        awaitCompletion: Boolean
+    ): String {
+        val globalPass = store.readGlobalPassphrase()
+        when (job.category) {
+            "phone_data" -> {
+                val backups = phoneDataEngine.listSpecialBackupsLocal()
+                val latest = backups.maxByOrNull { it.createdAt }
+                    ?: error("ERR_NOT_FOUND: No local phone data backup available to restore for '${job.name}'")
+                val cats = job.items.ifEmpty { latest.categories }
+                specialCoordinator.startSpecialRestore(latest.ref, cats, globalPass)
+                if (awaitCompletion) tracker.awaitRunningOperations()
+                store.saveSchedule(job.copy(lastRun = store.nowIso()))
+                store.appendAudit("schedule-restore", job.name, "ok", "Scheduled phone data restore (${cats.joinToString(", ")})", "ERR_NONE")
+                return "Running scheduled phone data restore (${cats.size} categories)…"
+            }
+            "folders" -> {
+                val targetPath = job.folderPath.trim()
+                val allPaths = browser.listPathBackups()
+                val latest = (if (targetPath.isNotBlank()) allPaths.filter { it.sourcePath == targetPath } else allPaths)
+                    .maxByOrNull { it.createdAt }
+                    ?: error("ERR_NOT_FOUND: No local folder backup found for '$targetPath'")
+                specialCoordinator.startPathRestore(latest.ref, globalPass)
+                if (awaitCompletion) tracker.awaitRunningOperations()
+                store.saveSchedule(job.copy(lastRun = store.nowIso()))
+                store.appendAudit("schedule-restore", job.name, "ok", "Scheduled folder restore (${latest.sourcePath})", "ERR_NONE")
+                return "Running scheduled folder restore for ${latest.sourcePath}…"
+            }
+            else -> {
+                val localBackups = browser.listLocalBackups()
+                val targets = selectTargetBackupsForRestore(localBackups, job, appTags, favoritePackages)
+                if (targets.isEmpty()) {
+                    return "No local app backups matched '${job.name}'."
+                }
+                val items = resolveItems(job.items, isRooted)
+                backupCoordinator.startBatchRestore(
+                    backups = targets,
+                    items = items,
+                    password = globalPass
+                )
+                if (awaitCompletion) tracker.awaitRunningOperations()
+                store.saveSchedule(job.copy(lastRun = store.nowIso()))
+                store.appendAudit("schedule-restore", job.name, "ok", "Scheduled restore of ${targets.size} app(s)", "ERR_NONE")
+                return "Running scheduled restore '${job.name}' for ${targets.size} app(s)…"
+            }
+        }
+    }
+
     private suspend fun executeScheduledJobSync(job: ScheduleJob) {
         val prefs = env.readHostPrefs()
+        if (job.action.equals("restore", ignoreCase = true)) {
+            triggerScheduledRestore(job, prefs.appTags, store.readConfig().favoritePackages, awaitCompletion = true)
+            return
+        }
         val uploadTarget = cloudCoordinator.resolveUploadDestination(job.destId, autoCloudUpload = false, autoCloudWifiOnly = true)
 
         when (job.category) {
@@ -452,6 +512,31 @@ internal class RevScheduleRunner(
                 }
                 else -> apps.filter { job.packages.contains(it.packageName) && it.isInstalled }
             }
+
+        /**
+         * Selects the newest local [BackupRecord] per package matching [job]'s target mode
+         * for scheduled restore jobs (`action == "restore"`).
+         */
+        fun selectTargetBackupsForRestore(
+            backups: List<BackupRecord>,
+            job: ScheduleJob,
+            appTags: Map<String, List<String>> = emptyMap(),
+            favoritePackages: Set<String> = emptySet()
+        ): List<BackupRecord> {
+            val newestPerPkg = backups
+                .groupBy { it.packageName }
+                .values
+                .mapNotNull { list -> list.maxByOrNull { it.createdAt } }
+            return when (job.targetMode) {
+                "all" -> newestPerPkg
+                "favorites" -> newestPerPkg.filter { it.packageName in favoritePackages }
+                "tag" -> newestPerPkg.filter { rec ->
+                    val tagsForPkg = appTags[rec.packageName].orEmpty() + rec.tags
+                    tagsForPkg.any { t -> t.equals(job.tagFilter, ignoreCase = true) }
+                }
+                else -> newestPerPkg.filter { job.packages.contains(it.packageName) }
+            }.sortedBy { it.packageName }
+        }
 
         fun resolveItems(keys: List<String>, isRooted: Boolean): Set<BackupItemType> =
             keys.mapNotNull { key -> BackupItemType.entries.firstOrNull { it.apiKey == key } }

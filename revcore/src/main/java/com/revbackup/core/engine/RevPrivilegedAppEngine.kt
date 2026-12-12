@@ -4,6 +4,9 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
+import com.revbackup.core.archive.RevArchiveEngine
+import com.revbackup.core.crypto.RevRecoveryKit
+import com.revbackup.core.crypto.RevSealedMetadata
 import com.revbackup.core.daemon.RevDaemonClient
 import com.revbackup.core.installer.LocalPackageInstaller
 import com.revbackup.core.model.AppEntry
@@ -122,7 +125,7 @@ class RevPrivilegedAppEngine(
             return@withContext Result.success(baseDry)
         }
 
-        val baseResult = appEngine.backupAppApk(app, request) { pct, phase, item ->
+        val baseResult = appEngine.backupAppApk(app, request, sealMetadata = false) { pct, phase, item ->
             onProgress((pct * 55) / 100, phase, item)
         }
         val baseRecord = baseResult.getOrElse { return@withContext Result.failure(it) }
@@ -268,7 +271,8 @@ class RevPrivilegedAppEngine(
                     }
 
                     BackupMode.FULL -> {
-                        val dataArchiveName = if (encryptData) "data.rvb2" else "data.tar.zst"
+                        val dataExt = RevArchiveEngine.archiveExtensionForCodec(request.compression.apiKey, encryptData)
+                        val dataArchiveName = "data.$dataExt"
                         val dataArchiveFile = File(backupDir, dataArchiveName)
 
                         val daemonRes = RevDaemonClient.backupAppDataTree(
@@ -327,7 +331,8 @@ class RevPrivilegedAppEngine(
                 BackupItemType.MEDIA to "$extRoot/Android/media/${app.packageName}"
             )) {
                 if (itemType in request.items && itemType.apiKey !in existingTypes) {
-                    val extArchiveName = if (encryptData) "${itemType.apiKey}.rvb2" else "${itemType.apiKey}.tar.zst"
+                    val extExt = RevArchiveEngine.archiveExtensionForCodec(request.compression.apiKey, encryptData)
+                    val extArchiveName = "${itemType.apiKey}.$extExt"
                     val extArchiveFile = File(backupDir, extArchiveName)
                     val extRes = RevDaemonClient.backupAppDataTree(
                         context = context,
@@ -421,10 +426,22 @@ class RevPrivilegedAppEngine(
 
             manifest.put("engine", "revcore-daemon")
             manifest.put("mode", request.mode.apiKey)
+            manifest.put("compression", RevArchiveEngine.resolveCodecName(request.compression.apiKey))
             manifest.put("size_bytes", totalSize)
             manifest.put("items", JSONArray(existingTypes.toList()))
             manifest.put("items_meta", itemsMeta)
-            manifestFile.writeText(manifest.toString(2))
+            val finalManifest = if (encryptData && effectivePass.isNotBlank()) {
+                RevSealedMetadata.sealManifest(backupDir, manifest, effectivePass)
+            } else {
+                manifest
+            }
+            manifestFile.writeText(finalManifest.toString(2))
+            RevRecoveryKit.writeRecoveryKit(
+                targetDir = backupDir,
+                packageName = app.packageName,
+                compression = request.compression.apiKey,
+                encrypted = encryptData
+            )
             onProgress(100, "verified", existingTypes.joinToString("+"))
             baseRecord.copy(sizeBytes = totalSize, items = existingTypes.toList(), mode = request.mode.apiKey)
         }
@@ -488,8 +505,12 @@ class RevPrivilegedAppEngine(
         val dir = File(ref)
         val mf = File(dir, "manifest.json")
         if (!mf.exists()) return@withContext Result.failure(IllegalStateException("ERR_BAD_REF: Missing manifest.json"))
-        val manifest = JSONObject(mf.readText())
-        val pkg = manifest.optString("package")
+        val rawManifest = JSONObject(mf.readText())
+        val pkg = rawManifest.optString("package")
+        val initialPass = passphrase.ifBlank { resolvePassphrase(pkg) }
+        val manifest = runCatching {
+            RevSealedMetadata.unsealManifest(dir, rawManifest, initialPass, strict = true).first
+        }.getOrElse { return@withContext Result.failure(it) }
         val skipReason = RevSecurityGuards.skipReasonForPackage(
             packageName = pkg,
             activeMode = privilegeModeForBackend(backend),

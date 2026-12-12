@@ -2,7 +2,9 @@ package com.revbackup.core.engine
 
 import android.net.Uri
 import com.revbackup.core.api.EngineEnvironment
+import com.revbackup.core.archive.RevArchiveEngine
 import com.revbackup.core.archive.RevFolderIncrementalEngine
+import com.revbackup.core.crypto.RevRecoveryKit
 import com.revbackup.core.archive.RevMirrorEngine
 import com.revbackup.core.archive.RevSnapshotEngine
 import com.revbackup.core.daemon.RevDaemonClient
@@ -263,8 +265,10 @@ internal class RevSpecialAndPathCoordinator(
                     val stamp = store.stampNow
                     val outDir = File(store.pathBackupsRoot, "${slug}_$stamp").apply { mkdirs() }
                     val enc = effectivePass.isNotBlank()
-                    val archiveFile = File(outDir, if (enc) "path.tar.zst.rvb2" else "path.tar.zst")
-                    // Stream TAR -> Zstd -> Chunked RVB2 directly inside RevDaemon with zero plaintext temp file
+                    val codec = RevArchiveEngine.resolveCodecName(compression)
+                    val ext = RevArchiveEngine.archiveExtensionForCodec(codec, enc)
+                    val archiveFile = File(outDir, "path.$ext")
+                    // Stream TAR -> selected codec -> Chunked RVB2 directly inside RevDaemon with zero plaintext temp file
                     val daemonRes = RevDaemonClient.packDirectory(
                         context = env.appContext,
                         backend = backend,
@@ -277,14 +281,15 @@ internal class RevSpecialAndPathCoordinator(
                         archiveFile.delete()
                         error(daemonRes.optString("message", "RevCore folder archive failed"))
                     }
+                    RevRecoveryKit.writeRecoveryKit(outDir, File(sourcePath).name, codec, encrypted = enc)
                     val createdAt = store.nowIso()
                     File(outDir, "manifest.json").writeText(
                         JSONObject().put("source_path", sourcePath).put("created_at", createdAt)
                             .put("size_bytes", archiveFile.length()).put("encrypted", enc)
-                            .put("compression", "zstd").put("archive_file", archiveFile.name)
+                            .put("compression", codec).put("archive_file", archiveFile.name)
                             .put("engine", "revcore-path").toString(2)
                     )
-                    PathBackupRecord(outDir.absolutePath, sourcePath, createdAt, archiveFile.length(), enc, "zstd")
+                    PathBackupRecord(outDir.absolutePath, sourcePath, createdAt, archiveFile.length(), enc, codec)
                 }
 
                 else -> browser.backupPath(

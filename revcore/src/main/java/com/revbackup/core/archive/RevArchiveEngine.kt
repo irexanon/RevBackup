@@ -13,6 +13,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.util.UUID
 import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 
 /**
  * RevCore streaming POSIX TAR + PAX + Zstandard (.tar.zst) & RVB2 chunked-AEAD archive engine.
@@ -63,6 +64,57 @@ object RevArchiveEngine {
      * Streams one or more source trees directly through TAR -> Zstd (multi-threaded) -> Chunked AEAD
      * into [outArchiveFile] with ZERO plaintext temporary files.
      */
+    /** Resolves canonical codec name (`zstd`, `gzip`, `lz4`, `none`) from explicit spec or archive filename. */
+    fun resolveCodecName(codecSpec: String, fileName: String = ""): String {
+        val raw = codecSpec.trim().lowercase().substringBefore(':')
+        if (raw in setOf("zstd", "gzip", "gz", "lz4", "none", "tar")) {
+            return when (raw) {
+                "gz" -> "gzip"
+                "tar" -> "none"
+                else -> raw
+            }
+        }
+        val base = fileName.lowercase().removeSuffix(".rvb2").removeSuffix(".enc").removeSuffix(".vdb2").removeSuffix(".vdb1")
+        return when {
+            base.endsWith(".lz4") -> "lz4"
+            base.endsWith(".gz") || base.endsWith(".tgz") -> "gzip"
+            base.endsWith(".tar") -> "none"
+            else -> "zstd"
+        }
+    }
+
+    /** Parses optional compression level suffix (e.g. `zstd:10` -> 10). */
+    fun resolveZstdLevel(codecSpec: String, fallback: Int = 3): Int {
+        val part = codecSpec.substringAfter(':', "").toIntOrNull()
+        return (part ?: fallback).coerceIn(1, 19)
+    }
+
+    fun archiveExtensionForCodec(codecSpec: String, encrypted: Boolean): String {
+        val base = when (resolveCodecName(codecSpec)) {
+            "gzip" -> "tar.gz"
+            "lz4" -> "tar.lz4"
+            "none" -> "tar"
+            else -> "tar.zst"
+        }
+        return if (encrypted) "$base.rvb2" else base
+    }
+
+    fun findArchiveFile(dir: File, baseName: String): File? {
+        val candidates = listOf(
+            "$baseName.tar.zst.rvb2",
+            "$baseName.tar.lz4.rvb2",
+            "$baseName.tar.gz.rvb2",
+            "$baseName.tar.rvb2",
+            "$baseName.tar.zst.enc",
+            "$baseName.tar.gz.enc",
+            "$baseName.tar.zst",
+            "$baseName.tar.lz4",
+            "$baseName.tar.gz",
+            "$baseName.tar"
+        )
+        return candidates.map { File(dir, it) }.firstOrNull { it.exists() }
+    }
+
     fun packTreesToArchive(
         sources: List<TreeSource>,
         outArchiveFile: File,
@@ -70,6 +122,7 @@ object RevArchiveEngine {
         zstdLevel: Int = 3,
         zstdWorkers: Int = defaultZstdWorkers(),
         tempDir: File? = null,
+        codec: String = "",
         isCancelled: () -> Boolean = { false },
         onWarning: (String) -> Unit = {},
         onProgress: (percent: Int, currentItem: String, bytesDone: Long, totalBytes: Long) -> Unit = { _, _, _, _ -> }
@@ -105,10 +158,17 @@ object RevArchiveEngine {
                     BufferedOutputStream(rawFos, IO_BUFFER_SIZE)
                 }
                 baseOut.use { cipherOrBuf ->
-                    val zstdOut = ZstdOutputStream(cipherOrBuf, zstdLevel).apply {
-                        runCatching { setWorkers(zstdWorkers.coerceIn(1, 4)) }
+                    val resolvedCodec = resolveCodecName(codec, outArchiveFile.name)
+                    val effectiveLevel = resolveZstdLevel(codec, zstdLevel)
+                    val compOut: OutputStream = when (resolvedCodec) {
+                        "none" -> cipherOrBuf
+                        "gzip" -> GZIPOutputStream(cipherOrBuf, IO_BUFFER_SIZE)
+                        "lz4" -> RevLz4Frame.Lz4FrameOutputStream(cipherOrBuf)
+                        else -> ZstdOutputStream(cipherOrBuf, effectiveLevel).apply {
+                            runCatching { setWorkers(zstdWorkers.coerceIn(1, 4)) }
+                        }
                     }
-                    zstdOut.use { tarOut ->
+                    compOut.use { tarOut ->
                         val bufferedTar = BufferedOutputStream(tarOut, IO_BUFFER_SIZE)
                         for (src in sources) {
                             if (isCancelled()) throw InterruptedException("ERR_CANCELLED: Backup cancelled")
@@ -241,11 +301,13 @@ object RevArchiveEngine {
                 BufferedInputStream(FileInputStream(archiveFile), IO_BUFFER_SIZE)
             }
 
+            val pendingXattrsByFile = linkedMapOf<File, Map<String, ByteArray>>()
+            val pendingSelinuxByFile = linkedMapOf<File, String>()
             baseInput.use { cipherOrRaw ->
                 val buffered = BufferedInputStream(cipherOrRaw, IO_BUFFER_SIZE)
                 openDecompressStream(buffered).use { tarStream ->
                     val headerBuf = ByteArray(RevTarWire.TAR_BLOCK)
-                    var paxNext = mutableMapOf<String, String>()
+                    var paxNext = linkedMapOf<String, ByteArray>()
                     var gnuLongName: String? = null
                     var gnuLongLink: String? = null
 
@@ -261,7 +323,7 @@ object RevArchiveEngine {
                             val data = readEntryBytes(tarStream, hdr.size)
                             skipTarPadding(tarStream, hdr.size, ioBuf)
                             if (type == 'x'.code.toByte()) {
-                                paxNext.putAll(RevTarWire.parsePaxPayload(data))
+                                paxNext.putAll(RevTarWire.parsePaxPayloadBinary(data))
                             }
                             continue
                         }
@@ -273,11 +335,18 @@ object RevArchiveEngine {
                             continue
                         }
 
-                        val rawName = paxNext["path"] ?: gnuLongName ?: hdr.name
-                        val linkName = paxNext["linkpath"] ?: gnuLongLink ?: hdr.linkName
-                        val entrySize = paxNext["size"]?.toLongOrNull() ?: hdr.size
-                        val selinux = paxNext[RevTarWire.PAX_SELINUX_KEY]
-                        paxNext = mutableMapOf()
+                        val rawName = paxNext["path"]?.toString(Charsets.UTF_8) ?: gnuLongName ?: hdr.name
+                        val linkName = paxNext["linkpath"]?.toString(Charsets.UTF_8) ?: gnuLongLink ?: hdr.linkName
+                        val entrySize = paxNext["size"]?.toString(Charsets.UTF_8)?.toLongOrNull() ?: hdr.size
+                        val selinux = paxNext[RevTarWire.PAX_SELINUX_KEY]?.toString(Charsets.UTF_8)
+                        val entryXattrs = linkedMapOf<String, ByteArray>()
+                        for ((k, v) in paxNext) {
+                            if (k.startsWith(RevTarWire.PAX_XATTR_PREFIX) && k != RevTarWire.PAX_SELINUX_KEY) {
+                                val attrName = k.removePrefix(RevTarWire.PAX_XATTR_PREFIX)
+                                if (attrName.isNotBlank()) entryXattrs[attrName] = v
+                            }
+                        }
+                        paxNext = linkedMapOf()
                         gnuLongName = null
                         gnuLongLink = null
 
@@ -337,6 +406,9 @@ object RevArchiveEngine {
                         when {
                             type == '5'.code.toByte() -> {
                                 outFile.mkdirs()
+                                val finalDest = RevSecurityGuards.requirePathUnderTarget(target.targetDir, relPath)
+                                if (entryXattrs.isNotEmpty()) pendingXattrsByFile[finalDest] = entryXattrs
+                                if (target.restoreSelinux && !selinux.isNullOrBlank()) pendingSelinuxByFile[finalDest] = selinux
                                 if (cleanRestore) {
                                     RevPosixFs.applyOwnershipAndMode(
                                         file = outFile,
@@ -345,7 +417,8 @@ object RevArchiveEngine {
                                         mode = hdr.mode,
                                         isSymlink = false,
                                         mtimeSec = hdr.mtime,
-                                        selinuxContext = if (target.restoreSelinux) selinux else null
+                                        selinuxContext = if (target.restoreSelinux) selinux else null,
+                                        xattrs = entryXattrs
                                     )
                                 }
                             }
@@ -382,6 +455,9 @@ object RevArchiveEngine {
                                     }
                                 }
                                 skipTarPadding(tarStream, entrySize, ioBuf)
+                                val finalDest = RevSecurityGuards.requirePathUnderTarget(target.targetDir, relPath)
+                                if (entryXattrs.isNotEmpty()) pendingXattrsByFile[finalDest] = entryXattrs
+                                if (target.restoreSelinux && !selinux.isNullOrBlank()) pendingSelinuxByFile[finalDest] = selinux
                                 if (cleanRestore) {
                                     RevPosixFs.applyOwnershipAndMode(
                                         file = outFile,
@@ -390,7 +466,8 @@ object RevArchiveEngine {
                                         mode = hdr.mode,
                                         isSymlink = false,
                                         mtimeSec = hdr.mtime,
-                                        selinuxContext = if (target.restoreSelinux) selinux else null
+                                        selinuxContext = if (target.restoreSelinux) selinux else null,
+                                        xattrs = entryXattrs
                                     )
                                 }
                             }
@@ -425,6 +502,18 @@ object RevArchiveEngine {
                 }
                 if (target.restoreSelinux) {
                     RevPosixFs.restoreconRecursive(target.targetDir)
+                }
+            }
+            // Re-apply preserved POSIX xattrs & Linux file capabilities AFTER final chown/restorecon
+            // because Linux clears `security.capability` on ownership mutation.
+            for ((dstFile, ctx) in pendingSelinuxByFile) {
+                if (dstFile.exists() && !RevPosixFs.isSymlink(dstFile)) {
+                    RevPosixFs.applyOwnershipAndMode(dstFile, -1, -1, 0, false, 0L, ctx)
+                }
+            }
+            for ((dstFile, xattrs) in pendingXattrsByFile) {
+                if (dstFile.exists() && !RevPosixFs.isSymlink(dstFile)) {
+                    RevPosixFs.applyXattrs(dstFile, xattrs)
                 }
             }
 
@@ -599,6 +688,7 @@ object RevArchiveEngine {
         return when {
             b0 == 0x28 && b1 == 0xB5 && b2 == 0x2F && b3 == 0xFD -> ZstdInputStream(buffered)
             b0 == 0x1F && b1 == 0x8B -> GZIPInputStream(buffered, IO_BUFFER_SIZE)
+            b0 == 0x04 && b1 == 0x22 && b2 == 0x4D && b3 == 0x18 -> RevLz4Frame.Lz4FrameInputStream(buffered)
             else -> buffered
         }
     }

@@ -7,7 +7,9 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Paths
+import java.nio.ByteBuffer
 import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.UserDefinedFileAttributeView
 
 /**
  * Direct POSIX & SELinux metadata bridge using Android's bionic-backed android.system.Os.
@@ -41,7 +43,8 @@ object RevPosixFs {
             isSymlink -> PosixFileKind.SYMLINK
             isDir -> PosixFileKind.DIRECTORY
             else -> PosixFileKind.REGULAR
-        }
+        },
+        val xattrs: Map<String, ByteArray> = emptyMap()
     ) {
         val isRegularFile: Boolean get() = kind == PosixFileKind.REGULAR
         val isSpecial: Boolean
@@ -75,6 +78,9 @@ object RevPosixFs {
                     }.getOrNull()?.takeIf { it.isNotBlank() }
                 } else null
             } else null
+            val xattrs = if (!isLink && (kind == PosixFileKind.REGULAR || isDir)) {
+                readAllXattrs(file)
+            } else emptyMap()
             PosixStat(
                 uid = st.st_uid,
                 gid = st.st_gid,
@@ -85,7 +91,8 @@ object RevPosixFs {
                 isSymlink = isLink,
                 symlinkTarget = linkTarget,
                 selinuxContext = selinux,
-                kind = kind
+                kind = kind,
+                xattrs = xattrs
             )
         }.getOrNull()
         if (osStat != null) return osStat
@@ -116,7 +123,8 @@ object RevPosixFs {
             isSymlink = isLink,
             symlinkTarget = linkTarget,
             selinuxContext = null,
-            kind = kind
+            kind = kind,
+            xattrs = if (!isLink && (kind == PosixFileKind.REGULAR || isDir)) readHostUserXattrs(file) else emptyMap()
         )
     }
 
@@ -161,7 +169,8 @@ object RevPosixFs {
         mode: Int,
         isSymlink: Boolean,
         mtimeSec: Long,
-        selinuxContext: String?
+        selinuxContext: String?,
+        xattrs: Map<String, ByteArray> = emptyMap()
     ) {
         if (uid >= 0 && gid >= 0) {
             runCatching { Os.lchown(file.absolutePath, uid, gid) }
@@ -179,7 +188,92 @@ object RevPosixFs {
                     Os.setxattr(file.absolutePath, "security.selinux", value, 0)
                 }
             }
+            if (xattrs.isNotEmpty()) {
+                applyXattrs(file, xattrs)
+            }
         }
+    }
+
+    /**
+     * Reads POSIX extended attributes (including Linux file capabilities `security.capability`
+     * and `user.*` / `trusted.*` attributes), excluding `security.selinux` which is tracked separately.
+     */
+    fun readAllXattrs(file: File): Map<String, ByteArray> {
+        val result = linkedMapOf<String, ByteArray>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching {
+                val cap = Os.getxattr(file.absolutePath, "security.capability")
+                if (cap != null && cap.isNotEmpty()) {
+                    result["security.capability"] = cap
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                runCatching {
+                    val names = Os.listxattr(file.absolutePath)
+                    for (name in names) {
+                        if (name.isBlank() || name == "security.selinux" || name in result) continue
+                        if (!isPreservableXattrName(name)) continue
+                        runCatching {
+                            val raw = Os.getxattr(file.absolutePath, name)
+                            if (raw != null) result[name] = raw
+                        }
+                    }
+                }
+            }
+        }
+        if (result.isEmpty()) {
+            result.putAll(readHostUserXattrs(file))
+        }
+        return result
+    }
+
+    private fun readHostUserXattrs(file: File): Map<String, ByteArray> {
+        val out = linkedMapOf<String, ByteArray>()
+        runCatching {
+            val view = Files.getFileAttributeView(file.toPath(), UserDefinedFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS)
+                ?: return@runCatching
+            for (name in view.list()) {
+                val size = view.size(name)
+                if (size in 0..(64 * 1024)) {
+                    val buf = ByteBuffer.allocate(size)
+                    view.read(name, buf)
+                    val fullName = if (name.startsWith("user.")) name else "user.$name"
+                    out[fullName] = buf.array()
+                }
+            }
+        }
+        return out
+    }
+
+    /**
+     * Applies preserved POSIX extended attributes & `security.capability` to [file].
+     * Always runs AFTER `chown` and `chmod` because Linux clears `security.capability` on ownership change.
+     */
+    fun applyXattrs(file: File, xattrs: Map<String, ByteArray>) {
+        if (xattrs.isEmpty() || isSymlink(file)) return
+        for ((name, value) in xattrs) {
+            if (!isPreservableXattrName(name)) continue
+            val appliedOnAndroid = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                runCatching {
+                    Os.setxattr(file.absolutePath, name, value, 0)
+                    true
+                }.getOrDefault(false)
+            } else false
+            if (!appliedOnAndroid && name.startsWith("user.")) {
+                runCatching {
+                    val view = Files.getFileAttributeView(file.toPath(), UserDefinedFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS)
+                    view?.write(name.removePrefix("user."), ByteBuffer.wrap(value))
+                }
+            }
+        }
+    }
+
+    private fun isPreservableXattrName(name: String): Boolean {
+        if (name == "security.selinux" || name.length > 255 || name.indexOf('\u0000') >= 0) return false
+        return name == "security.capability" ||
+            name.startsWith("user.") ||
+            name.startsWith("trusted.") ||
+            name.startsWith("security.ima")
     }
 
     /**

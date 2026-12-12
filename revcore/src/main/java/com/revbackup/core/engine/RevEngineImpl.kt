@@ -324,7 +324,7 @@ internal class RevEngineImpl(private val env: EngineEnvironment) : RevEngine, Re
 
     override suspend fun loadBackupDetailInfo(ref: String, passphrase: String): RevResult<BackupDetailInfo> =
         RevResult.catching {
-            browser.getLocalBackupDetailInfo(ref)
+            browser.getLocalBackupDetailInfo(ref, passphrase)
                 ?: return RevResult.Err(RevError.NotFound("Backup manifest not found for $ref"))
         }
 

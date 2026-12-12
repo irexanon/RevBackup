@@ -30,7 +30,9 @@ object ExactScheduleAlarmScheduler {
     fun syncAll(context: Context, schedules: List<ScheduleJob>) {
         val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         val pending = buildPendingIntent(context)
-        val enabled = schedules.filter { it.enabled && it.action == "backup" }
+        val enabled = schedules.filter {
+            it.enabled && (it.action.equals("backup", ignoreCase = true) || it.action.equals("restore", ignoreCase = true))
+        }
         if (enabled.isEmpty() || !canScheduleExact(context)) {
             am.cancel(pending)
             return

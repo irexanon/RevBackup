@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Environment
 import com.revbackup.core.model.*
 import com.revbackup.core.archive.RevArchiveEngine
+import com.revbackup.core.crypto.RevSealedMetadata
 import com.revbackup.core.crypto.RevVaultCrypto
 import com.revbackup.core.privilege.RootShell
 import javax.crypto.AEADBadTagException
@@ -212,8 +213,10 @@ class RevAppInspectorEngine(
             val dir = File(ref)
             val manifestFile = File(dir, "manifest.json")
             if (!manifestFile.exists()) error("ERR_BAD_REF: manifest.json missing")
-            val manifest = JSONObject(manifestFile.readText())
-            val pkg = manifest.optString("package", dir.parentFile?.name.orEmpty())
+            val rawManifest = JSONObject(manifestFile.readText())
+            val pkg = rawManifest.optString("package", dir.parentFile?.name.orEmpty())
+            val effectivePass = passphrase.ifBlank { resolvePassphrase(pkg) }
+            val (manifest, _) = RevSealedMetadata.unsealManifest(dir, rawManifest, effectivePass, strict = true)
             val archiveName = manifest.optString("archive_file", "apk.zip")
             val expectedSha = manifest.optString("sha256", "")
             val encrypted = manifest.optBoolean("encrypted", false)
@@ -225,7 +228,6 @@ class RevAppInspectorEngine(
                 error("ERR_VERIFY: SHA-256 mismatch (archive may be corrupted)")
             }
 
-            val effectivePass = passphrase.ifBlank { resolvePassphrase(pkg) }
             val archiveIsEncrypted = encrypted || RevVaultCrypto.isEncryptedContainer(archiveFile)
             if (archiveIsEncrypted && effectivePass.isBlank()) {
                 error("ERR_PASSPHRASE_REQUIRED: Enter passphrase to decrypt & verify archive")
@@ -234,7 +236,12 @@ class RevAppInspectorEngine(
             onProgress(55, "verifying", archiveName)
             var verifiedMembers = 0
             try {
-                if (archiveName.endsWith(".tar.zst") || archiveName.endsWith(".rvb2")) {
+                val isTarBasedArchive = archiveName.endsWith(".tar.zst") ||
+                    archiveName.endsWith(".tar.gz") ||
+                    archiveName.endsWith(".tar.lz4") ||
+                    archiveName.endsWith(".tar") ||
+                    (archiveName.endsWith(".rvb2") && !archiveName.contains(".zip."))
+                if (isTarBasedArchive) {
                     val stats = RevArchiveEngine.verifyArchive(archiveFile, if (archiveIsEncrypted) effectivePass else "")
                     verifiedMembers += stats.entriesProcessed
                 } else {
@@ -279,7 +286,12 @@ class RevAppInspectorEngine(
                         if (itemEnc && effectivePass.isBlank()) {
                             error("ERR_PASSPHRASE_REQUIRED: Passphrase required to verify $itemArcName")
                         }
-                        if (itemArcName.endsWith(".rvb2") || itemArcName.endsWith(".tar.zst")) {
+                        val itemIsTar = itemArcName.endsWith(".tar.zst") ||
+                            itemArcName.endsWith(".tar.gz") ||
+                            itemArcName.endsWith(".tar.lz4") ||
+                            itemArcName.endsWith(".tar") ||
+                            (itemArcName.endsWith(".rvb2") && !itemArcName.contains(".zip."))
+                        if (itemIsTar) {
                             val stats = RevArchiveEngine.verifyArchive(itemFile, if (itemEnc) effectivePass else "")
                             verifiedMembers += stats.entriesProcessed
                         }

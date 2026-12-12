@@ -13,6 +13,7 @@ import java.io.OutputStream
 internal object RevTarWire {
     const val TAR_BLOCK = 512
     const val IO_BUFFER_SIZE = 256 * 1024
+    const val PAX_XATTR_PREFIX = "SCHILY.xattr."
     const val PAX_SELINUX_KEY = "SCHILY.xattr.security.selinux"
 
     data class TarHeader(
@@ -35,23 +36,27 @@ internal object RevTarWire {
         isCancelled: () -> Boolean = { false },
         onBytesWritten: (Long) -> Unit = {}
     ) {
-        val paxRecords = linkedMapOf<String, String>()
+        val paxRecords = linkedMapOf<String, ByteArray>()
         if (entryName.toByteArray(Charsets.UTF_8).size > 99) {
-            paxRecords["path"] = entryName
+            paxRecords["path"] = entryName.toByteArray(Charsets.UTF_8)
         }
         val linkTarget = stat.symlinkTarget.orEmpty()
         if (stat.isSymlink && linkTarget.toByteArray(Charsets.UTF_8).size > 99) {
-            paxRecords["linkpath"] = linkTarget
+            paxRecords["linkpath"] = linkTarget.toByteArray(Charsets.UTF_8)
         }
         if (stat.size >= 8_589_934_592L) {
-            paxRecords["size"] = stat.size.toString()
+            paxRecords["size"] = stat.size.toString().toByteArray(Charsets.UTF_8)
         }
         if (!stat.selinuxContext.isNullOrBlank()) {
-            paxRecords[PAX_SELINUX_KEY] = stat.selinuxContext
+            paxRecords[PAX_SELINUX_KEY] = stat.selinuxContext.toByteArray(Charsets.UTF_8)
         }
-
+        for ((xName, xVal) in stat.xattrs) {
+            if (xName.isNotBlank() && xName != "security.selinux") {
+                paxRecords["$PAX_XATTR_PREFIX$xName"] = xVal
+            }
+        }
         if (paxRecords.isNotEmpty()) {
-            val paxPayload = buildPaxPayload(paxRecords)
+            val paxPayload = buildPaxPayloadBinary(paxRecords)
             val paxName = "PaxHeaders.0/${entryName.takeLast(60)}"
             out.write(buildUstarHeader(paxName, 0b110100100, 0, 0, paxPayload.size.toLong(), stat.mtimeSec, 'x'.code.toByte(), ""))
             out.write(paxPayload)
@@ -107,25 +112,35 @@ internal object RevTarWire {
         out.write(ByteArray(TAR_BLOCK * 2))
     }
 
-    fun buildPaxPayload(records: Map<String, String>): ByteArray {
+    fun buildPaxPayload(records: Map<String, String>): ByteArray =
+        buildPaxPayloadBinary(records.mapValues { it.value.toByteArray(Charsets.UTF_8) })
+
+    /** Binary-safe POSIX PAX payload encoder (supports raw bytes in `SCHILY.xattr.security.capability`). */
+    fun buildPaxPayloadBinary(records: Map<String, ByteArray>): ByteArray {
         val baos = ByteArrayOutputStream()
         for ((k, v) in records) {
-            val body = " $k=$v\n"
-            val bodyBytes = body.toByteArray(Charsets.UTF_8)
-            var len = bodyBytes.size + 1
+            val prefixBytes = " $k=".toByteArray(Charsets.UTF_8)
+            val bodyLen = prefixBytes.size + v.size + 1
+            var len = bodyLen + 1
             while (true) {
-                val total = len.toString().length + bodyBytes.size
+                val total = len.toString().length + bodyLen
                 if (total == len) break
                 len = total
             }
-            baos.write("$len".toByteArray(Charsets.UTF_8))
-            baos.write(bodyBytes)
+            baos.write(len.toString().toByteArray(Charsets.UTF_8))
+            baos.write(prefixBytes)
+            baos.write(v)
+            baos.write('\n'.code)
         }
         return baos.toByteArray()
     }
 
-    fun parsePaxPayload(data: ByteArray): Map<String, String> {
-        val result = linkedMapOf<String, String>()
+    fun parsePaxPayload(data: ByteArray): Map<String, String> =
+        parsePaxPayloadBinary(data).mapValues { String(it.value, Charsets.UTF_8) }
+
+    /** Binary-safe POSIX PAX payload decoder preserving exact byte arrays for xattrs. */
+    fun parsePaxPayloadBinary(data: ByteArray): Map<String, ByteArray> {
+        val result = linkedMapOf<String, ByteArray>()
         var idx = 0
         while (idx < data.size) {
             val sp = indexOfByte(data, ' '.code.toByte(), idx)
@@ -133,10 +148,11 @@ internal object RevTarWire {
             val recLen = String(data, idx, sp - idx, Charsets.UTF_8).toIntOrNull() ?: break
             if (recLen <= 0 || idx + recLen > data.size) break
             val bodyEnd = (idx + recLen - 1).coerceAtLeast(sp + 1)
-            val kv = String(data, sp + 1, bodyEnd - (sp + 1), Charsets.UTF_8)
-            val eq = kv.indexOf('=')
-            if (eq > 0) {
-                result[kv.substring(0, eq)] = kv.substring(eq + 1)
+            val eq = indexOfByte(data, '='.code.toByte(), sp + 1)
+            if (eq > sp + 1 && eq <= bodyEnd) {
+                val key = String(data, sp + 1, eq - (sp + 1), Charsets.UTF_8)
+                val value = data.copyOfRange(eq + 1, bodyEnd)
+                result[key] = value
             }
             idx += recLen
         }
