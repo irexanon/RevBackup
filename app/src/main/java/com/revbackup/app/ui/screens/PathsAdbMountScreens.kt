@@ -28,8 +28,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.revbackup.app.data.engine.LocalNativeEngine
-import com.revbackup.app.data.model.*
+import com.revbackup.core.api.RevFormatters
+import com.revbackup.core.model.*
 import com.revbackup.app.ui.components.*
 import com.revbackup.app.ui.theme.LocalVaultColors
 import com.revbackup.app.ui.theme.MonoFontFamily
@@ -588,7 +588,7 @@ internal fun PathsExplorerScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = "${entries.size} item(s) · ${LocalNativeEngine.formatBytes(totalEntryBytes)}",
+                                            text = "${entries.size} item(s) · ${RevFormatters.formatBytes(totalEntryBytes)}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.primary
                                         )
@@ -721,7 +721,7 @@ internal fun PathsExplorerScreen(
                             val entry = entries[idx]
                             ConnectedGroupItem(
                                 title = entry.name,
-                                subtitle = if (entry.isDirectory) "Folder · Tap to open" else LocalNativeEngine.formatBytes(entry.sizeBytes),
+                                subtitle = if (entry.isDirectory) "Folder · Tap to open" else RevFormatters.formatBytes(entry.sizeBytes),
                                 icon = if (entry.isDirectory) Icons.Rounded.Folder else Icons.AutoMirrored.Rounded.InsertDriveFile,
                                 iconBg = if (entry.isDirectory) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
                                 iconTint = if (entry.isDirectory) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -846,7 +846,7 @@ internal fun PathsExplorerScreen(
                                         )
                                         Text(
                                             text = buildString {
-                                                append(LocalNativeEngine.formatBytes(rec.sizeBytes))
+                                                append(RevFormatters.formatBytes(rec.sizeBytes))
                                                 if (friendlyTime.isNotBlank()) append(" · $friendlyTime")
                                                 if (rec.encrypted) append(" · Encrypted")
                                             },
@@ -1072,7 +1072,7 @@ internal fun PathsExplorerScreen(
         val folderTitle = rec.sourcePath.substringAfterLast("/").ifBlank { rec.sourcePath }
         DestructiveConfirmDialog(
             title = "Delete Folder Backup?",
-            message = "Permanently delete the backup of '$folderTitle' (${LocalNativeEngine.formatBytes(rec.sizeBytes)})?",
+            message = "Permanently delete the backup of '$folderTitle' (${RevFormatters.formatBytes(rec.sizeBytes)})?",
             confirmLabel = "Delete",
             onConfirm = {
                 onDeleteBackup(rec.ref)
@@ -1254,7 +1254,7 @@ internal fun AdbTreeScreen(
                                         )
                                         if (cachedSize >= 0) {
                                             Text(
-                                                text = LocalNativeEngine.formatBytes(cachedSize),
+                                                text = RevFormatters.formatBytes(cachedSize),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )

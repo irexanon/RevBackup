@@ -1,0 +1,372 @@
+package com.revbackup.core.engine
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
+import com.revbackup.core.api.RevCloudFacade
+import com.revbackup.core.api.RevError
+import com.revbackup.core.api.RevResult
+import com.revbackup.core.cloud.SwiftBackupImporter
+import com.revbackup.core.cloud.TelegramCloudClient
+import com.revbackup.core.cloud.WebDavCloudClient
+import com.revbackup.core.model.*
+import com.revbackup.core.privilege.RootShell
+import com.revbackup.core.system.RevSystemManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
+
+/**
+ * Coordinates cloud destinations, WebDAV/SAF/rclone/Telegram transports, and external backup migration.
+ */
+internal class RevCloudCoordinator(
+    private val store: RevVaultStore,
+    private val systemManager: RevSystemManager,
+    private val webDavClient: WebDavCloudClient,
+    private val telegramClient: TelegramCloudClient,
+    private val swiftImporter: SwiftBackupImporter,
+    private val tracker: RevOperationTracker,
+    private val isRootedProvider: () -> Boolean,
+    private val onRefreshVault: suspend () -> Unit
+) : RevCloudFacade {
+
+    private val isRooted: Boolean get() = isRootedProvider()
+
+    fun isOnWifi(): Boolean = runCatching {
+        val cm = store.context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+        caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+    }.getOrDefault(false)
+
+    suspend fun resolveUploadDestination(
+        requestedDestId: String,
+        autoCloudUpload: Boolean,
+        autoCloudWifiOnly: Boolean
+    ): Pair<DestinationConfig, String>? {
+        val allDests = store.readDestinations()
+        val rcloneReady = systemManager.rootPhoneAndRclone.findRcloneBinary(isRooted) != null
+        val supportedTypes = buildSet {
+            add("webdav")
+            add("saf")
+            if (rcloneReady) add("rclone")
+            if (telegramClient.isConnected()) add("telegram")
+        }
+        val chosen = when {
+            requestedDestId != "local" -> allDests.firstOrNull { it.id == requestedDestId }
+            autoCloudUpload -> {
+                if (autoCloudWifiOnly && !isOnWifi()) null
+                else allDests.firstOrNull { it.id != "local" && it.type in supportedTypes }
+            }
+            else -> null
+        } ?: return null
+        if (chosen.type !in supportedTypes) return null
+        return chosen to store.readDestinationPassword(chosen.id)
+    }
+
+    suspend fun uploadDirToDestination(
+        dest: DestinationConfig,
+        password: String,
+        subFolder: String,
+        localDir: File
+    ): Result<String> = when (dest.type) {
+        "rclone" -> systemManager.rootPhoneAndRclone.pushRcloneBackup(localDir, dest.pathOrRemote, subFolder, isRooted)
+        "telegram" -> telegramClient.uploadBackupDir(subFolder, localDir)
+        else -> webDavClient.uploadBackupDir(dest, password, subFolder, localDir).map { "synced" }
+    }
+
+    override suspend fun loadDestinations(): RevResult<List<DestinationConfig>> =
+        RevResult.catching { store.readDestinations() }
+
+    override suspend fun addDestination(dest: DestinationConfig, password: String): RevResult<String> =
+        RevResult.catching {
+            val normalizedType = if (dest.type == "drive") "gdrive" else dest.type
+            val normalizedDest = dest.copy(type = normalizedType)
+            store.saveDestination(normalizedDest)
+            if (password.isNotBlank()) store.saveDestinationPassword(normalizedDest.id, password)
+            when (normalizedType) {
+                "webdav" -> "Connected WebDAV server '${normalizedDest.name}' — ready to sync & restore!"
+                "saf" -> "Connected cloud folder '${normalizedDest.name}' — ready to sync & restore!"
+                else -> "Saved destination '${normalizedDest.name}' (${normalizedType.uppercase()})"
+            }
+        }
+
+    override suspend fun testDestination(id: String): RevResult<String> = RevResult.catching {
+        val dest = store.readDestinations().firstOrNull { it.id == id }
+            ?: return RevResult.Err(RevError.NotFound("Destination not found"))
+        when (dest.type) {
+            "local" -> "Local vault writable & ready"
+            "webdav", "saf" -> webDavClient.testConnection(dest, store.readDestinationPassword(id)).fold(
+                onSuccess = { it },
+                onFailure = { FriendlyErrorTranslator.humanize(rawMessage = it.message.orEmpty()) }
+            )
+            "rclone" -> {
+                val hasRclone = systemManager.rootPhoneAndRclone.findRcloneBinary(isRooted) != null
+                if (!hasRclone) {
+                    "Saved '${dest.name}' — install rclone binary in /data/adb/ksu/bin or Termux to test live sync."
+                } else {
+                    systemManager.rootPhoneAndRclone.testRcloneRemote(dest.pathOrRemote, isRooted).fold(
+                        onSuccess = { it },
+                        onFailure = { FriendlyErrorTranslator.humanize(rawMessage = it.message.orEmpty()) }
+                    )
+                }
+            }
+            "telegram" -> telegramClient.testConnection().fold(
+                onSuccess = { it },
+                onFailure = { FriendlyErrorTranslator.humanize(rawMessage = it.message.orEmpty()) }
+            )
+            else -> "Saved destination '${dest.name}' (${dest.type.uppercase()})"
+        }
+    }
+
+    override suspend fun deleteDestination(id: String): RevResult<Boolean> = RevResult.catching {
+        store.saveDestinationPassword(id, "")
+        store.deleteDestination(id)
+        true
+    }
+
+    override suspend fun loadRcloneRemotes(): RevResult<List<RcloneRemoteConfig>> =
+        RevResult.catching { store.readRcloneRemotes() }
+
+    override suspend fun addRcloneRemote(
+        name: String,
+        backend: String,
+        params: Map<String, String>,
+        autoCreateDestination: Boolean,
+        folderPath: String
+    ): RevResult<String> = RevResult.catching {
+        val displayName = name.trim().ifBlank { backend.replaceFirstChar { it.uppercase() } }
+        val remoteSlug = displayName.lowercase().replace(Regex("[^a-z0-9_-]"), "_").trim('_').ifBlank { backend }
+        systemManager.rootPhoneAndRclone.writeRcloneConfig(remoteSlug, backend, params)
+        store.saveRcloneRemote(RcloneRemoteConfig(remoteSlug, backend, params.keys.joinToString(", ")))
+        if (autoCreateDestination) {
+            val cleanFolder = folderPath.trim().trimStart('/').ifBlank { "RevBackup" }
+            addDestination(
+                DestinationConfig(
+                    id = "rc_$remoteSlug",
+                    name = displayName,
+                    type = "rclone",
+                    pathOrRemote = "$remoteSlug:$cleanFolder"
+                ),
+                ""
+            )
+        }
+        "Saved '$displayName' (${backend.uppercase()}) destination config"
+    }
+
+    override suspend fun deleteRcloneRemote(name: String): RevResult<Boolean> = RevResult.catching {
+        systemManager.rootPhoneAndRclone.deleteRcloneConfigSection(name)
+        store.deleteRcloneRemote(name)
+        true
+    }
+
+    override suspend fun startRcloneOAuth(backend: String): RevResult<String> =
+        RevResult.Err(RevError.OperationFailed("Interactive rclone OAuth requires external rclone CLI; use WebDAV or Cloud Folder (SAF) for built-in sync."))
+
+    override suspend fun pollRcloneOAuth(): RevResult<Pair<Boolean, String>> = RevResult.Ok(false to "")
+
+    override suspend fun cancelRcloneOAuth(): RevResult<Boolean> = RevResult.Ok(true)
+
+    override fun fetchCloudBinaries() {
+        tracker.emitMessage("RevBackup uses built-in WebDAV, SAF Cloud & Telegram Bot API directly—no external binaries needed.")
+    }
+
+    override suspend fun installGdriveCompanion(): RevResult<String> =
+        RevResult.Ok("Use Cloud Folder (SAF) with the Google Drive document provider for direct Drive folder sync.")
+
+    override suspend fun loadCloudBinaryStatus(): RevResult<CloudBinaryStatus> = RevResult.catching {
+        val tools = RootShell.discoverTools(isRooted)
+        CloudBinaryStatus(
+            rcloneAvailable = tools.any { it.name == "rclone" && it.available },
+            resticAvailable = tools.any { it.name == "restic" && it.available },
+            companionInstalled = false,
+            companionBundled = false,
+            companionVersionCode = ""
+        )
+    }
+
+    override suspend fun listGdriveBackups(destId: String): RevResult<List<GdriveBackupEntry>> =
+        RevResult.Ok(emptyList())
+
+    override fun pullGdriveBackup(entry: GdriveBackupEntry) {
+        tracker.emitMessage("Use Cloud Folder (SAF) destination pull for Google Drive folders.")
+    }
+
+    override suspend fun deleteGdriveBackup(entry: GdriveBackupEntry): RevResult<Boolean> =
+        RevResult.Ok(false)
+
+    override suspend fun listRcloneBackups(destId: String): RevResult<List<RcloneBackupEntry>> = RevResult.catching {
+        val dest = store.readDestinations().firstOrNull { it.id == destId } ?: return RevResult.Ok(emptyList())
+        when (dest.type) {
+            in listOf("webdav", "saf") -> webDavClient.listBackups(dest, store.readDestinationPassword(destId))
+            "rclone" -> systemManager.rootPhoneAndRclone.listRcloneRemote(destId, dest.pathOrRemote, isRooted)
+            "telegram" -> telegramClient.listBackups().map { tg ->
+                RcloneBackupEntry(
+                    destId = destId,
+                    rref = tg.messageId,
+                    packageName = tg.name.substringBefore('/', tg.subFolder),
+                    timestampVersion = tg.name.substringAfter('/', tg.date)
+                )
+            }
+            else -> emptyList()
+        }
+    }
+
+    override fun pullRcloneBackup(destId: String, rref: String) {
+        tracker.scope.launch {
+            val dest = store.readDestinations().firstOrNull { it.id == destId }
+            if (dest != null && dest.type in listOf("webdav", "saf", "rclone", "telegram")) {
+                val opid = "cloudpull-${UUID.randomUUID().toString().take(8)}"
+                val title = "Download Cloud: $rref"
+                tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "cloud-pull", percent = 15, phase = "downloading"))
+                tracker.notifyForegroundStart(title)
+                val res = when (dest.type) {
+                    "rclone" -> systemManager.rootPhoneAndRclone.pullRcloneRemote(dest.pathOrRemote, rref, store.backupsRoot, isRooted)
+                    "telegram" -> {
+                        val tgEntry = telegramClient.listBackups().firstOrNull { it.messageId == rref || it.name == rref }
+                        if (tgEntry == null) Result.failure(Exception("Telegram backup not found in catalog"))
+                        else telegramClient.pullBackup(tgEntry, store.backupsRoot).map { "Pulled" }
+                    }
+                    else -> webDavClient.pullBackup(dest, store.readDestinationPassword(destId), rref, store.backupsRoot).map { "Pulled" }
+                }
+                res.onSuccess {
+                    tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "cloud-pull", percent = 100, phase = "downloaded", done = true, ok = true, summaryDetail = "Pulled $rref to local vault"))
+                    tracker.emitMessage("Downloaded $rref to vault — ready to restore!")
+                    onRefreshVault()
+                }.onFailure { err ->
+                    tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "cloud-pull", percent = 100, phase = "failed", done = true, ok = false, errorMessage = err.message.orEmpty()))
+                    tracker.emitMessage("Cloud download failed: ${err.message}")
+                }
+                tracker.notifyForegroundStopIfIdle()
+            } else {
+                tracker.emitMessage("Direct pull is supported on WebDAV, SAF Cloud Folder, Telegram, and configured rclone destinations.")
+            }
+        }
+    }
+
+    override suspend fun deleteRcloneBackup(destId: String, rref: String): RevResult<Boolean> = RevResult.catching {
+        val dest = store.readDestinations().firstOrNull { it.id == destId } ?: return RevResult.Ok(false)
+        when (dest.type) {
+            in listOf("webdav", "saf") -> webDavClient.deleteBackup(dest, store.readDestinationPassword(destId), rref)
+            "rclone" -> systemManager.rootPhoneAndRclone.deleteRcloneRemoteEntry(dest.pathOrRemote, rref, isRooted)
+            "telegram" -> telegramClient.deleteBackup(rref)
+            else -> false
+        }
+    }
+
+    override suspend fun checkTelegramSession(): RevResult<TelegramSessionState> =
+        RevResult.catching { telegramClient.loadSession() }
+
+    override suspend fun detectTelegramChat(botToken: String): RevResult<Pair<String, String>> =
+        telegramClient.detectChatFromUpdates(botToken).fold(
+            onSuccess = { RevResult.Ok(it) },
+            onFailure = { RevResult.Err(RevError.fromThrowable(it, "ERR_TELEGRAM")) }
+        )
+
+    override suspend fun connectTelegramBot(botToken: String, chatId: String): RevResult<TelegramSessionState> =
+        telegramClient.connectBot(botToken, chatId).fold(
+            onSuccess = { session ->
+                store.saveDestination(
+                    DestinationConfig(
+                        id = "telegram_cloud",
+                        name = "Telegram Cloud (${session.channelDisplay.ifBlank { session.chatId }})",
+                        type = "telegram",
+                        pathOrRemote = session.chatId,
+                        username = session.userDisplay
+                    )
+                )
+                RevResult.Ok(session)
+            },
+            onFailure = { RevResult.Err(RevError.fromThrowable(it, "ERR_TELEGRAM")) }
+        )
+
+    override suspend fun telegramLogout(): RevResult<Boolean> = RevResult.catching {
+        store.deleteDestination("telegram_cloud")
+        telegramClient.logout()
+    }
+
+    override suspend fun listTelegramBackups(): RevResult<List<TelegramBackupEntry>> =
+        RevResult.catching { telegramClient.listBackups() }
+
+    override fun pullTelegramBackup(entry: TelegramBackupEntry) {
+        tracker.scope.launch {
+            val opid = "tgpull-${UUID.randomUUID().toString().take(8)}"
+            val title = "Download Telegram: ${entry.name}"
+            tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "cloud-pull", percent = 15, phase = "downloading"))
+            tracker.notifyForegroundStart(title)
+            telegramClient.pullBackup(entry, store.backupsRoot)
+                .onSuccess { outDir ->
+                    tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "cloud-pull", percent = 100, phase = "downloaded", done = true, ok = true, summaryDetail = "Pulled ${entry.name} to ${outDir.name}"))
+                    tracker.emitMessage("Downloaded ${entry.name} from Telegram — ready to restore!")
+                    onRefreshVault()
+                }
+                .onFailure { err ->
+                    val friendly = FriendlyErrorTranslator.humanize("ERR_TELEGRAM_PULL", err.message.orEmpty())
+                    tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "cloud-pull", percent = 100, phase = "failed", done = true, ok = false, errorMessage = friendly))
+                    tracker.emitMessage(friendly)
+                }
+            tracker.notifyForegroundStopIfIdle()
+        }
+    }
+
+    override suspend fun deleteTelegramBackup(messageId: String): RevResult<Boolean> =
+        RevResult.catching { telegramClient.deleteBackup(messageId) }
+
+    override suspend fun scanSwiftSafTree(treeUri: Uri): RevResult<List<ImportCandidate>> =
+        RevResult.catching { swiftImporter.scanSafTree(treeUri) }
+
+    override suspend fun scanImportBackups(source: ImportSourceType, path: String): RevResult<List<ImportCandidate>> =
+        RevResult.catching {
+            if (source == ImportSourceType.SWIFT_BACKUP) {
+                return@catching swiftImporter.scanDirectory(path)
+            }
+            withContext(Dispatchers.IO) {
+                val root = File(path)
+                if (!root.exists() || !root.isDirectory) return@withContext emptyList()
+                root.listFiles()?.filter { it.isDirectory }?.mapNotNull { dir ->
+                    val pkg = dir.name
+                    if (!pkg.contains('.')) return@mapNotNull null
+                    ImportCandidate(
+                        ref = dir.absolutePath,
+                        packageName = pkg,
+                        label = pkg,
+                        source = source,
+                        encrypted = dir.listFiles()?.any { it.name.endsWith(".enc") || it.name.endsWith(".rvb2") } == true,
+                        sizeBytes = store.calculateDirectorySize(dir),
+                        timestamp = store.nowIso()
+                    )
+                }.orEmpty()
+            }
+        }
+
+    fun startImport(candidate: ImportCandidate, password: String, includeSsaid: Boolean, userId: Int): String {
+        val opid = "imp-${UUID.randomUUID().toString().take(8)}"
+        val title = "Import: ${candidate.label.ifBlank { candidate.packageName }}"
+        tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "import", percent = 10, phase = "scanning"))
+        tracker.notifyForegroundStart(title)
+        val job = tracker.scope.launch {
+            val res = if (candidate.source == ImportSourceType.SWIFT_BACKUP) {
+                swiftImporter.importAndRestoreCandidate(candidate, isRooted) { pct, phase, item ->
+                    tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "import", percent = pct, phase = phase, item = item))
+                }
+            } else {
+                Result.failure(Exception("Format '${candidate.source.label}' import requires Swift Backup compatible archive layout."))
+            }
+            res.onSuccess { msg ->
+                tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "import", percent = 100, phase = "imported", done = true, ok = true, summaryDetail = msg))
+                tracker.emitMessage(msg)
+                onRefreshVault()
+            }.onFailure { err ->
+                val friendly = FriendlyErrorTranslator.humanize("ERR_IMPORT", err.message.orEmpty())
+                tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "import", percent = 100, phase = "failed", done = true, ok = false, errorMessage = friendly))
+                tracker.emitMessage(friendly)
+            }
+            tracker.runningJobs.remove(opid)
+            tracker.notifyForegroundStopIfIdle()
+        }
+        tracker.runningJobs[opid] = job
+        return opid
+    }
+}

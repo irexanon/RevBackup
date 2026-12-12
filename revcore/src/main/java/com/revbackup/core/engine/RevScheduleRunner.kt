@@ -1,0 +1,383 @@
+package com.revbackup.core.engine
+
+import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.net.Uri
+import android.os.Build
+import com.revbackup.core.api.EngineEnvironment
+import com.revbackup.core.api.RevResult
+import com.revbackup.core.api.RevScheduleFacade
+import com.revbackup.core.api.ScheduleTickSummary
+import com.revbackup.core.model.*
+import com.revbackup.core.phonedata.RevPhoneDataEngine
+import com.revbackup.core.privilege.SecurityValidators
+import com.revbackup.core.system.RevSystemManager
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
+import java.util.concurrent.TimeUnit
+
+/**
+ * Owns ALL scheduled backup logic inside `:revcore`:
+ * schedule CRUD, due-window calculation, charging/Wi-Fi/battery/thermal gating,
+ * app/phone-data/folder scheduled runs, retention pruning, and auto-backup-on-install diffing.
+ */
+internal class RevScheduleRunner(
+    private val env: EngineEnvironment,
+    private val store: RevVaultStore,
+    private val browser: RevVaultBrowserEngine,
+    private val appEngine: RevAppBackupEngine,
+    private val phoneDataEngine: RevPhoneDataEngine,
+    private val systemManager: RevSystemManager,
+    private val cloudCoordinator: RevCloudCoordinator,
+    private val backupCoordinator: RevBackupRestoreCoordinator,
+    private val specialCoordinator: RevSpecialAndPathCoordinator,
+    private val tracker: RevOperationTracker,
+    private val loadAppsProvider: suspend (Int) -> Pair<List<AppEntry>, List<BackupRecord>>,
+    private val isRootedProvider: () -> Boolean
+) : RevScheduleFacade {
+
+    private val isRooted: Boolean get() = isRootedProvider()
+
+    override suspend fun loadSchedules(): RevResult<List<ScheduleJob>> =
+        RevResult.catching { store.readSchedules() }
+
+    override suspend fun saveSchedule(job: ScheduleJob): RevResult<String> = RevResult.catching {
+        store.saveSchedule(job)
+        "Saved schedule '${job.name}'"
+    }
+
+    override suspend fun deleteSchedule(id: String): RevResult<Boolean> = RevResult.catching {
+        store.deleteSchedule(id)
+        true
+    }
+
+    override suspend fun runScheduleNow(job: ScheduleJob, appTags: Map<String, List<String>>): RevResult<String> =
+        RevResult.catching {
+            val cfg = store.readConfig()
+            val effectiveTags = appTags.ifEmpty { env.readHostPrefs().appTags }
+            when (job.category) {
+                "phone_data" -> {
+                    val cats = job.items.ifEmpty { listOf("messages", "contacts", "call_logs", "calendar", "wallpapers") }
+                    specialCoordinator.startSpecialBackup(cats, "", job.destId)
+                    store.saveSchedule(job.copy(lastRun = store.nowIso()))
+                    return@catching "Running phone data backup (${cats.size} categories)…"
+                }
+                "folders" -> {
+                    val path = job.folderPath.trim()
+                    if (path.isBlank()) return@catching "No folder configured on '${job.name}'."
+                    if (path.startsWith("content://")) {
+                        specialCoordinator.startSafPathBackup(Uri.parse(path), "", job.destId)
+                    } else {
+                        specialCoordinator.startPathBackup(path, cfg.compression, "", job.destId)
+                    }
+                    store.saveSchedule(job.copy(lastRun = store.nowIso()))
+                    return@catching "Running folder backup for $path…"
+                }
+            }
+            val (apps, _) = loadAppsProvider(0)
+            val targets = selectTargetApps(apps, job, effectiveTags)
+            if (targets.isEmpty()) return@catching "No installed apps matched '${job.name}'."
+            val items = resolveItems(job.items, isRooted)
+            val mode = BackupMode.entries.firstOrNull { it.apiKey.equals(job.mode, ignoreCase = true) } ?: BackupMode.FULL
+            val codec = CompressionCodec.entries.firstOrNull { it.apiKey.equals(cfg.compression, ignoreCase = true) }
+                ?: if (isRooted) CompressionCodec.ZSTD else CompressionCodec.GZIP
+            backupCoordinator.startBatchBackup(
+                apps = targets,
+                template = BackupRequest(
+                    packageName = "",
+                    mode = mode,
+                    compression = codec,
+                    items = items,
+                    destId = job.destId,
+                    verify = cfg.verifyByDefault,
+                    manual = false
+                )
+            )
+            store.saveSchedule(job.copy(lastRun = store.nowIso()))
+            "Running '${job.name}' for ${targets.size} app(s)…"
+        }
+
+    override suspend fun runScheduledTick(
+        isCharging: Boolean,
+        isOnWifi: Boolean,
+        batteryPercent: Int,
+        trigger: String
+    ): RevResult<ScheduleTickSummary> = RevResult.catching {
+        val autoBackedUp = checkNewInstalledPackages()
+        val enabled = store.readSchedules().filter { it.enabled && it.action == "backup" }
+        if (trigger == "manual") {
+            if (enabled.isEmpty()) {
+                return@catching ScheduleTickSummary(0, 0, 0, autoBackedUp, "No active backup schedule found. Turn on a schedule first.")
+            }
+            val msg = runScheduleNow(enabled.first()).getOrNull() ?: "Triggered schedule"
+            return@catching ScheduleTickSummary(1, 1, 0, autoBackedUp, msg)
+        }
+
+        val nowCal = Calendar.getInstance()
+        val dayOfWeek = nowCal.get(Calendar.DAY_OF_WEEK) - 1
+        var ran = 0
+        var skipped = 0
+
+        for (job in enabled) {
+            val dayMatches = job.days.isEmpty() || job.days.contains(dayOfWeek)
+            if (!dayMatches || !isScheduleDue(job, nowCal)) continue
+
+            val gateFail = when {
+                job.requireWifi && !isOnWifi -> "waiting for Wi-Fi"
+                job.requireCharging && !isCharging -> "waiting for charger"
+                batteryPercent < job.minBattery -> "battery below ${job.minBattery}%"
+                else -> null
+            }
+            if (gateFail != null) {
+                store.appendAudit("scheduler-gated", job.name, "skipped", "Deferred ($gateFail)", "ERR_GATED")
+                skipped++
+                continue
+            }
+            executeScheduledJobSync(job)
+            ran++
+        }
+        ScheduleTickSummary(
+            evaluatedCount = enabled.size,
+            ranCount = ran,
+            skippedCount = skipped,
+            autoBackedUpNewApps = autoBackedUp,
+            message = "Evaluated ${enabled.size} schedule(s): $ran ran, $skipped deferred, $autoBackedUp auto-backed-up"
+        )
+    }
+
+    private suspend fun executeScheduledJobSync(job: ScheduleJob) {
+        val prefs = env.readHostPrefs()
+        val uploadTarget = cloudCoordinator.resolveUploadDestination(job.destId, autoCloudUpload = false, autoCloudWifiOnly = true)
+
+        when (job.category) {
+            "phone_data" -> {
+                val cats = job.items.ifEmpty { listOf("messages", "contacts", "call_logs", "calendar", "wallpapers") }
+                val wantsEnc = (cats.contains("messages") && prefs.messagesEncrypt) || (cats.contains("call_logs") && prefs.callLogsEncrypt)
+                val pass = if (wantsEnc) store.readGlobalPassphrase() else ""
+                val res = phoneDataEngine.backupSpecialLocal(
+                    categories = cats,
+                    passphrase = pass,
+                    includeMms = prefs.messagesIncludeMms,
+                    messagesMaxCount = prefs.messagesMaxCount,
+                    portableJson = prefs.messagesPortableJson,
+                    callLogsMaxCount = prefs.callLogsMaxCount,
+                    callLogsIncludeBlocked = prefs.callLogsIncludeBlocked,
+                    systemManager = systemManager,
+                    isRooted = isRooted,
+                    onProgress = { _, _, _ -> }
+                )
+                res.onSuccess { rec ->
+                    if (uploadTarget != null) {
+                        cloudCoordinator.uploadDirToDestination(uploadTarget.first, uploadTarget.second, "_special", File(rec.ref))
+                    }
+                    if (job.keepCount > 0) phoneDataEngine.pruneSpecialBackups(job.keepCount)
+                }
+                store.saveSchedule(job.copy(lastRun = store.nowIso()))
+                store.appendAudit("schedule-run", job.name, "ok", "Scheduled phone data backup (${cats.joinToString(", ")})", "ERR_NONE")
+                return
+            }
+            "folders" -> {
+                val path = job.folderPath.trim()
+                val pass = if (prefs.foldersEncrypt) store.readGlobalPassphrase() else ""
+                if (path.startsWith("content://")) {
+                    val res = phoneDataEngine.backupSafFolderTree(Uri.parse(path), pass, prefs.foldersIncludeHidden, prefs.foldersSkipCache)
+                    res.onSuccess { rec ->
+                        if (uploadTarget != null) {
+                            cloudCoordinator.uploadDirToDestination(uploadTarget.first, uploadTarget.second, "_paths", File(rec.ref))
+                        }
+                    }
+                } else if (path.isNotBlank()) {
+                    val res = browser.backupPath(
+                        sourcePath = path, passphrase = pass,
+                        includeHidden = prefs.foldersIncludeHidden, skipCache = prefs.foldersSkipCache,
+                        preserveTimestamps = prefs.foldersPreserveTimestamps
+                    ) { _, _, _ -> }
+                    res.onSuccess { rec ->
+                        if (uploadTarget != null) {
+                            cloudCoordinator.uploadDirToDestination(uploadTarget.first, uploadTarget.second, "_paths", File(rec.ref))
+                        }
+                        if (job.keepCount > 0) browser.prunePathBackups(path, job.keepCount)
+                    }
+                }
+                store.saveSchedule(job.copy(lastRun = store.nowIso()))
+                store.appendAudit("schedule-run", job.name, "ok", "Scheduled folder backup ($path)", "ERR_NONE")
+                return
+            }
+        }
+
+        val (apps, _) = loadAppsProvider(0)
+        val targets = selectTargetApps(apps, job, prefs.appTags)
+        if (targets.isEmpty()) return
+        val items = resolveItems(job.items, isRooted)
+        val cfg = store.readConfig()
+
+        if (isRooted) {
+            val mode = BackupMode.entries.firstOrNull { it.apiKey.equals(job.mode, ignoreCase = true) } ?: BackupMode.FULL
+            val codec = CompressionCodec.entries.firstOrNull { it.apiKey.equals(cfg.compression, ignoreCase = true) } ?: CompressionCodec.ZSTD
+            backupCoordinator.startBatchBackup(
+                apps = targets,
+                template = BackupRequest(
+                    packageName = "", mode = mode, compression = codec,
+                    items = items, destId = job.destId, verify = true, manual = false
+                )
+            )
+            tracker.awaitRunningOperations()
+            if (job.keepCount > 0) {
+                targets.forEach { appEngine.prunePackageBackups(it.packageName, job.keepCount) }
+            }
+            store.saveSchedule(job.copy(lastRun = store.nowIso()))
+            return
+        }
+
+        var okCount = 0
+        for (app in targets) {
+            val req = BackupRequest(
+                packageName = app.packageName, mode = BackupMode.FULL,
+                compression = CompressionCodec.GZIP, items = items,
+                destId = job.destId, verify = true, manual = false
+            )
+            val res = appEngine.backupAppApk(app, req) { _, _, _ -> }
+            res.onSuccess { rec ->
+                okCount++
+                if (uploadTarget != null) {
+                    cloudCoordinator.uploadDirToDestination(uploadTarget.first, uploadTarget.second, app.packageName, File(rec.ref))
+                }
+                if (job.keepCount > 0) appEngine.prunePackageBackups(app.packageName, job.keepCount)
+            }
+        }
+        store.saveSchedule(job.copy(lastRun = store.nowIso()))
+        store.appendAudit(
+            op = "schedule-run",
+            target = job.name,
+            status = if (okCount > 0) "ok" else "error",
+            detail = "Scheduled backup saved $okCount / ${targets.size} app(s)",
+            code = "ERR_NONE"
+        )
+    }
+
+    /**
+     * Replaces manifest PACKAGE_ADDED receivers blocked on Android 8+.
+     * Diffs installed user package versions and backs up newly installed or updated apps.
+     */
+    private suspend fun checkNewInstalledPackages(): Int = runCatching {
+        val cfg = store.readConfig()
+        val prefs = env.appContext.getSharedPreferences(PREFS_PKG_SNAPSHOT, Context.MODE_PRIVATE)
+        @Suppress("DEPRECATION")
+        val installed = env.packageManager.getInstalledPackages(0)
+            .filter { pkgInfo ->
+                val flags = pkgInfo.applicationInfo?.flags ?: 0
+                (flags and ApplicationInfo.FLAG_SYSTEM) == 0 &&
+                    pkgInfo.packageName != env.appContext.packageName
+            }
+        val currentMap = installed.associate { pkgInfo ->
+            val vc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                pkgInfo.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                pkgInfo.versionCode.toLong()
+            }
+            pkgInfo.packageName to vc
+        }
+        if (!prefs.getBoolean(KEY_INITIALIZED, false)) {
+            prefs.edit().apply {
+                putBoolean(KEY_INITIALIZED, true)
+                currentMap.forEach { (pkg, vc) -> putLong("pkg_$pkg", vc) }
+                apply()
+            }
+            return@runCatching 0
+        }
+        val changedPkgs = if (cfg.autoBackupOnInstall) {
+            currentMap.filter { (pkg, vc) ->
+                !cfg.excludedPackages.contains(pkg) &&
+                    SecurityValidators.isValidPackageName(pkg) &&
+                    (!prefs.contains("pkg_$pkg") || prefs.getLong("pkg_$pkg", -1L) != vc)
+            }.keys.toList()
+        } else emptyList()
+
+        var backedUpCount = 0
+        if (changedPkgs.isNotEmpty()) {
+            val (apps, _) = loadAppsProvider(0)
+            val targetApps = apps.filter { it.packageName in changedPkgs && it.isInstalled }
+            for (app in targetApps) {
+                if (isRooted) {
+                    backupCoordinator.startAppBackup(app, BackupRequest(packageName = app.packageName, manual = false))
+                    backedUpCount++
+                } else {
+                    if (appEngine.backupAppApk(app, BackupRequest(packageName = app.packageName, manual = false)) { _, _, _ -> }.isSuccess) {
+                        backedUpCount++
+                    }
+                }
+            }
+            if (isRooted && backedUpCount > 0) tracker.awaitRunningOperations()
+            store.appendAudit(
+                op = "auto-backup-install",
+                target = "${targetApps.size} app(s)",
+                status = "ok",
+                detail = "Detected updated/new apps: ${changedPkgs.take(5).joinToString(", ")}",
+                code = "ERR_NONE"
+            )
+        }
+        prefs.edit().apply {
+            clear()
+            putBoolean(KEY_INITIALIZED, true)
+            currentMap.forEach { (pkg, vc) -> putLong("pkg_$pkg", vc) }
+            apply()
+        }
+        backedUpCount
+    }.getOrDefault(0)
+
+    companion object {
+        private const val PREFS_PKG_SNAPSHOT = "revbackup_pkg_snapshot"
+        private const val KEY_INITIALIZED = "initialized"
+
+        fun selectTargetApps(apps: List<AppEntry>, job: ScheduleJob, appTags: Map<String, List<String>>): List<AppEntry> =
+            when (job.targetMode) {
+                "all" -> apps.filter { !it.isSystem && !it.excluded && it.isInstalled }
+                "tag" -> apps.filter { app ->
+                    app.isInstalled && appTags[app.packageName].orEmpty().any { t -> t.equals(job.tagFilter, ignoreCase = true) }
+                }
+                else -> apps.filter { job.packages.contains(it.packageName) && it.isInstalled }
+            }
+
+        fun resolveItems(keys: List<String>, isRooted: Boolean): Set<BackupItemType> =
+            keys.mapNotNull { key -> BackupItemType.entries.firstOrNull { it.apiKey == key } }
+                .toSet()
+                .ifEmpty {
+                    if (isRooted) setOf(BackupItemType.APK, BackupItemType.DATA, BackupItemType.DATA_DE, BackupItemType.PERMISSIONS)
+                    else setOf(BackupItemType.APK, BackupItemType.MEDIA)
+                }
+
+        fun isScheduleDue(job: ScheduleJob, nowCal: Calendar): Boolean {
+            val dayOfWeek = nowCal.get(Calendar.DAY_OF_WEEK) - 1
+            if (job.days.isNotEmpty() && !job.days.contains(dayOfWeek)) return false
+            val lastMs = parseIsoMillis(job.lastRun)
+            val elapsedMs = if (lastMs > 0L) (nowCal.timeInMillis - lastMs) else Long.MAX_VALUE
+            val minIntervalMs = when (job.cron.lowercase(Locale.US)) {
+                "hourly" -> TimeUnit.MINUTES.toMillis(55)
+                "weekly" -> TimeUnit.DAYS.toMillis(6)
+                else -> TimeUnit.HOURS.toMillis(20)
+            }
+            if (elapsedMs < minIntervalMs) return false
+            if (job.cron.equals("hourly", ignoreCase = true)) return true
+            val parts = job.atTime.split(":")
+            val targetHour = parts.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 23) ?: 2
+            val targetMin = parts.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 59) ?: 30
+            val nowMinutes = nowCal.get(Calendar.HOUR_OF_DAY) * 60 + nowCal.get(Calendar.MINUTE)
+            val targetMinutes = targetHour * 60 + targetMin
+            val lateNightCatchup = targetMinutes >= 23 * 60 && nowMinutes < 90
+            return nowMinutes >= targetMinutes || lateNightCatchup
+        }
+
+        private fun parseIsoMillis(iso: String): Long {
+            if (iso.isBlank()) return 0L
+            return runCatching {
+                SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("UTC")
+                }.parse(iso)?.time ?: 0L
+            }.getOrDefault(0L)
+        }
+    }
+}

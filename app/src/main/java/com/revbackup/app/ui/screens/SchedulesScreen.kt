@@ -33,7 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.revbackup.app.data.model.*
+import com.revbackup.core.model.*
 import com.revbackup.app.ui.components.*
 import com.revbackup.app.ui.theme.LocalVaultColors
 import kotlin.math.roundToInt

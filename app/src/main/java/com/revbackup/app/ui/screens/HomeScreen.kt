@@ -35,13 +35,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.revbackup.app.R
-import com.revbackup.app.data.engine.LocalNativeEngine
-import com.revbackup.app.data.model.BackupHealthReport
-import com.revbackup.app.data.model.EnvironmentOverview
-import com.revbackup.app.data.model.OperationProgress
-import com.revbackup.app.data.model.ShizukuStatus
-import com.revbackup.app.data.model.SpecialBackupRecord
-import com.revbackup.app.data.model.SpecialCategoryInfo
+import com.revbackup.core.api.RevFormatters
+import com.revbackup.core.model.BackupHealthReport
+import com.revbackup.core.model.EnvironmentOverview
+import com.revbackup.core.model.OperationProgress
+import com.revbackup.core.model.ShizukuStatus
+import com.revbackup.core.model.SpecialBackupRecord
+import com.revbackup.core.model.SpecialCategoryInfo
 import com.revbackup.app.ui.components.*
 import com.revbackup.app.ui.theme.LocalVaultColors
 import kotlinx.coroutines.delay
@@ -385,7 +385,7 @@ fun HomeScreen(
                                                     color = cs.onSurface
                                                 )
                                             ) {
-                                                append(LocalNativeEngine.formatBytes(storageStats.first))
+                                                append(RevFormatters.formatBytes(storageStats.first))
                                             }
                                             append(" ")
                                             withStyle(
@@ -394,7 +394,7 @@ fun HomeScreen(
                                                     color = cs.onSecondaryContainer
                                                 )
                                             ) {
-                                                append("free of ${LocalNativeEngine.formatBytes(storageStats.second)}")
+                                                append("free of ${RevFormatters.formatBytes(storageStats.second)}")
                                             }
                                         },
                                         maxLines = 1,

@@ -1,0 +1,83 @@
+package com.revbackup.app.service
+
+import android.content.Context
+import android.content.Intent
+import androidx.core.content.ContextCompat
+import com.revbackup.app.data.preferences.AppPreferencesRepository
+import com.revbackup.app.data.preferences.UiPreferences
+import com.revbackup.core.api.EngineEnvironment
+import com.revbackup.core.api.ForegroundOperationBridge
+import com.revbackup.core.api.PhoneDataEnginePrefs
+import com.revbackup.core.model.OperationProgress
+import kotlinx.coroutines.flow.first
+import java.io.File
+
+/**
+ * Builds the [EngineEnvironment] bridge connecting the Android `:app` host
+ * (Context, foreground notifications, DataStore prefs, BroadcastReceivers) to `:revcore`.
+ */
+object AppEngineEnvironmentFactory {
+
+    fun create(
+        context: Context,
+        prefsRepo: AppPreferencesRepository = AppPreferencesRepository(context.applicationContext)
+    ): EngineEnvironment {
+        val appCtx = context.applicationContext
+        val bridge = object : ForegroundOperationBridge {
+            override fun onOperationStarted(title: String) {
+                runCatching {
+                    val intent = Intent(appCtx, BackupForegroundService::class.java).apply {
+                        action = BackupForegroundService.ACTION_START
+                        putExtra(BackupForegroundService.EXTRA_TITLE, title)
+                    }
+                    ContextCompat.startForegroundService(appCtx, intent)
+                }
+            }
+
+            override fun onOperationProgress(progress: OperationProgress) {
+                BackupForegroundService.updateNotification(appCtx, progress, playSound = false)
+            }
+
+            override fun onOperationFinished(progress: OperationProgress, playSound: Boolean) {
+                BackupForegroundService.updateNotification(appCtx, progress, playSound = playSound)
+            }
+
+            override fun onOperationsIdle() {
+                runCatching {
+                    BackupForegroundService.cancelOngoingNotification(appCtx)
+                    appCtx.stopService(Intent(appCtx, BackupForegroundService::class.java))
+                }
+            }
+        }
+
+        return EngineEnvironment(
+            appContext = appCtx,
+            packageManager = appCtx.packageManager,
+            stateDir = File(appCtx.filesDir, "revbackup"),
+            installResultReceiverClass = InstallResultReceiver::class.java,
+            installResultActionPrefix = "${appCtx.packageName}.ACTION_INSTALL_RESULT",
+            isDefaultSmsApp = { DefaultSmsRoleHelper.isDefaultSmsApp(appCtx) },
+            foregroundBridge = bridge,
+            readHostPrefs = {
+                val ui = runCatching { prefsRepo.preferencesFlow.first() }.getOrDefault(UiPreferences())
+                PhoneDataEnginePrefs(
+                    messagesIncludeMms = ui.messagesIncludeMms,
+                    messagesMaxCount = ui.messagesMaxCount,
+                    messagesPortableJson = ui.messagesPortableJson,
+                    messagesEncrypt = ui.messagesEncrypt,
+                    callLogsMaxCount = ui.callLogsMaxCount,
+                    callLogsIncludeBlocked = ui.callLogsIncludeBlocked,
+                    callLogsEncrypt = ui.callLogsEncrypt,
+                    foldersIncludeHidden = ui.foldersIncludeHidden,
+                    foldersSkipCache = ui.foldersSkipCache,
+                    foldersPreserveTimestamps = ui.foldersPreserveTimestamps,
+                    foldersEncrypt = ui.foldersEncrypt,
+                    autoCloudUpload = ui.autoCloudUpload,
+                    autoCloudWifiOnly = ui.autoCloudWifiOnly,
+                    appTags = ui.appTags,
+                    notificationSoundsEnabled = ui.notificationSounds
+                )
+            }
+        )
+    }
+}

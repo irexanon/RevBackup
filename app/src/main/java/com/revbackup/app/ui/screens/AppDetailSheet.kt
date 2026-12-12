@@ -32,8 +32,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import com.revbackup.app.data.engine.LocalNativeEngine
-import com.revbackup.app.data.model.*
+import com.revbackup.core.api.RevFormatters
+import com.revbackup.core.model.*
 import com.revbackup.app.ui.components.*
 import com.revbackup.app.ui.theme.LocalVaultColors
 import com.revbackup.app.ui.theme.MonoFontFamily
@@ -492,7 +492,7 @@ fun AppDetailScreen(
                             )
 
                             Text(
-                                text = "Installed size: ${LocalNativeEngine.formatBytes(totalBytes)} (${selectedItems.size} backup parts active)",
+                                text = "Installed size: ${RevFormatters.formatBytes(totalBytes)} (${selectedItems.size} backup parts active)",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = cs.onSurfaceVariant
                             )
@@ -527,7 +527,7 @@ fun AppDetailScreen(
                                                 fontWeight = FontWeight.Medium
                                             )
                                             Text(
-                                                text = LocalNativeEngine.formatBytes(apkBytes),
+                                                text = RevFormatters.formatBytes(apkBytes),
                                                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
                                                 color = cs.onSurface
                                             )
@@ -560,7 +560,7 @@ fun AppDetailScreen(
                                                 fontWeight = FontWeight.Medium
                                             )
                                             Text(
-                                                text = if (dataBytes > 0L) LocalNativeEngine.formatBytes(dataBytes)
+                                                text = if (dataBytes > 0L) RevFormatters.formatBytes(dataBytes)
                                                 else if (isRooted) "Included" else "Root / Ext.",
                                                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
                                                 color = cs.onSurface
@@ -714,7 +714,7 @@ fun AppDetailScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
                                                 Text(
-                                                    text = "${formatFriendlyTimestamp(rec.createdAt)} (${LocalNativeEngine.formatBytes(rec.sizeBytes)})",
+                                                    text = "${formatFriendlyTimestamp(rec.createdAt)} (${RevFormatters.formatBytes(rec.sizeBytes)})",
                                                     style = MaterialTheme.typography.bodyMedium,
                                                     color = cs.onSurface,
                                                     maxLines = 1,
@@ -1609,7 +1609,7 @@ fun AppDetailScreen(
                                             horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
                                             Text(part.type.uppercase(), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                                            Text(LocalNativeEngine.formatBytes(part.sizeBytes), style = MaterialTheme.typography.labelSmall, fontFamily = MonoFontFamily)
+                                            Text(RevFormatters.formatBytes(part.sizeBytes), style = MaterialTheme.typography.labelSmall, fontFamily = MonoFontFamily)
                                         }
                                         if (part.archive.isNotBlank()) {
                                             Text(part.archive, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -51,7 +51,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.revbackup.app.R
-import com.revbackup.app.data.model.EnvironmentOverview
+import com.revbackup.core.model.EnvironmentOverview
 import com.revbackup.app.ui.components.*
 import com.revbackup.app.ui.theme.LocalVaultColors
 import kotlinx.coroutines.delay

@@ -30,8 +30,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.revbackup.app.data.engine.LocalNativeEngine
-import com.revbackup.app.data.model.*
+import com.revbackup.core.api.RevFormatters
+import com.revbackup.core.model.*
 import com.revbackup.app.ui.components.*
 import com.revbackup.app.ui.theme.LocalVaultColors
 
@@ -407,7 +407,7 @@ fun MigrateScreen(
                                     )
                                     Spacer(Modifier.width(8.dp))
                                     Text(
-                                        text = LocalNativeEngine.formatBytes(totalRestoreBytes),
+                                        text = RevFormatters.formatBytes(totalRestoreBytes),
                                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                         color = heroInk,
                                         maxLines = 1
@@ -748,7 +748,7 @@ fun MigrateScreen(
                                 val subtitleText = buildString {
                                     if (cand.summary.isNotBlank()) append(cand.summary)
                                     else append(cand.packageName)
-                                    if (cand.sizeBytes > 0L) append(" · ${LocalNativeEngine.formatBytes(cand.sizeBytes)}")
+                                    if (cand.sizeBytes > 0L) append(" · ${RevFormatters.formatBytes(cand.sizeBytes)}")
                                 }
                                 ConnectedGroupItem(
                                     title = cand.label,

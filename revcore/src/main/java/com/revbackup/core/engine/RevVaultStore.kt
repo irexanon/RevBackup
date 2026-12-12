@@ -1,0 +1,548 @@
+package com.revbackup.core.engine
+
+import android.content.Context
+import android.os.Build
+import android.os.StatFs
+import com.revbackup.core.api.EngineEnvironment
+import com.revbackup.core.api.RevFormatters
+import com.revbackup.core.crypto.RevVaultCrypto
+import com.revbackup.core.model.*
+import com.revbackup.core.privilege.RootShell
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.File
+import java.io.FileInputStream
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+
+/**
+ * Persistent local vault metadata & storage manager (paths, config, passphrases,
+ * destinations, rclone remotes, schedules, and audit log).
+ */
+class RevVaultStore(val env: EngineEnvironment) {
+    val context: Context get() = env.appContext
+
+    val stateDir: File get() {
+        val revDir = env.stateDir
+        val legacyDir = File(context.filesDir, "vdbackup")
+        if (!revDir.exists() && legacyDir.exists()) {
+            legacyDir.renameTo(revDir)
+        }
+        return revDir.apply { mkdirs() }
+    }
+    val legacyBackupsRoot: File get() = File(stateDir, "backups").apply { mkdirs() }
+    val backupsRoot: File
+        get() {
+            val configured = readConfiguredBackupsDir()
+            if (configured.isNotBlank()) {
+                val target = File(configured)
+                val writable = runCatching {
+                    if (!target.exists()) target.mkdirs()
+                    if (target.isDirectory && target.canWrite()) {
+                        val probe = File(target, ".rev_probe")
+                        probe.writeText("ok")
+                        probe.delete()
+                        true
+                    } else false
+                }.getOrDefault(false)
+                if (writable) return target
+                // If user picked external storage path but Scoped Storage blocks direct root write,
+                // store in app-scoped external storage (persists clearly in Android/data/.../files/RevBackup)
+                if (configured.startsWith("/sdcard") || configured.startsWith("/storage")) {
+                    context.getExternalFilesDir("RevBackup")?.let { extDir ->
+                        if (extDir.exists() || extDir.mkdirs()) return extDir
+                    }
+                }
+            }
+            return legacyBackupsRoot
+        }
+    val pathBackupsRoot: File get() = File(backupsRoot, ".paths").apply { mkdirs() }
+    val configExportsDir: File get() = File(backupsRoot, ".config_exports").apply { mkdirs() }
+    val logsDir: File get() = File(stateDir, "logs").apply { mkdirs() }
+
+    private fun readConfiguredBackupsDir(): String = runCatching {
+        if (!configFile.exists()) return@runCatching ""
+        JSONObject(configFile.readText()).optString("backups_dir", "").trim()
+    }.getOrDefault("")
+
+    fun allBackupRoots(): List<File> = listOf(backupsRoot, legacyBackupsRoot)
+        .distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
+        .filter { it.exists() && it.isDirectory }
+
+    internal val configFile: File get() = File(stateDir, "config.json")
+    internal val destsFile: File get() = File(stateDir, "dests.json")
+    internal val remotesFile: File get() = File(stateDir, "remotes.json")
+    internal val schedulesFile: File get() = File(stateDir, "schedules.json")
+    private val auditFile: File get() = File(logsDir, "audit.jsonl")
+
+    private val isoFormat: SimpleDateFormat
+        get() = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+
+    private val stampFormat: SimpleDateFormat
+        get() = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
+
+    fun nowIso(): String = isoFormat.format(Date())
+
+
+    val stampNow: String get() = stampFormat.format(Date())
+
+    fun getStorageStats(dir: File = backupsRoot): Pair<Long, Long> {
+        return runCatching {
+            val stat = StatFs(dir.absolutePath)
+            stat.availableBytes to stat.totalBytes
+        }.getOrDefault(0L to 0L)
+    }
+
+    fun calculateDirectorySize(dir: File): Long {
+        if (!dir.exists()) return 0L
+        if (dir.isFile) return dir.length()
+        return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    }
+
+
+    // ---- Config, Destinations, Remotes, Schedules, Audit Log ----
+
+    suspend fun readConfig(): AppEngineConfig = withContext(Dispatchers.IO) {
+        if (!configFile.exists()) return@withContext AppEngineConfig(backupsDir = backupsRoot.absolutePath)
+        runCatching {
+            val o = JSONObject(configFile.readText())
+            val excl = buildSet {
+                val arr = o.optJSONArray("excluded_packages") ?: o.optJSONArray("excluded")
+                if (arr != null) for (i in 0 until arr.length()) add(arr.optString(i))
+            }
+            val appItemsMap = buildMap<String, List<String>> {
+                o.optJSONObject("app_items")?.let { obj ->
+                    obj.keys().forEach { pkg ->
+                        val a = obj.optJSONArray(pkg) ?: return@forEach
+                        val items = buildList { for (i in 0 until a.length()) add(a.optString(i)) }
+                        if (items.isNotEmpty()) put(pkg, items)
+                    }
+                }
+            }
+            AppEngineConfig(
+                compression = o.optString("compression", "zstd:10"),
+                defaultBackupMode = o.optString("default_backup_mode", "full"),
+                networkPolicy = o.optString("network_policy", "any"),
+                batchAppTimeoutSec = o.optInt("batch_app_timeout", 1800),
+                thermalThrottle = o.optBoolean("thermal_throttle", true),
+                spacePreflight = o.optBoolean("space_preflight", true),
+                spoofInstallerDefault = o.optBoolean("spoof_installer", true),
+                spoofInstallerPkg = o.optString("spoof_installer_pkg", "com.android.vending"),
+                autoBackupOnInstall = o.optBoolean("auto_backup_on_install", false),
+                autoBackupKeep = o.optInt("auto_backup_keep", 5),
+                manualKeep = o.optBoolean("manual_keep", false),
+                verifyByDefault = o.optBoolean("verify_default", true),
+                includeCache = o.optBoolean("include_cache", false),
+                localCopy = o.optBoolean("local_copy", false),
+                encryptDataDefault = o.optBoolean("encrypt_data", false),
+                encryptApkDefault = o.optBoolean("encrypt_apk", false),
+                relaunchApps = o.optBoolean("relaunch_apps", false),
+                includeSsaidDefault = o.optBoolean("include_ssaid_default", false),
+                includeNetpolicyDefault = o.optBoolean("include_netpolicy_default", false),
+                appItems = appItemsMap,
+                hasAgeKeypair = o.optBoolean("has_age_keypair", false),
+                agePublicKey = o.optString("age_public_key", ""),
+                excludedPackages = excl,
+                backupsDir = o.optString("backups_dir", backupsRoot.absolutePath)
+            )
+        }.getOrDefault(AppEngineConfig(backupsDir = backupsRoot.absolutePath))
+    }
+
+    suspend fun writeConfig(cfg: AppEngineConfig) = withContext(Dispatchers.IO) {
+        val appItemsObj = JSONObject().apply {
+            cfg.appItems.forEach { (pkg, items) -> put(pkg, JSONArray(items)) }
+        }
+        val obj = JSONObject().apply {
+            put("compression", cfg.compression)
+            put("default_backup_mode", cfg.defaultBackupMode)
+            put("network_policy", cfg.networkPolicy)
+            put("batch_app_timeout", cfg.batchAppTimeoutSec)
+            put("thermal_throttle", cfg.thermalThrottle)
+            put("space_preflight", cfg.spacePreflight)
+            put("spoof_installer", cfg.spoofInstallerDefault)
+            put("spoof_installer_pkg", cfg.spoofInstallerPkg)
+            put("auto_backup_on_install", cfg.autoBackupOnInstall)
+            put("auto_backup_keep", cfg.autoBackupKeep)
+            put("manual_keep", cfg.manualKeep)
+            put("verify_default", cfg.verifyByDefault)
+            put("include_cache", cfg.includeCache)
+            put("local_copy", cfg.localCopy)
+            put("encrypt_data", cfg.encryptDataDefault)
+            put("encrypt_apk", cfg.encryptApkDefault)
+            put("relaunch_apps", cfg.relaunchApps)
+            put("include_ssaid_default", cfg.includeSsaidDefault)
+            put("include_netpolicy_default", cfg.includeNetpolicyDefault)
+            put("app_items", appItemsObj)
+            put("has_age_keypair", cfg.hasAgeKeypair)
+            put("age_public_key", cfg.agePublicKey)
+            put("excluded_packages", JSONArray(cfg.excludedPackages.toList()))
+            put("backups_dir", cfg.backupsDir)
+        }
+        configFile.writeText(obj.toString(2))
+    }
+
+    private val localCredsDir: File get() = File(stateDir, "creds").apply { mkdirs() }
+
+    suspend fun getLocalPassphraseStatus(packageName: String): PassphraseStatus = withContext(Dispatchers.IO) {
+        val g = File(localCredsDir, "pass.global").exists()
+        val a = packageName.isNotBlank() && File(localCredsDir, "pass.app.$packageName").exists()
+        PassphraseStatus(globalSet = g, appSet = a)
+    }
+
+    suspend fun setLocalGlobalPassphrase(password: String): Boolean = withContext(Dispatchers.IO) {
+        val f = File(localCredsDir, "pass.global")
+        if (password.isBlank()) f.delete() else f.writeText(password)
+        f.exists()
+    }
+
+    suspend fun setLocalAppPassphrase(packageName: String, password: String): Boolean = withContext(Dispatchers.IO) {
+        if (packageName.isBlank()) return@withContext false
+        val f = File(localCredsDir, "pass.app.$packageName")
+        if (password.isBlank()) f.delete() else f.writeText(password)
+        f.exists()
+    }
+
+    fun resolvePassphrase(packageName: String): String {
+        if (packageName.isNotBlank()) {
+            val appFile = File(localCredsDir, "pass.app.$packageName")
+            if (appFile.exists()) return appFile.readText().trim()
+        }
+        val globalFile = File(localCredsDir, "pass.global")
+        return if (globalFile.exists()) globalFile.readText().trim() else ""
+    }
+
+    fun readGlobalPassphrase(): String = resolvePassphrase("")
+
+    fun saveDestinationPassword(destId: String, password: String) {
+        val f = File(localCredsDir, "dest.$destId.pass")
+        if (password.isBlank()) f.delete() else f.writeText(password)
+    }
+
+    fun readDestinationPassword(destId: String): String {
+        val f = File(localCredsDir, "dest.$destId.pass")
+        return if (f.exists()) f.readText() else ""
+    }
+
+    suspend fun generateLocalKeypair(): String = withContext(Dispatchers.IO) {
+        val bytes = ByteArray(32)
+        SecureRandom().nextBytes(bytes)
+        val pub = "rev1" + bytes.joinToString("") { "%02x".format(it) }.take(52)
+        val current = readConfig()
+        writeConfig(current.copy(hasAgeKeypair = true, agePublicKey = pub))
+        appendAudit("keygen", "vault", "ok", "Generated local vault encryption keypair", "ERR_NONE")
+        pub
+    }
+
+    suspend fun readDestinations(): List<DestinationConfig> = withContext(Dispatchers.IO) {
+        val defaultLocal = DestinationConfig(
+            id = "local",
+            name = "Local Vault",
+            type = "local",
+            pathOrRemote = backupsRoot.absolutePath,
+            lastTestStatus = "Ready"
+        )
+        if (!destsFile.exists()) return@withContext listOf(defaultLocal)
+        val list = runCatching {
+            val arr = JSONArray(destsFile.readText())
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                DestinationConfig(
+                    id = o.optString("id"),
+                    name = o.optString("name"),
+                    type = o.optString("type"),
+                    pathOrRemote = o.optString("path"),
+                    host = o.optString("host"),
+                    port = o.optInt("port", 0),
+                    username = o.optString("username"),
+                    lastTestStatus = o.optString("last_test", "")
+                )
+            }
+        }.getOrDefault(emptyList())
+        if (list.none { it.id == "local" }) listOf(defaultLocal) + list else list
+    }
+
+    suspend fun saveDestination(dest: DestinationConfig) = withContext(Dispatchers.IO) {
+        val updated = readDestinations().filterNot { it.id == dest.id } + dest
+        val arr = JSONArray()
+        updated.forEach { d ->
+            arr.put(JSONObject().apply {
+                put("id", d.id)
+                put("name", d.name)
+                put("type", d.type)
+                put("path", d.pathOrRemote)
+                put("host", d.host)
+                put("port", d.port)
+                put("username", d.username)
+                put("last_test", d.lastTestStatus)
+            })
+        }
+        destsFile.writeText(arr.toString(2))
+        appendAudit("dest-add", dest.id, "ok", "Saved ${dest.type} destination '${dest.name}'", "ERR_NONE")
+    }
+
+    suspend fun deleteDestination(id: String) = withContext(Dispatchers.IO) {
+        if (id == "local") return@withContext
+        val updated = readDestinations().filterNot { it.id == id }
+        val arr = JSONArray()
+        updated.forEach { d ->
+            arr.put(JSONObject().apply {
+                put("id", d.id); put("name", d.name); put("type", d.type)
+                put("path", d.pathOrRemote); put("host", d.host); put("port", d.port)
+                put("username", d.username); put("last_test", d.lastTestStatus)
+            })
+        }
+        destsFile.writeText(arr.toString(2))
+        appendAudit("dest-del", id, "ok", "Deleted destination $id", "ERR_NONE")
+    }
+
+    suspend fun readRcloneRemotes(): List<RcloneRemoteConfig> = withContext(Dispatchers.IO) {
+        if (!remotesFile.exists()) return@withContext emptyList()
+        runCatching {
+            val arr = JSONArray(remotesFile.readText())
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                RcloneRemoteConfig(
+                    name = o.optString("name"),
+                    backend = o.optString("backend"),
+                    summary = o.optString("summary")
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun saveRcloneRemote(remote: RcloneRemoteConfig) = withContext(Dispatchers.IO) {
+        val updated = readRcloneRemotes().filterNot { it.name == remote.name } + remote
+        val arr = JSONArray()
+        updated.forEach { r ->
+            arr.put(JSONObject().apply {
+                put("name", r.name); put("backend", r.backend); put("summary", r.summary)
+            })
+        }
+        remotesFile.writeText(arr.toString(2))
+        appendAudit("remote-add", remote.name, "ok", "Added rclone backend ${remote.backend}", "ERR_NONE")
+    }
+
+    suspend fun deleteRcloneRemote(name: String) = withContext(Dispatchers.IO) {
+        val updated = readRcloneRemotes().filterNot { it.name == name }
+        val arr = JSONArray()
+        updated.forEach { r ->
+            arr.put(JSONObject().apply {
+                put("name", r.name); put("backend", r.backend); put("summary", r.summary)
+            })
+        }
+        remotesFile.writeText(arr.toString(2))
+        appendAudit("remote-del", name, "ok", "Removed rclone remote $name", "ERR_NONE")
+    }
+
+    suspend fun readSchedules(): List<ScheduleJob> = withContext(Dispatchers.IO) {
+        if (!schedulesFile.exists()) return@withContext emptyList()
+        runCatching {
+            val arr = JSONArray(schedulesFile.readText())
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                val pkgs = mutableListOf<String>()
+                o.optJSONArray("packages")?.let { a -> for (j in 0 until a.length()) pkgs.add(a.optString(j)) }
+                val items = mutableListOf<String>()
+                o.optJSONArray("items")?.let { a -> for (j in 0 until a.length()) items.add(a.optString(j)) }
+                val days = mutableListOf<Int>()
+                o.optJSONArray("days")?.let { a -> for (j in 0 until a.length()) days.add(a.optInt(j)) }
+                val specialCats = mutableListOf<String>()
+                o.optJSONArray("special_categories")?.let { a -> for (j in 0 until a.length()) specialCats.add(a.optString(j)) }
+                ScheduleJob(
+                    id = o.optString("id"),
+                    name = o.optString("name", o.optString("id")),
+                    category = o.optString("category", "apps"),
+                    action = o.optString("action", "backup"),
+                    targetMode = o.optString("target_mode", "all"),
+                    packages = pkgs,
+                    tagFilter = o.optString("tag_filter", ""),
+                    specialCategories = specialCats,
+                    folderPath = o.optString("folder_path", ""),
+                    usersSpec = o.optString("users", "0"),
+                    cron = o.optString("cron", "daily"),
+                    atTime = o.optString("at", "02:30"),
+                    mode = o.optString("mode", "full"),
+                    destId = o.optString("dest", "local"),
+                    keepCount = o.optInt("keep", 5),
+                    items = items.ifEmpty { listOf("apk", "data") },
+                    requireWifi = o.optBoolean("require_wifi", true),
+                    requireCharging = o.optBoolean("require_charging", false),
+                    minBattery = o.optInt("min_battery", 20),
+                    days = days.ifEmpty { listOf(0, 1, 2, 3, 4, 5, 6) },
+                    enabled = o.optBoolean("enabled", true),
+                    lastRun = o.optString("last_run", "")
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun saveSchedule(job: ScheduleJob) = withContext(Dispatchers.IO) {
+        val updated = readSchedules().filterNot { it.id == job.id } + job
+        writeSchedules(updated)
+        appendAudit("schedule-set", job.id, "ok", "${job.category}/${job.action} (${job.cron} @ ${job.atTime})", "ERR_NONE")
+    }
+
+    suspend fun deleteSchedule(id: String) = withContext(Dispatchers.IO) {
+        writeSchedules(readSchedules().filterNot { it.id == id })
+        appendAudit("schedule-delete", id, "ok", "Deleted schedule $id", "ERR_NONE")
+    }
+
+    private fun writeSchedules(list: List<ScheduleJob>) {
+        val arr = JSONArray()
+        list.forEach { j ->
+            arr.put(JSONObject().apply {
+                put("id", j.id)
+                put("name", j.name)
+                put("category", j.category)
+                put("action", j.action)
+                put("target_mode", j.targetMode)
+                put("packages", JSONArray(j.packages))
+                put("tag_filter", j.tagFilter)
+                put("special_categories", JSONArray(j.specialCategories))
+                put("folder_path", j.folderPath)
+                put("users", j.usersSpec)
+                put("cron", j.cron)
+                put("at", j.atTime)
+                put("mode", j.mode)
+                put("dest", j.destId)
+                put("keep", j.keepCount)
+                put("items", JSONArray(j.items))
+                put("require_wifi", j.requireWifi)
+                put("require_charging", j.requireCharging)
+                put("min_battery", j.minBattery)
+                put("days", JSONArray(j.days))
+                put("enabled", j.enabled)
+                put("last_run", j.lastRun)
+            })
+        }
+        schedulesFile.writeText(arr.toString(2))
+    }
+
+    suspend fun appendAudit(op: String, target: String, status: String, detail: String, code: String = "") =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val obj = JSONObject().apply {
+                    put("ts", nowIso())
+                    put("op", op)
+                    put("target", target)
+                    put("status", status)
+                    put("detail", detail)
+                    put("code", code)
+                }
+                auditFile.appendText(obj.toString() + "\n")
+            }
+        }
+
+    suspend fun readAuditLog(limit: Int = 200): List<AuditLogEntry> = withContext(Dispatchers.IO) {
+        if (!auditFile.exists()) return@withContext emptyList()
+        runCatching {
+            auditFile.readLines()
+                .filter { it.isNotBlank() }
+                .takeLast(limit)
+                .reversed()
+                .mapNotNull { line ->
+                    runCatching {
+                        val o = JSONObject(line)
+                        AuditLogEntry(
+                            timestamp = o.optString("ts"),
+                            op = o.optString("op"),
+                            target = o.optString("target"),
+                            status = o.optString("status", "ok"),
+                            detail = o.optString("detail"),
+                            code = o.optString("code")
+                        )
+                    }.getOrNull()
+                }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun pruneAuditLog(maxEntries: Int = 100): Int = withContext(Dispatchers.IO) {
+        if (!auditFile.exists()) return@withContext 0
+        val lines = auditFile.readLines().filter { it.isNotBlank() }
+        val removed = (lines.size - maxEntries).coerceAtLeast(0)
+        if (removed > 0) {
+            auditFile.writeText(lines.takeLast(maxEntries).joinToString("\n") + "\n")
+        }
+        removed
+    }
+
+    suspend fun clearAuditLog(): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            auditFile.writeText("")
+            appendAudit("log-clear", "vault", "ok", "Cleared activity log", "ERR_NONE")
+            true
+        }.getOrDefault(false)
+    }
+
+    suspend fun exportAuditReport(): File = withContext(Dispatchers.IO) {
+        val outFile = File(logsDir, "revbackup-report-${stampFormat.format(Date())}.txt")
+        val entries = readAuditLog(500)
+        val header = buildString {
+            appendLine("=== RevBackup Diagnostic & Audit Report ===")
+            appendLine("Generated: ${nowIso()}")
+            appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})")
+            appendLine("ABI: ${RootShell.primaryAbi()}")
+            appendLine("Entries: ${entries.size}")
+            appendLine("===========================================")
+            appendLine()
+            entries.forEach { e ->
+                appendLine("[${e.timestamp}] ${e.op.uppercase(Locale.US)} | ${e.target} | ${e.status} ${e.code} — ${e.detail}")
+            }
+        }
+        outFile.writeText(header)
+        outFile
+    }
+
+
+    suspend fun wipeLocalCredentials(): Int = withContext(Dispatchers.IO) {
+        val cfg = readConfig()
+        writeConfig(cfg.copy(hasAgeKeypair = false, agePublicKey = ""))
+        appendAudit("wipe-credentials", "vault", "ok", "Cleared stored device encryption key material", "ERR_NONE")
+        1
+    }
+
+    // ---- Streaming Chunked AEAD (RVB2 AES-256-GCM) Encryption & SHA-256 ----
+
+    private fun encryptFileAesGcm(inputFile: File, outputFile: File, passphrase: String) {
+        RevVaultCrypto.encryptFile(inputFile, outputFile, passphrase)
+    }
+
+    private fun decryptFileAesGcm(inputFile: File, outputFile: File, passphrase: String) {
+        RevVaultCrypto.decryptFile(inputFile, outputFile, passphrase)
+    }
+
+    fun encryptFileAesGcmPublic(inputFile: File, outputFile: File, passphrase: String) =
+        RevVaultCrypto.encryptFile(inputFile, outputFile, passphrase)
+
+    fun decryptFileAesGcmPublic(inputFile: File, outputFile: File, passphrase: String) =
+        RevVaultCrypto.decryptFile(inputFile, outputFile, passphrase)
+
+    fun sha256Public(file: File): String = sha256OfFile(file)
+
+    private fun sha256OfFile(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        BufferedInputStream(FileInputStream(file)).use { bis ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val r = bis.read(buf)
+                if (r <= 0) break
+                digest.update(buf, 0, r)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+
+    companion object {
+        fun formatBytes(bytes: Long): String = RevFormatters.formatBytes(bytes)
+    }
+}

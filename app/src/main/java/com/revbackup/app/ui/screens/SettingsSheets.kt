@@ -18,8 +18,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.revbackup.app.data.engine.LocalNativeEngine
-import com.revbackup.app.data.model.*
+import com.revbackup.core.api.RevFormatters
+import com.revbackup.core.model.*
 import com.revbackup.app.ui.components.*
 import com.revbackup.app.ui.theme.LocalVaultColors
 import com.revbackup.app.ui.theme.MonoFontFamily
@@ -472,7 +472,7 @@ fun ManageSpaceSheet(
                 ) {
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            LocalNativeEngine.formatBytes(overview.backupsSizeBytes),
+                            RevFormatters.formatBytes(overview.backupsSizeBytes),
                             style = MaterialTheme.typography.headlineMedium,
                             fontWeight = FontWeight.Bold
                         )
@@ -482,7 +482,7 @@ fun ManageSpaceSheet(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            "${LocalNativeEngine.formatBytes(overview.freeStorageBytes)} free on device",
+                            "${RevFormatters.formatBytes(overview.freeStorageBytes)} free on device",
                             style = MaterialTheme.typography.labelSmall,
                             color = vault.verified
                         )

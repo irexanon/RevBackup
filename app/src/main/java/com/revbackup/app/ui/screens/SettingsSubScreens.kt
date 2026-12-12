@@ -21,8 +21,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.revbackup.app.data.engine.LocalNativeEngine
-import com.revbackup.app.data.model.*
+import com.revbackup.core.api.RevFormatters
+import com.revbackup.core.model.*
 import com.revbackup.app.ui.components.*
 import com.revbackup.app.ui.theme.LocalVaultColors
 import com.revbackup.app.ui.theme.MonoFontFamily
@@ -84,7 +84,7 @@ fun StorageLocationScreen(
                 item {
                     StorageOptionCard(
                         title = "Internal storage",
-                        subtitle = "$internalTarget · ${LocalNativeEngine.formatBytes(freeBytes)} free",
+                        subtitle = "$internalTarget · ${RevFormatters.formatBytes(freeBytes)} free",
                         icon = Icons.Rounded.Smartphone,
                         selected = internalSelected,
                         enabled = true,

@@ -8,7 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.revbackup.app.data.model.BackupPreset
+import com.revbackup.core.model.BackupPreset
 import com.revbackup.app.ui.theme.AppThemeStyle
 import com.revbackup.app.ui.theme.ThemePreference
 import kotlinx.coroutines.flow.Flow
@@ -48,7 +48,7 @@ data class UiPreferences(
     val foldersEncrypt: Boolean = false,
     val autoCloudUpload: Boolean = false,
     val autoCloudWifiOnly: Boolean = true,
-    val folderBookmarks: List<com.revbackup.app.data.model.FolderBookmark> = emptyList(),
+    val folderBookmarks: List<com.revbackup.core.model.FolderBookmark> = emptyList(),
     val loaded: Boolean = false
 )
 
@@ -194,7 +194,7 @@ class AppPreferencesRepository(private val context: Context) {
         context.revBackupDataStore.edit { it[Keys.AUTO_CLOUD_WIFI_ONLY] = enabled }
     }
 
-    suspend fun saveFolderBookmarks(bookmarks: List<com.revbackup.app.data.model.FolderBookmark>) {
+    suspend fun saveFolderBookmarks(bookmarks: List<com.revbackup.core.model.FolderBookmark>) {
         context.revBackupDataStore.edit { it[Keys.FOLDER_BOOKMARKS_JSON] = encodeFolderBookmarks(bookmarks) }
     }
 
@@ -303,7 +303,7 @@ class AppPreferencesRepository(private val context: Context) {
         }.getOrDefault(emptyMap())
     }
 
-    private fun encodeFolderBookmarks(bookmarks: List<com.revbackup.app.data.model.FolderBookmark>): String {
+    private fun encodeFolderBookmarks(bookmarks: List<com.revbackup.core.model.FolderBookmark>): String {
         val arr = JSONArray()
         bookmarks.forEach { b ->
             arr.put(
@@ -318,14 +318,14 @@ class AppPreferencesRepository(private val context: Context) {
         return arr.toString()
     }
 
-    private fun decodeFolderBookmarks(raw: String): List<com.revbackup.app.data.model.FolderBookmark> {
+    private fun decodeFolderBookmarks(raw: String): List<com.revbackup.core.model.FolderBookmark> {
         return runCatching {
             val arr = JSONArray(raw)
             (0 until arr.length()).mapNotNull { i ->
                 val o = arr.optJSONObject(i) ?: return@mapNotNull null
                 val uriOrPath = o.optString("uriOrPath").trim()
                 if (uriOrPath.isBlank()) return@mapNotNull null
-                com.revbackup.app.data.model.FolderBookmark(
+                com.revbackup.core.model.FolderBookmark(
                     id = o.optString("id", "fb_$i"),
                     name = o.optString("name").ifBlank { uriOrPath.substringAfterLast('/') },
                     uriOrPath = uriOrPath,

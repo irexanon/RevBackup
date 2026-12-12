@@ -8,11 +8,12 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.revbackup.app.data.model.*
+import com.revbackup.app.service.AppEngineEnvironmentFactory
+import com.revbackup.core.api.*
+import com.revbackup.core.installer.InstallResultBus
+import com.revbackup.core.model.*
 import com.revbackup.app.data.preferences.AppPreferencesRepository
 import com.revbackup.app.data.preferences.UiPreferences
-import com.revbackup.app.data.repository.BackupRepository
-import com.revbackup.app.service.InstallResultBus
 import com.revbackup.app.service.ScheduleWorker
 import com.revbackup.app.ui.screens.QuickAppsActionScope
 import com.revbackup.app.ui.screens.QuickRestoreScope
@@ -168,12 +169,14 @@ data class AutomateUiState(
 
 class RevBackupViewModel(application: Application) : AndroidViewModel(application) {
 
-    val repo = BackupRepository(application.applicationContext)
     private val prefsRepo = AppPreferencesRepository(application.applicationContext)
+    val engine: RevEngine = RevEngineFactory.create(
+        AppEngineEnvironmentFactory.create(application.applicationContext, prefsRepo)
+    )
 
-    val overview: StateFlow<EnvironmentOverview> = repo.overview
-    val activeOps: StateFlow<List<OperationProgress>> = repo.activeOps
-    val snackbarMessage: StateFlow<String?> = repo.lastMessage
+    val overview: StateFlow<EnvironmentOverview> = engine.overview
+    val activeOps: StateFlow<List<OperationProgress>> = engine.observeProgress()
+    val snackbarMessage: StateFlow<String?> = engine.lastMessage
 
     val uiPreferences: StateFlow<UiPreferences> = prefsRepo.preferencesFlow.stateIn(
         scope = viewModelScope,
@@ -224,17 +227,18 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    val lastFailedBatchApps: StateFlow<List<AppEntry>> = repo.lastFailedBatchApps
+    val lastFailedBatchApps: StateFlow<List<AppEntry>> = engine.lastFailedBatchApps
 
-    fun clearMessage() = repo.clearMessage()
-    fun cancelOperation(opid: String) = repo.cancelOperation(opid)
-    fun cancelAllOperations() = repo.cancelAllOperations()
+    fun clearMessage() = engine.clearMessage()
+    fun licenseText(): String = engine.system.licenseText()
+    fun cancelOperation(opid: String) { viewModelScope.launch { engine.cancel(opid) } }
+    fun cancelAllOperations() { viewModelScope.launch { engine.cancel(null) } }
     fun retryLastFailedBatch() {
-        repo.retryLastFailedBatch()
+        engine.retryLastFailedBatch()
         _showOpProgressOverlay.value = true
     }
     fun dismissCompletedOp(opid: String) {
-        repo.dismissCompletedOp(opid)
+        engine.dismissCompletedOp(opid)
         if (activeOps.value.none { !it.done }) {
             _showOpProgressOverlay.value = false
         }
@@ -245,36 +249,36 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
     fun closeOperationProgressOverlay() {
         _showOpProgressOverlay.value = false
     }
-    fun getAppIcon(packageName: String): Bitmap? = repo.getAppIcon(packageName)
-    fun getCachedAppIcon(packageName: String): Bitmap? = repo.getCachedAppIcon(packageName)
-    suspend fun loadWallpaperPreview(): Bitmap? = repo.loadWallpaperPreview()
+    fun getAppIcon(packageName: String): Bitmap? = engine.getAppIcon(packageName)
+    fun getCachedAppIcon(packageName: String): Bitmap? = engine.getCachedAppIcon(packageName)
+    suspend fun loadWallpaperPreview(): Bitmap? = engine.vault.loadWallpaperPreview().getOrNull()
 
     suspend fun loadAppIconAsync(packageName: String): Bitmap? = withContext(Dispatchers.IO) {
-        repo.getAppIcon(packageName) ?: run {
+        engine.getAppIcon(packageName) ?: run {
             val latestRef = _appsState.value.backups
                 .filter { it.packageName == packageName }
                 .maxByOrNull { it.createdAt }
                 ?.ref
-            if (!latestRef.isNullOrBlank()) repo.loadBackupIconBitmap(latestRef) else null
+            if (!latestRef.isNullOrBlank()) engine.loadBackupIconBitmap(latestRef) else null
         }
     }
 
     fun exportBackupForShare(ref: String) {
         viewModelScope.launch {
-            repo.exportBackupBundle(ref).onSuccess { file ->
+            engine.vault.exportBackupBundle(ref).onOk { file ->
                 _shareableBackupFile.value = file
-            }.onFailure {
-                repo.emitMessage(it.message ?: "Failed to prepare backup bundle")
+            }.onErr {
+                engine.emitMessage(it.message ?: "Failed to prepare backup bundle")
             }
         }
     }
 
     fun exportDirectoryForShare(ref: String, prefix: String) {
         viewModelScope.launch {
-            repo.exportDirectoryForShare(ref, prefix).onSuccess { file ->
+            engine.vault.exportDirectoryForShare(ref, prefix).onOk { file ->
                 _shareableBackupFile.value = file
-            }.onFailure {
-                repo.emitMessage(it.message ?: "Failed to prepare backup ZIP")
+            }.onErr {
+                engine.emitMessage(it.message ?: "Failed to prepare backup ZIP")
             }
         }
     }
@@ -285,7 +289,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun refreshAll() {
         viewModelScope.launch {
-            repo.probeEnvironment()
+            engine.probeEnvironment()
             refreshShizukuStatus()
             refreshApps()
             refreshSystemTools()
@@ -295,13 +299,13 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun refreshShizukuStatus() {
-        _shizukuStatus.value = repo.probeShizukuStatus()
+        _shizukuStatus.value = engine.system.probeShizukuStatus()
     }
 
     fun requestShizukuPermission() {
-        val requested = repo.requestShizukuPermission()
+        val requested = engine.system.requestShizukuPermission()
         if (!requested) {
-            repo.emitMessage("Start Shizuku app first, then tap Request Permission.")
+            engine.emitMessage("Start Shizuku app first, then tap Request Permission.")
         }
         refreshShizukuStatus()
     }
@@ -310,12 +314,13 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         if (_isScanningHealth.value) return
         viewModelScope.launch {
             _isScanningHealth.value = true
-            val report = repo.runBackupHealthScan(
+            val report = engine.vault.runBackupHealthScan(
                 apps = _appsState.value.apps,
                 backups = _appsState.value.backups,
-                destinations = _cloudState.value.destinations
+                destinations = _cloudState.value.destinations,
+                shizukuStatus = _shizukuStatus.value
             )
-            _healthReport.value = report
+            _healthReport.value = report.getOrNull()
             _isScanningHealth.value = false
         }
     }
@@ -325,7 +330,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun installApkBundleUri(uri: Uri) {
-        repo.installApkBundleUri(uri)
+        viewModelScope.launch { engine.vault.installApkBundleUri(uri) }
         _showOpProgressOverlay.value = true
     }
 
@@ -334,7 +339,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
     fun refreshApps(userId: Int = _appsState.value.selectedUserId) {
         viewModelScope.launch {
             _appsState.update { it.copy(isLoading = true, selectedUserId = userId) }
-            val (apps, backups) = repo.loadApps(userId)
+            val (apps, backups) = engine.listApps(userId).getOrDefault(emptyList<AppEntry>() to emptyList())
             _appsState.update { state ->
                 val updatedInspected = state.inspectedApp?.let { curr ->
                     apps.firstOrNull { it.packageName == curr.packageName } ?: curr
@@ -418,7 +423,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
             !app.isSystem && !app.excluded && (!onlyMissing || app.backupCount == 0 || updatedPkgs.contains(app.packageName))
         }
         if (targets.isEmpty()) {
-            repo.emitMessage(if (onlyMissing) "All user apps are already backed up & up to date!" else "No user apps found to back up.")
+            engine.emitMessage(if (onlyMissing) "All user apps are already backed up & up to date!" else "No user apps found to back up.")
             return
         }
         val rooted = overview.value.isRooted
@@ -431,12 +436,16 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
             verify = true
         )
         val prefs = uiPreferences.value
-        repo.startBatchBackup(
-            apps = targets,
-            template = template,
-            autoCloudUpload = prefs.autoCloudUpload,
-            autoCloudWifiOnly = prefs.autoCloudWifiOnly
-        )
+        viewModelScope.launch {
+            engine.startBackup(
+                EngineBackupRequest.BatchApps(
+                    apps = targets,
+                    template = template,
+                    autoCloudUpload = prefs.autoCloudUpload,
+                    autoCloudWifiOnly = prefs.autoCloudWifiOnly
+                )
+            )
+        }
         _showOpProgressOverlay.value = true
     }
 
@@ -456,7 +465,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
                 QuickAppsActionScope.UPDATED -> "No apps have newer installed versions since their last backup."
                 QuickAppsActionScope.REDO_EXISTING -> "No existing app backups found to redo."
             }
-            repo.emitMessage(emptyMsg)
+            engine.emitMessage(emptyMsg)
             return
         }
         val rooted = overview.value.isRooted
@@ -470,12 +479,16 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
             verify = true
         )
         val prefs = uiPreferences.value
-        repo.startBatchBackup(
-            apps = targets,
-            template = template,
-            autoCloudUpload = prefs.autoCloudUpload || destId != "local",
-            autoCloudWifiOnly = if (destId != "local") false else prefs.autoCloudWifiOnly
-        )
+        viewModelScope.launch {
+            engine.startBackup(
+                EngineBackupRequest.BatchApps(
+                    apps = targets,
+                    template = template,
+                    autoCloudUpload = prefs.autoCloudUpload || destId != "local",
+                    autoCloudWifiOnly = if (destId != "local") false else prefs.autoCloudWifiOnly
+                )
+            )
+        }
         _showOpProgressOverlay.value = true
     }
 
@@ -508,22 +521,22 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
             val installedPkgs = _appsState.value.apps.filter { it.isInstalled }.map { it.packageName }.toSet()
             val toDelete = _appsState.value.backups.filter { !installedPkgs.contains(it.packageName) }
             if (toDelete.isEmpty()) {
-                repo.emitMessage("No backups of missing apps found on this device.")
+                engine.emitMessage("No backups of missing apps found on this device.")
                 return@launch
             }
             var removed = 0
             toDelete.forEach { rec ->
-                if (repo.deleteBackup(rec.ref)) removed++
+                if (engine.vault.deleteBackup(rec.ref).getOrDefault(false)) removed++
             }
-            repo.emitMessage("Deleted $removed backup snapshot(s) of missing apps")
+            engine.emitMessage("Deleted $removed backup snapshot(s) of missing apps")
             refreshApps()
         }
     }
 
-    fun emitMessage(message: String) = repo.emitMessage(message)
+    fun emitMessage(message: String) = engine.emitMessage(message)
 
     fun startVerifyAllBackups() {
-        repo.startVerifyAllBackups()
+        viewModelScope.launch { engine.verify(null) }
         _showOpProgressOverlay.value = true
     }
 
@@ -540,10 +553,10 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         }
         if (app != null) {
             viewModelScope.launch {
-                val src = if (app.isInstalled) repo.getInstallSourceStatus(app.packageName) else null
-                val passSt = repo.getPassphraseStatus(app.packageName)
+                val src = if (app.isInstalled) engine.system.getInstallSourceStatus(app.packageName).getOrNull() else null
+                val passSt = engine.vault.getPassphraseStatus(app.packageName).getOrDefault(PassphraseStatus())
                 _appsState.update { it.copy(inspectedInstallSource = src, inspectedPassStatus = passSt) }
-                val sizes = repo.estimateAppSizes(app)
+                val sizes = engine.vault.estimateAppSizes(app).getOrNull()
                 _appsState.update { st ->
                     if (st.inspectedApp?.packageName == app.packageName) st.copy(inspectedSizeBreakdown = sizes) else st
                 }
@@ -554,9 +567,9 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
     fun inspectBackupDetails(ref: String, passphrase: String = "") {
         _appsState.update { it.copy(inspectedBackupInfo = null, inspectedBackupInfoError = null) }
         viewModelScope.launch {
-            repo.loadBackupDetailInfo(ref, passphrase).onSuccess { info ->
+            engine.vault.loadBackupDetailInfo(ref, passphrase).onOk { info ->
                 _appsState.update { it.copy(inspectedBackupInfo = info, inspectedBackupInfoError = null) }
-            }.onFailure { err ->
+            }.onErr { err ->
                 _appsState.update { it.copy(inspectedBackupInfoError = err.message ?: "Failed to inspect backup") }
             }
         }
@@ -568,24 +581,24 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun startSingleBackup(app: AppEntry, request: BackupRequest) {
         val prefs = uiPreferences.value
-        repo.startAppBackup(app, request, prefs.autoCloudUpload, prefs.autoCloudWifiOnly)
+        viewModelScope.launch { engine.startBackup(EngineBackupRequest.SingleApp(app, request, prefs.autoCloudUpload, prefs.autoCloudWifiOnly)) }
         if (!request.dryRun) _showOpProgressOverlay.value = true
     }
 
     fun startBatchBackup(template: BackupRequest) {
         val selected = _appsState.value.apps.filter { _appsState.value.selectedPackages.contains(it.packageName) && it.isInstalled }
         if (selected.isEmpty()) {
-            repo.emitMessage("Select at least one installed app to back up.")
+            engine.emitMessage("Select at least one installed app to back up.")
             return
         }
         val prefs = uiPreferences.value
-        repo.startBatchBackup(selected, template, prefs.autoCloudUpload, prefs.autoCloudWifiOnly)
+        viewModelScope.launch { engine.startBackup(EngineBackupRequest.BatchApps(selected, template, prefs.autoCloudUpload, prefs.autoCloudWifiOnly)) }
         clearSelection()
         if (!template.dryRun) _showOpProgressOverlay.value = true
     }
 
     fun startSingleRestore(request: RestoreRequest) {
-        repo.startAppRestore(request)
+        viewModelScope.launch { engine.startRestore(EngineRestoreRequest.SingleApp(request)) }
         if (!request.testOnly) _showOpProgressOverlay.value = true
     }
 
@@ -603,25 +616,37 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
             .groupBy { it.packageName }
             .mapNotNull { (_, list) -> list.maxByOrNull { it.createdAt } }
         if (latestPerPkg.isEmpty()) {
-            repo.emitMessage("None of the selected apps have backups to restore.")
+            engine.emitMessage("None of the selected apps have backups to restore.")
             return
         }
-        repo.startBatchRestore(
-            records = latestPerPkg,
-            passphrase = passphrase,
-            spoofInstaller = spoofInstaller,
-            includeSsaid = includeSsaid,
-            ssaidPackages = ssaidPackages,
-            includeNetpolicy = includeNetpolicy,
-            dataOnly = dataOnly
-        )
+        val batchItems = if (dataOnly) {
+            setOf(
+                BackupItemType.DATA, BackupItemType.DATA_DE, BackupItemType.EXTERNAL,
+                BackupItemType.OBB, BackupItemType.MEDIA, BackupItemType.PERMISSIONS
+            )
+        } else {
+            emptySet()
+        }
+        viewModelScope.launch {
+            engine.startRestore(
+                EngineRestoreRequest.BatchApps(
+                    backups = latestPerPkg,
+                    items = batchItems,
+                    password = passphrase,
+                    userId = _appsState.value.selectedUserId,
+                    includeSsaid = includeSsaid,
+                    includeNetpolicy = includeNetpolicy,
+                    deepSpoof = spoofInstaller
+                )
+            )
+        }
         clearSelection()
         _showOpProgressOverlay.value = true
     }
 
     fun toggleExcludeApp(pkg: String) {
         viewModelScope.launch {
-            val updatedCfg = repo.toggleExcludedPackage(pkg)
+            val updatedCfg = engine.system.toggleExcludedPackage(pkg).getOrDefault(_automateState.value.config)
             _automateState.update { it.copy(config = updatedCfg) }
             refreshApps()
         }
@@ -629,18 +654,18 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun saveAppDefaultItems(pkg: String, items: List<String>) {
         viewModelScope.launch {
-            val updatedCfg = repo.setAppDefaultItems(pkg, items)
+            val updatedCfg = engine.system.setAppDefaultItems(pkg, items).getOrDefault(_automateState.value.config)
             _automateState.update { it.copy(config = updatedCfg) }
-            repo.emitMessage(if (items.isEmpty()) "Reset to global backup parts for $pkg" else "Saved default backup parts for $pkg")
+            engine.emitMessage(if (items.isEmpty()) "Reset to global backup parts for $pkg" else "Saved default backup parts for $pkg")
         }
     }
 
     fun setAppDefaultPassphrase(pkg: String, passphrase: String) {
         viewModelScope.launch {
-            val ok = repo.setAppPassphrase(pkg, passphrase)
-            val passSt = repo.getPassphraseStatus(pkg)
+            val ok = engine.vault.setAppPassphrase(pkg, passphrase).getOrDefault(false)
+            val passSt = engine.vault.getPassphraseStatus(pkg).getOrDefault(PassphraseStatus())
             _appsState.update { it.copy(inspectedPassStatus = passSt) }
-            repo.emitMessage(
+            engine.emitMessage(
                 if (passphrase.isBlank()) "Cleared per-app password"
                 else if (ok) "Saved per-app default password"
                 else "Could not save per-app password"
@@ -650,11 +675,11 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun toggleBackupPinned(ref: String, pinned: Boolean) {
         viewModelScope.launch {
-            if (repo.setBackupPinned(ref, pinned)) {
-                repo.emitMessage(if (pinned) "Pinned backup (protected from prune)" else "Unpinned backup")
+            if (engine.vault.setBackupPinned(ref, pinned).getOrDefault(false)) {
+                engine.emitMessage(if (pinned) "Pinned backup (protected from prune)" else "Unpinned backup")
                 refreshApps()
             } else {
-                repo.emitMessage("Could not update pin state")
+                engine.emitMessage("Could not update pin state")
             }
         }
     }
@@ -662,8 +687,8 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
     fun updateBackupNote(ref: String, note: String, tagsRaw: String) {
         viewModelScope.launch {
             val tags = tagsRaw.split(",").map { it.trim() }.filter { it.isNotBlank() }
-            if (repo.setBackupNote(ref, note, tags)) {
-                repo.emitMessage("Updated note & tags")
+            if (engine.vault.setBackupNote(ref, note, tags).getOrDefault(false)) {
+                engine.emitMessage("Updated note & tags")
                 refreshApps()
             }
         }
@@ -671,8 +696,8 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun deleteBackup(ref: String) {
         viewModelScope.launch {
-            if (repo.deleteBackup(ref)) {
-                repo.emitMessage("Backup deleted")
+            if (engine.vault.deleteBackup(ref).getOrDefault(false)) {
+                engine.emitMessage("Backup deleted")
                 refreshApps()
             }
         }
@@ -680,31 +705,31 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun prunePackage(pkg: String, keep: Int) {
         viewModelScope.launch {
-            val msg = repo.prunePackage(pkg, keep)
-            repo.emitMessage(msg)
+            val msg = engine.vault.prunePackage(pkg, keep).getOrDefault("Prune failed")
+            engine.emitMessage(msg)
             refreshApps()
         }
     }
 
     fun applyInstallSource(pkg: String, mode: String) {
-        repo.applyInstallSourceMode(pkg, mode)
+        engine.system.applyInstallSourceMode(pkg, mode)
     }
 
     // ---- System Tools (Special, Paths, /data/adb, SysMount) ----
 
     fun refreshSystemTools() {
         viewModelScope.launch {
-            val categories = repo.loadSpecialCategories()
-            val specialBackups = repo.loadSpecialBackups()
-            val volumes = repo.loadVolumes()
+            val categories = engine.vault.loadSpecialCategories().getOrDefault(emptyList())
+            val specialBackups = engine.vault.loadSpecialBackups().getOrDefault(emptyList())
+            val volumes = engine.vault.loadVolumes().getOrDefault(emptyList())
             val browsePath = _systemState.value.currentBrowsePath.ifBlank {
                 volumes.firstOrNull()?.path ?: "/sdcard"
             }
-            val (parent, entries) = repo.listDirectory(browsePath)
-            val pathBackups = repo.loadPathBackups()
-            val adbNodes = repo.listAdbTree(_systemState.value.adbCurrentPath)
-            val adbBackups = repo.loadAdbBackups()
-            val (mountStatus, mounts) = repo.loadSysMountInfo()
+            val (parent, entries) = engine.vault.listDirectory(browsePath).getOrDefault(null to emptyList())
+            val pathBackups = engine.vault.loadPathBackups().getOrDefault(emptyList())
+            val adbNodes = engine.system.listAdbTree(_systemState.value.adbCurrentPath).getOrDefault(emptyList())
+            val adbBackups = engine.system.loadAdbBackups().getOrDefault(emptyList())
+            val (mountStatus, mounts) = engine.system.loadSysMountInfo().getOrDefault(SysMountStatus() to emptyList())
 
             _systemState.update {
                 it.copy(
@@ -726,7 +751,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun browseDirectory(path: String) {
         viewModelScope.launch {
-            val (parent, entries) = repo.listDirectory(path)
+            val (parent, entries) = engine.vault.listDirectory(path).getOrDefault(null to emptyList())
             _systemState.update {
                 it.copy(currentBrowsePath = path, parentBrowsePath = parent, directoryEntries = entries)
             }
@@ -736,11 +761,11 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
     fun createDirectory(name: String) {
         viewModelScope.launch {
             val curr = _systemState.value.currentBrowsePath
-            repo.makeDirectory(curr, name).onSuccess {
-                repo.emitMessage("Created folder '$name'")
+            engine.vault.makeDirectory(curr, name).onOk {
+                engine.emitMessage("Created folder '$name'")
                 browseDirectory(curr)
-            }.onFailure {
-                repo.emitMessage(it.message ?: "Failed to create folder")
+            }.onErr {
+                engine.emitMessage(it.message ?: "Failed to create folder")
             }
         }
     }
@@ -752,43 +777,43 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         portableJson: Boolean,
         wallpaperPickUri: Uri? = null
     ) {
-        repo.startSpecialBackup(cats, compression, password, portableJson, wallpaperPickUri)
+        viewModelScope.launch { engine.startBackup(EngineBackupRequest.SpecialPhoneData(cats, password, "local", wallpaperPickUri, portableJson)) }
         _showOpProgressOverlay.value = true
     }
 
     fun startSpecialRestore(ref: String, cats: List<String>, password: String) {
-        repo.startSpecialRestore(ref, cats, password)
+        viewModelScope.launch { engine.startRestore(EngineRestoreRequest.SpecialPhoneData(ref, cats, password)) }
         _showOpProgressOverlay.value = true
     }
 
     fun deleteSpecialBackup(ref: String) {
         viewModelScope.launch {
-            if (repo.deleteBackup(ref)) {
-                repo.emitMessage("Removed backup snapshot")
+            if (engine.vault.deleteBackup(ref).getOrDefault(false)) {
+                engine.emitMessage("Removed backup snapshot")
                 refreshSystemTools()
             } else {
-                repo.emitMessage("Could not remove backup snapshot")
+                engine.emitMessage("Could not remove backup snapshot")
             }
         }
     }
 
     fun startPathBackup(path: String, compression: String, password: String) {
-        repo.startPathBackup(path, compression, password)
+        viewModelScope.launch { engine.startBackup(EngineBackupRequest.LocalPath(path, compression, password)) }
         _showOpProgressOverlay.value = true
     }
 
     fun startPathRestore(ref: String, password: String) {
-        repo.startPathRestore(ref, password)
+        viewModelScope.launch { engine.startRestore(EngineRestoreRequest.LocalPath(ref, password)) }
         _showOpProgressOverlay.value = true
     }
 
     fun deletePathBackup(ref: String) {
         viewModelScope.launch {
-            if (repo.deleteBackup(ref)) {
-                repo.emitMessage("Removed folder backup")
+            if (engine.vault.deleteBackup(ref).getOrDefault(false)) {
+                engine.emitMessage("Removed folder backup")
                 refreshSystemTools()
             } else {
-                repo.emitMessage("Could not remove folder backup")
+                engine.emitMessage("Could not remove folder backup")
             }
         }
     }
@@ -800,7 +825,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             )
         }
-        repo.startSafPathBackup(treeUri, password)
+        viewModelScope.launch { engine.startBackup(EngineBackupRequest.SafTree(treeUri, password)) }
         _showOpProgressOverlay.value = true
     }
 
@@ -813,7 +838,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
                 )
             }
         }
-        repo.startSafPathRestore(ref, targetTreeUri, password)
+        viewModelScope.launch { engine.startRestore(EngineRestoreRequest.SafTree(ref, targetTreeUri, password)) }
         _showOpProgressOverlay.value = true
     }
 
@@ -832,15 +857,15 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
             name = displayName,
             uriOrPath = treeUri.toString(),
             isSafUri = true,
-            addedAt = repo.localEngine.nowIso()
+            addedAt = RevFormatters.nowIso()
         )
         viewModelScope.launch {
             val current = uiPreferences.value.folderBookmarks
             if (current.none { it.uriOrPath == entry.uriOrPath }) {
                 prefsRepo.saveFolderBookmarks(current + entry)
-                repo.emitMessage("Added folder '$displayName'")
+                engine.emitMessage("Added folder '$displayName'")
             } else {
-                repo.emitMessage("Folder '$displayName' is already bookmarked")
+                engine.emitMessage("Folder '$displayName' is already bookmarked")
             }
         }
     }
@@ -849,25 +874,25 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             val updated = uiPreferences.value.folderBookmarks.filterNot { it.id == id }
             prefsRepo.saveFolderBookmarks(updated)
-            repo.emitMessage("Removed bookmarked folder")
+            engine.emitMessage("Removed bookmarked folder")
         }
     }
 
     fun backupBookmarkedFolder(bookmark: FolderBookmark, password: String) {
         if (bookmark.isSafUri) {
-            repo.startSafPathBackup(Uri.parse(bookmark.uriOrPath), password)
+            viewModelScope.launch { engine.startBackup(EngineBackupRequest.SafTree(Uri.parse(bookmark.uriOrPath), password)) }
             _showOpProgressOverlay.value = true
         } else {
             startPathBackup(bookmark.uriOrPath, "zstd:10", password)
         }
     }
 
-    fun isDefaultSmsApp(): Boolean = repo.isDefaultSmsApp()
+    fun isDefaultSmsApp(): Boolean = engine.vault.isDefaultSmsApp()
 
     fun loadMessagePreviews() {
         viewModelScope.launch {
             _systemState.update { it.copy(isLoadingPreviews = true) }
-            val items = repo.loadMessagePreviews(60)
+            val items = engine.vault.loadMessagePreviews(60).getOrDefault(emptyList())
             _systemState.update { it.copy(messagePreviews = items, isLoadingPreviews = false) }
         }
     }
@@ -875,7 +900,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
     fun loadCallLogPreviews() {
         viewModelScope.launch {
             _systemState.update { it.copy(isLoadingPreviews = true) }
-            val items = repo.loadCallLogPreviews(60)
+            val items = engine.vault.loadCallLogPreviews(60).getOrDefault(emptyList())
             _systemState.update { it.copy(callLogPreviews = items, isLoadingPreviews = false) }
         }
     }
@@ -883,14 +908,14 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
     fun loadRootWifiNetworks() {
         viewModelScope.launch {
             _systemState.update { it.copy(isLoadingPreviews = true) }
-            val nets = repo.loadRootWifiNetworks()
+            val nets = engine.vault.loadRootWifiNetworks().getOrDefault(emptyList())
             _systemState.update { it.copy(wifiNetworks = nets, isLoadingPreviews = false) }
         }
     }
 
     fun browseAdbPath(path: String) {
         viewModelScope.launch {
-            val nodes = repo.listAdbTree(path)
+            val nodes = engine.system.listAdbTree(path).getOrDefault(emptyList())
             _systemState.update { it.copy(adbCurrentPath = path, adbNodes = nodes) }
         }
     }
@@ -905,29 +930,29 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
     fun measureAdbPath(relPath: String) {
         viewModelScope.launch {
             val full = if (relPath.startsWith("/")) relPath else "/data/adb/$relPath"
-            val sz = repo.measureAdbSubtree(full)
+            val sz = engine.system.measureAdbSubtree(full).getOrDefault(0L)
             _systemState.update { it.copy(adbSizeCache = it.adbSizeCache + (relPath to sz)) }
         }
     }
 
     fun loadAdbIndex(ref: String) {
         viewModelScope.launch {
-            val lines = repo.loadAdbBackupIndex(ref)
+            val lines = engine.system.loadAdbBackupIndex(ref).getOrDefault(emptyList())
             _systemState.update { it.copy(adbRestoreIndex = lines) }
         }
     }
 
     fun startAdbBackup(compression: String, encrypt: Boolean, password: String) {
-        repo.startAdbBackup(_systemState.value.adbSelectedPaths.toList(), compression, encrypt, password)
+        viewModelScope.launch { engine.startBackup(EngineBackupRequest.AdbTree(_systemState.value.adbSelectedPaths.toList(), compression, encrypt, password)) }
     }
 
     fun startAdbRestore(ref: String, paths: List<String>, password: String) {
-        repo.startAdbRestore(ref, paths, password)
+        viewModelScope.launch { engine.startRestore(EngineRestoreRequest.AdbTree(ref, paths, password)) }
     }
 
     fun mountInstalledApp(pkg: String, priv: Boolean) {
         viewModelScope.launch {
-            repo.emitMessage(repo.mountInstalledApp(pkg, priv))
+            engine.system.mountInstalledApp(pkg, priv).onOk { engine.emitMessage(it) }.onErr { engine.emitMessage(it.message) }
             refreshSystemTools()
         }
     }
@@ -935,21 +960,21 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
     fun mountSideloadedApk(apkPath: String, splitsRaw: String, priv: Boolean, pkgName: String) {
         viewModelScope.launch {
             val splits = splitsRaw.split(",").map { it.trim() }.filter { it.isNotBlank() }
-            repo.emitMessage(repo.mountSideloadedApk(apkPath, splits, priv, pkgName))
+            engine.system.mountSideloadedApk(apkPath, splits, priv, pkgName).onOk { engine.emitMessage(it) }.onErr { engine.emitMessage(it.message) }
             refreshSystemTools()
         }
     }
 
     fun unmountApp(pkg: String) {
         viewModelScope.launch {
-            repo.emitMessage(repo.unmountSystemApp(pkg))
+            engine.system.unmountSystemApp(pkg).onOk { engine.emitMessage(it) }.onErr { engine.emitMessage(it.message) }
             refreshSystemTools()
         }
     }
 
     fun runSysMountMaintenance(verb: String) {
         viewModelScope.launch {
-            repo.emitMessage(repo.runSysMountMaintenance(verb))
+            engine.system.runSysMountMaintenance(verb).onOk { engine.emitMessage(it) }.onErr { engine.emitMessage(it.message) }
             refreshSystemTools()
         }
     }
@@ -958,11 +983,11 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun refreshCloud() {
         viewModelScope.launch {
-            val dests = repo.loadDestinations()
-            val remotes = repo.loadRcloneRemotes()
-            val tg = repo.checkTelegramSession()
-            val tgBackups = if (tg.loggedIn) repo.listTelegramBackups() else emptyList()
-            val binStatus = repo.loadCloudBinaryStatus()
+            val dests = engine.cloud.loadDestinations().getOrDefault(emptyList())
+            val remotes = engine.cloud.loadRcloneRemotes().getOrDefault(emptyList())
+            val tg = engine.cloud.checkTelegramSession().getOrDefault(TelegramSessionState())
+            val tgBackups = if (tg.loggedIn) engine.cloud.listTelegramBackups().getOrDefault(emptyList()) else emptyList()
+            val binStatus = engine.cloud.loadCloudBinaryStatus().getOrDefault(CloudBinaryStatus())
             _cloudState.update {
                 it.copy(
                     destinations = dests,
@@ -977,7 +1002,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun addDestination(dest: DestinationConfig, password: String) {
         viewModelScope.launch {
-            repo.emitMessage(repo.addDestination(dest, password))
+            engine.cloud.addDestination(dest, password).onOk { engine.emitMessage(it) }.onErr { engine.emitMessage(it.message) }
             refreshCloud()
         }
     }
@@ -1009,8 +1034,8 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun testDestination(id: String) {
         viewModelScope.launch {
-            val msg = repo.testDestination(id)
-            repo.emitMessage(msg)
+            val msg = engine.cloud.testDestination(id).let { when (it) { is RevResult.Ok -> it.value; is RevResult.Err -> it.error.message } }
+            engine.emitMessage(msg)
             _cloudState.update { st ->
                 st.copy(destinations = st.destinations.map { if (it.id == id) it.copy(lastTestStatus = msg) else it })
             }
@@ -1019,8 +1044,8 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun deleteDestination(id: String) {
         viewModelScope.launch {
-            if (repo.deleteDestination(id)) {
-                repo.emitMessage("Deleted destination '$id'")
+            if (engine.cloud.deleteDestination(id).getOrDefault(false)) {
+                engine.emitMessage("Deleted destination '$id'")
                 refreshCloud()
             }
         }
@@ -1028,28 +1053,28 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun addRcloneRemote(name: String, backend: String, params: Map<String, String>) {
         viewModelScope.launch {
-            repo.emitMessage(repo.addRcloneRemote(name, backend, params, autoCreateDestination = true))
+            engine.cloud.addRcloneRemote(name, backend, params, autoCreateDestination = true).onOk { engine.emitMessage(it) }.onErr { engine.emitMessage(it.message) }
             _cloudState.update { it.copy(oauthTokenResult = "", oauthPendingUrl = "") }
             refreshCloud()
         }
     }
 
     fun fetchCloudBinaries() {
-        repo.fetchCloudBinaries()
+        engine.cloud.fetchCloudBinaries()
         if (activeOps.value.any { !it.done }) _showOpProgressOverlay.value = true
     }
 
     fun installGdriveCompanion() {
         viewModelScope.launch {
-            repo.emitMessage(repo.installGdriveCompanion())
+            engine.cloud.installGdriveCompanion().onOk { engine.emitMessage(it) }.onErr { engine.emitMessage(it.message) }
             refreshCloud()
         }
     }
 
     fun deleteRcloneRemote(name: String) {
         viewModelScope.launch {
-            if (repo.deleteRcloneRemote(name)) {
-                repo.emitMessage("Removed remote '$name'")
+            if (engine.cloud.deleteRcloneRemote(name).getOrDefault(false)) {
+                engine.emitMessage("Removed remote '$name'")
                 refreshCloud()
             }
         }
@@ -1057,48 +1082,48 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun startRcloneOAuth(backend: String) {
         viewModelScope.launch {
-            repo.startRcloneOAuth(backend).onSuccess { url ->
+            engine.cloud.startRcloneOAuth(backend).onOk { url ->
                 _cloudState.update { it.copy(oauthPendingUrl = url) }
-                repo.emitMessage("Browser opened for $backend sign-in")
-            }.onFailure {
-                repo.emitMessage(it.message ?: "Sign-in failed")
+                engine.emitMessage("Browser opened for $backend sign-in")
+            }.onErr {
+                engine.emitMessage(it.message ?: "Sign-in failed")
             }
         }
     }
 
     fun pollRcloneOAuth() {
         viewModelScope.launch {
-            val (done, token) = repo.pollRcloneOAuth()
+            val (done, token) = engine.cloud.pollRcloneOAuth().getOrDefault(false to "")
             if (done) {
                 _cloudState.update { it.copy(oauthTokenResult = token, oauthPendingUrl = "") }
-                repo.emitMessage("Account signed in — tap Connect to finish!")
+                engine.emitMessage("Account signed in — tap Connect to finish!")
             } else {
-                repo.emitMessage("Waiting for browser sign-in…")
+                engine.emitMessage("Waiting for browser sign-in…")
             }
         }
     }
 
     fun cancelRcloneOAuth() {
         viewModelScope.launch {
-            repo.cancelRcloneOAuth()
+            engine.cloud.cancelRcloneOAuth()
             _cloudState.update { it.copy(oauthPendingUrl = "") }
-            repo.emitMessage("Cancelled browser sign-in")
+            engine.emitMessage("Cancelled browser sign-in")
         }
     }
 
     fun loadRcloneBackups(destId: String) {
         viewModelScope.launch {
-            val list = repo.listRcloneBackups(destId)
+            val list = engine.cloud.listRcloneBackups(destId).getOrDefault(emptyList())
             _cloudState.update { it.copy(activeRcloneDestId = destId, rcloneBackups = list) }
         }
     }
 
-    fun pullRcloneBackup(destId: String, rref: String) = repo.pullRcloneBackup(destId, rref)
+    fun pullRcloneBackup(destId: String, rref: String) = engine.cloud.pullRcloneBackup(destId, rref)
 
     fun deleteRcloneBackup(destId: String, rref: String) {
         viewModelScope.launch {
-            if (repo.deleteRcloneBackup(destId, rref)) {
-                repo.emitMessage("Deleted remote backup $rref")
+            if (engine.cloud.deleteRcloneBackup(destId, rref).getOrDefault(false)) {
+                engine.emitMessage("Deleted remote backup $rref")
                 loadRcloneBackups(destId)
             }
         }
@@ -1106,17 +1131,17 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun loadGdriveBackups(destId: String) {
         viewModelScope.launch {
-            val list = repo.listGdriveBackups(destId)
+            val list = engine.cloud.listGdriveBackups(destId).getOrDefault(emptyList())
             _cloudState.update { it.copy(activeGdriveDestId = destId, gdriveBackups = list) }
         }
     }
 
-    fun pullGdriveBackup(entry: GdriveBackupEntry) = repo.pullGdriveBackup(entry)
+    fun pullGdriveBackup(entry: GdriveBackupEntry) = engine.cloud.pullGdriveBackup(entry)
 
     fun deleteGdriveBackup(entry: GdriveBackupEntry) {
         viewModelScope.launch {
-            if (repo.deleteGdriveBackup(entry)) {
-                repo.emitMessage("Deleted Drive backup ${entry.rref}")
+            if (engine.cloud.deleteGdriveBackup(entry).getOrDefault(false)) {
+                engine.emitMessage("Deleted Drive backup ${entry.rref}")
                 loadGdriveBackups(entry.destId)
             }
         }
@@ -1124,7 +1149,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun detectTelegramChat(botToken: String) {
         viewModelScope.launch {
-            repo.detectTelegramChat(botToken).onSuccess { (chatId, title) ->
+            engine.cloud.detectTelegramChat(botToken).onOk { (chatId, title) ->
                 _cloudState.update {
                     it.copy(
                         telegram = it.telegram.copy(
@@ -1133,39 +1158,39 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
                         )
                     )
                 }
-                repo.emitMessage("Detected chat: $title ($chatId)")
-            }.onFailure { err ->
-                repo.emitMessage(err.message ?: "Could not detect Telegram chat")
+                engine.emitMessage("Detected chat: $title ($chatId)")
+            }.onErr { err ->
+                engine.emitMessage(err.message ?: "Could not detect Telegram chat")
             }
         }
     }
 
     fun connectTelegramBot(botToken: String, chatId: String) {
         viewModelScope.launch {
-            repo.connectTelegramBot(botToken, chatId).onSuccess { session ->
+            engine.cloud.connectTelegramBot(botToken, chatId).onOk { session ->
                 _cloudState.update { it.copy(telegram = session) }
-                repo.emitMessage("Connected Telegram Cloud (${session.channelDisplay})")
+                engine.emitMessage("Connected Telegram Cloud (${session.channelDisplay})")
                 refreshCloud()
-            }.onFailure { err ->
-                repo.emitMessage(err.message ?: "Telegram connection failed")
+            }.onErr { err ->
+                engine.emitMessage(err.message ?: "Telegram connection failed")
             }
         }
     }
 
     fun logoutTelegram() {
         viewModelScope.launch {
-            repo.telegramLogout()
-            repo.emitMessage("Logged out of Telegram")
+            engine.cloud.telegramLogout()
+            engine.emitMessage("Logged out of Telegram")
             refreshCloud()
         }
     }
 
-    fun pullTelegramBackup(entry: TelegramBackupEntry) = repo.pullTelegramBackup(entry)
+    fun pullTelegramBackup(entry: TelegramBackupEntry) = engine.cloud.pullTelegramBackup(entry)
 
     fun deleteTelegramBackup(messageId: String) {
         viewModelScope.launch {
-            if (repo.deleteTelegramBackup(messageId)) {
-                repo.emitMessage("Deleted Telegram backup")
+            if (engine.cloud.deleteTelegramBackup(messageId).getOrDefault(false)) {
+                engine.emitMessage("Deleted Telegram backup")
                 refreshCloud()
             }
         }
@@ -1179,9 +1204,9 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             val st = _cloudState.value
             _cloudState.update { it.copy(isScanningImport = true) }
-            val candidates = repo.scanImportBackups(st.importSource, st.importScanPath)
+            val candidates = engine.cloud.scanImportBackups(st.importSource, st.importScanPath).getOrDefault(emptyList())
             _cloudState.update { it.copy(isScanningImport = false, importCandidates = candidates) }
-            repo.emitMessage("Found ${candidates.size} ${st.importSource.label} backup(s)")
+            engine.emitMessage("Found ${candidates.size} ${st.importSource.label} backup(s)")
         }
     }
 
@@ -1195,14 +1220,14 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         }
         viewModelScope.launch {
             _cloudState.update { it.copy(isScanningImport = true, importSource = ImportSourceType.SWIFT_BACKUP) }
-            val candidates = repo.scanSwiftSafTree(treeUri)
+            val candidates = engine.cloud.scanSwiftSafTree(treeUri).getOrDefault(emptyList())
             _cloudState.update { it.copy(isScanningImport = false, importCandidates = candidates) }
-            repo.emitMessage("Found ${candidates.size} Swift Backup item(s)")
+            engine.emitMessage("Found ${candidates.size} Swift Backup item(s)")
         }
     }
 
     fun startImport(candidate: ImportCandidate, password: String, includeSsaid: Boolean) {
-        repo.startImport(candidate, password, includeSsaid, _appsState.value.selectedUserId)
+        viewModelScope.launch { engine.startRestore(EngineRestoreRequest.ExternalImport(candidate, password, includeSsaid, _appsState.value.selectedUserId)) }
         _showOpProgressOverlay.value = true
     }
 
@@ -1210,13 +1235,13 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun refreshAutomate() {
         viewModelScope.launch {
-            val schedules = repo.loadSchedules()
-            val logs = repo.loadAuditLog()
-            val cfg = repo.loadConfig()
-            val exports = repo.listConfigExports()
-            val prov = repo.readProvenanceJson()
-            val passStatus = repo.getPassphraseStatus()
-            val verifier = repo.checkVerifierHealth()
+            val schedules = engine.schedules.loadSchedules().getOrDefault(emptyList())
+            val logs = engine.system.loadAuditLog().getOrDefault(emptyList())
+            val cfg = engine.system.loadConfig().getOrDefault(AppEngineConfig())
+            val exports = engine.system.listConfigExports().getOrDefault(emptyList())
+            val prov = engine.system.readProvenanceJson().getOrDefault("")
+            val passStatus = engine.vault.getPassphraseStatus().getOrDefault(PassphraseStatus())
+            val verifier = engine.system.checkVerifierHealth().getOrNull()
             _automateState.update {
                 it.copy(
                     schedules = schedules,
@@ -1233,15 +1258,15 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun saveSchedule(job: ScheduleJob) {
         viewModelScope.launch {
-            repo.emitMessage(repo.saveSchedule(job))
+            engine.schedules.saveSchedule(job).onOk { engine.emitMessage(it) }.onErr { engine.emitMessage(it.message) }
             refreshAutomate()
         }
     }
 
     fun deleteSchedule(id: String) {
         viewModelScope.launch {
-            if (repo.deleteSchedule(id)) {
-                repo.emitMessage("Deleted schedule")
+            if (engine.schedules.deleteSchedule(id).getOrDefault(false)) {
+                engine.emitMessage("Deleted schedule")
                 refreshAutomate()
             }
         }
@@ -1249,8 +1274,8 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun runScheduleNow(job: ScheduleJob) {
         viewModelScope.launch {
-            val msg = repo.runScheduleNow(job, uiPreferences.value.appTags)
-            repo.emitMessage(msg)
+            val msg = engine.schedules.runScheduleNow(job, uiPreferences.value.appTags).let { when (it) { is RevResult.Ok -> it.value; is RevResult.Err -> it.error.message } }
+            engine.emitMessage(msg)
             if (activeOps.value.any { !it.done }) _showOpProgressOverlay.value = true
             refreshAutomate()
         }
@@ -1258,8 +1283,8 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun triggerSchedulerTick() {
         viewModelScope.launch {
-            val msg = repo.runSchedulerTick()
-            repo.emitMessage(msg)
+            val msg = engine.schedules.runScheduledTick(trigger = "manual").let { when (it) { is RevResult.Ok -> it.value.message; is RevResult.Err -> it.error.message } }
+            engine.emitMessage(msg)
             if (activeOps.value.any { !it.done }) _showOpProgressOverlay.value = true
             refreshAutomate()
         }
@@ -1267,22 +1292,22 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun exportAuditReport() {
         viewModelScope.launch {
-            repo.exportAuditLogFile().onSuccess { file ->
+            engine.system.exportAuditLogFile().onOk { file ->
                 _automateState.update { it.copy(exportedReportFile = file) }
-                repo.emitMessage("Exported audit log to ${file.name}")
-            }.onFailure {
-                repo.emitMessage(it.message ?: "Log export failed")
+                engine.emitMessage("Exported audit log to ${file.name}")
+            }.onErr {
+                engine.emitMessage(it.message ?: "Log export failed")
             }
         }
     }
 
     fun clearAuditLogs() {
         viewModelScope.launch {
-            if (repo.clearAuditLog()) {
-                repo.emitMessage("Activity log cleared")
+            if (engine.system.clearAuditLog().getOrDefault(false)) {
+                engine.emitMessage("Activity log cleared")
                 refreshAutomate()
             } else {
-                repo.emitMessage("Failed to clear log")
+                engine.emitMessage("Failed to clear log")
             }
         }
     }
@@ -1295,17 +1320,17 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             val updated = transform(_automateState.value.config)
             _automateState.update { it.copy(config = updated) }
-            repo.saveConfig(updated)
-            repo.emitMessage("Configuration saved")
+            engine.system.saveConfig(updated)
+            engine.emitMessage("Configuration saved")
         }
     }
 
     fun setGlobalPassphrase(passphrase: String) {
         viewModelScope.launch {
-            val setNow = repo.setGlobalPassphrase(passphrase)
-            val passStatus = repo.getPassphraseStatus()
+            val setNow = engine.vault.setGlobalPassphrase(passphrase).getOrDefault(false)
+            val passStatus = engine.vault.getPassphraseStatus().getOrDefault(PassphraseStatus())
             _automateState.update { it.copy(globalPassSet = passStatus.globalSet) }
-            repo.emitMessage(
+            engine.emitMessage(
                 if (passphrase.isBlank()) "Cleared global default password"
                 else if (setNow) "Saved global default password"
                 else "Could not save global password"
@@ -1315,49 +1340,49 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun cleanVerifierHealth() {
         viewModelScope.launch {
-            repo.emitMessage(repo.cleanVerifierHealth())
+            engine.system.cleanVerifierHealth().onOk { engine.emitMessage(it) }.onErr { engine.emitMessage(it.message) }
             refreshAutomate()
         }
     }
 
     fun checkModuleUpdate() {
         viewModelScope.launch {
-            repo.checkModuleUpdate().onSuccess { info ->
+            engine.system.checkModuleUpdate().onOk { info ->
                 _automateState.update { it.copy(moduleUpdateInfo = info) }
-                repo.emitMessage(
+                engine.emitMessage(
                     if (info.updateAvailable) "Update available: ${info.latestVersion}"
                     else "Engine is up to date (${info.currentVersion})"
                 )
-            }.onFailure {
-                repo.emitMessage(it.message ?: "Update check failed")
+            }.onErr {
+                engine.emitMessage(it.message ?: "Update check failed")
             }
         }
     }
 
     fun resetEngineData(resetConfig: Boolean, resetBackups: Boolean) {
         viewModelScope.launch {
-            repo.emitMessage(repo.resetEngineData(resetConfig, resetBackups))
+            engine.system.resetEngineData(resetConfig, resetBackups).onOk { engine.emitMessage(it) }.onErr { engine.emitMessage(it.message) }
             refreshAll()
         }
     }
 
     fun generateKeypair() {
         viewModelScope.launch {
-            repo.emitMessage(repo.generateAgeKeypair())
+            engine.system.generateAgeKeypair().onOk { engine.emitMessage(it) }.onErr { engine.emitMessage(it.message) }
             refreshAutomate()
         }
     }
 
     fun exportConfig(passphrase: String) {
         viewModelScope.launch {
-            repo.emitMessage(repo.exportEncryptedConfig(passphrase))
+            engine.system.exportEncryptedConfig(passphrase).onOk { engine.emitMessage(it) }.onErr { engine.emitMessage(it.message) }
             refreshAutomate()
         }
     }
 
     fun importConfig(ref: String, passphrase: String) {
         viewModelScope.launch {
-            repo.emitMessage(repo.importEncryptedConfig(ref, passphrase))
+            engine.system.importEncryptedConfig(ref, passphrase).onOk { engine.emitMessage(it) }.onErr { engine.emitMessage(it.message) }
             refreshAutomate()
             refreshCloud()
         }
@@ -1365,7 +1390,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun runMaintenance(verb: String) {
         viewModelScope.launch {
-            repo.emitMessage(repo.runMaintenanceVerb(verb))
+            engine.system.runMaintenanceVerb(verb).onOk { engine.emitMessage(it) }.onErr { engine.emitMessage(it.message) }
             refreshAutomate()
         }
     }
@@ -1387,7 +1412,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun setNotificationSounds(enabled: Boolean) {
-        repo.setNotificationSoundsCached(enabled)
+        engine.setNotificationSoundsCached(enabled)
         viewModelScope.launch { prefsRepo.setNotificationSounds(enabled) }
     }
 
@@ -1412,7 +1437,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
     fun setAutoCloudUpload(enabled: Boolean) {
         viewModelScope.launch {
             prefsRepo.setAutoCloudUpload(enabled)
-            repo.emitMessage(if (enabled) "New backups will auto-upload to cloud" else "Auto-upload paused")
+            engine.emitMessage(if (enabled) "New backups will auto-upload to cloud" else "Auto-upload paused")
         }
     }
 
@@ -1431,7 +1456,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
                 items = items.distinct()
             )
             prefsRepo.saveBackupPresets(next)
-            repo.emitMessage("Saved backup preset '$cleanName'")
+            engine.emitMessage("Saved backup preset '$cleanName'")
         }
     }
 
@@ -1439,7 +1464,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             val next = uiPreferences.value.backupPresets.filterNot { it.id == id }
             prefsRepo.saveBackupPresets(next)
-            repo.emitMessage("Removed backup preset")
+            engine.emitMessage("Removed backup preset")
         }
     }
 
@@ -1449,7 +1474,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
             val curr = uiPreferences.value.appTags.toMutableMap()
             if (parsed.isEmpty()) curr.remove(packageName) else curr[packageName] = parsed
             prefsRepo.saveAppTags(curr)
-            repo.emitMessage(if (parsed.isEmpty()) "Cleared app tags" else "Saved tags: ${parsed.joinToString(", ")}")
+            engine.emitMessage(if (parsed.isEmpty()) "Cleared app tags" else "Saved tags: ${parsed.joinToString(", ")}")
         }
     }
 
@@ -1458,7 +1483,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
             .filterValues { list -> list.any { it.equals(tag, ignoreCase = true) } }
             .keys
         if (pkgs.isEmpty()) {
-            repo.emitMessage("No apps tagged #$tag")
+            engine.emitMessage("No apps tagged #$tag")
             return
         }
         _appsState.update { st ->
@@ -1467,7 +1492,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
                 selectedPackages = pkgs.intersect(st.apps.map { it.packageName }.toSet())
             )
         }
-        repo.emitMessage("Selected ${pkgs.size} app(s) tagged #$tag")
+        engine.emitMessage("Selected ${pkgs.size} app(s) tagged #$tag")
     }
 
     fun updateMessagesBackupSettings(

@@ -28,8 +28,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.revbackup.app.data.engine.LocalNativeEngine
-import com.revbackup.app.data.model.*
+import com.revbackup.core.api.RevFormatters
+import com.revbackup.core.model.*
 import com.revbackup.app.ui.components.*
 import com.revbackup.app.ui.theme.LocalVaultColors
 
@@ -374,7 +374,7 @@ fun GlobalSearchScreen(
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                                 val sub = buildString {
-                                                    append(LocalNativeEngine.formatBytes(app.apkSizeBytes))
+                                                    append(RevFormatters.formatBytes(app.apkSizeBytes))
                                                     append(" · ")
                                                     append(if (app.backupCount > 0) "${app.backupCount} backup(s)" else "Needs backup")
                                                     if (tags.isNotEmpty()) append(" · #${tags.joinToString(" #")}")
@@ -407,7 +407,7 @@ fun GlobalSearchScreen(
                                     ConnectedGroupItem(
                                         title = "${rec.label} v${rec.versionName.ifBlank { rec.versionCode.toString() }}",
                                         subtitle = buildString {
-                                            append(LocalNativeEngine.formatBytes(rec.sizeBytes))
+                                            append(RevFormatters.formatBytes(rec.sizeBytes))
                                             append(" · ")
                                             append(formatFriendlyTimestamp(rec.createdAt).ifBlank { rec.createdAt })
                                             if (rec.note.isNotBlank()) append(" · ${rec.note}")
@@ -478,7 +478,7 @@ fun GlobalSearchScreen(
                                 matchedPathBackups.forEachIndexed { idx, rec ->
                                     ConnectedGroupItem(
                                         title = rec.sourcePath.substringAfterLast('/').ifBlank { rec.sourcePath },
-                                        subtitle = "${LocalNativeEngine.formatBytes(rec.sizeBytes)} · ${formatFriendlyTimestamp(rec.createdAt).ifBlank { rec.sourcePath }}",
+                                        subtitle = "${RevFormatters.formatBytes(rec.sizeBytes)} · ${formatFriendlyTimestamp(rec.createdAt).ifBlank { rec.sourcePath }}",
                                         icon = Icons.Rounded.FolderZip,
                                         iconBg = MaterialTheme.colorScheme.tertiaryContainer,
                                         iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
@@ -498,7 +498,7 @@ fun GlobalSearchScreen(
                                     val isMsg = rec.categories.any { it == "messages" || it == "rcs" }
                                     ConnectedGroupItem(
                                         title = rec.categories.joinToString(", ") { it.replace('_', ' ').replaceFirstChar { c -> c.uppercase() } },
-                                        subtitle = "${LocalNativeEngine.formatBytes(rec.sizeBytes)} · ${formatFriendlyTimestamp(rec.createdAt).ifBlank { rec.createdAt }}",
+                                        subtitle = "${RevFormatters.formatBytes(rec.sizeBytes)} · ${formatFriendlyTimestamp(rec.createdAt).ifBlank { rec.createdAt }}",
                                         icon = if (isMsg) Icons.Rounded.Sms else Icons.Rounded.Contacts,
                                         iconBg = MaterialTheme.colorScheme.secondaryContainer,
                                         iconTint = MaterialTheme.colorScheme.onSecondaryContainer,

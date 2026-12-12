@@ -5,25 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.os.Build
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.asSharedFlow
-
-data class InstallSessionEvent(
-    val packageName: String,
-    val status: Int,
-    val message: String,
-    val isPendingUserAction: Boolean = false
-)
-
-object InstallResultBus {
-    private val _events = MutableSharedFlow<InstallSessionEvent>(extraBufferCapacity = 16)
-    val events: SharedFlow<InstallSessionEvent> = _events.asSharedFlow()
-
-    fun post(event: InstallSessionEvent) {
-        _events.tryEmit(event)
-    }
-}
+import com.revbackup.core.installer.InstallResultBus
+import com.revbackup.core.installer.InstallSessionEvent
 
 class InstallResultReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -52,7 +35,6 @@ class InstallResultReceiver : BroadcastReceiver() {
                     )
                 )
             }
-
             PackageInstaller.STATUS_SUCCESS -> {
                 InstallResultBus.post(
                     InstallSessionEvent(
@@ -62,7 +44,6 @@ class InstallResultReceiver : BroadcastReceiver() {
                     )
                 )
             }
-
             else -> {
                 val friendly = when (status) {
                     PackageInstaller.STATUS_FAILURE_ABORTED -> "Install cancelled"

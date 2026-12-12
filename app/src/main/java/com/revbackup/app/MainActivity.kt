@@ -356,7 +356,7 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
         )
     }
 
-    val licenseText = remember { com.revbackup.app.data.engine.RevSystemManager.readLicenseText() }
+    val licenseText = remember { vm.licenseText() }
     val latestBackupAt = remember(appsState.backups, automateState.auditLogs) {
         appsState.backups.maxByOrNull { it.createdAt }?.createdAt
             ?: automateState.auditLogs.firstOrNull { it.status == "ok" }?.timestamp

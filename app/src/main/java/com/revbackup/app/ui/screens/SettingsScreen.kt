@@ -31,8 +31,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.revbackup.app.data.engine.LocalNativeEngine
-import com.revbackup.app.data.model.*
+import com.revbackup.core.api.RevFormatters
+import com.revbackup.core.model.*
 import com.revbackup.app.data.preferences.UiPreferences
 import com.revbackup.app.ui.components.*
 import com.revbackup.app.ui.theme.AppThemeStyle
@@ -368,7 +368,7 @@ fun SettingsScreen(
                 )
                 ConnectedGroupItem(
                     title = "Manage space",
-                    subtitle = "${LocalNativeEngine.formatBytes(overview.backupsSizeBytes)} backup storage usage",
+                    subtitle = "${RevFormatters.formatBytes(overview.backupsSizeBytes)} backup storage usage",
                     icon = Icons.Rounded.DonutLarge,
                     iconBg = MaterialTheme.colorScheme.secondaryContainer,
                     iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -634,7 +634,7 @@ fun SettingsScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(exp.name, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(LocalNativeEngine.formatBytes(exp.sizeBytes), style = MaterialTheme.typography.labelSmall, fontFamily = MonoFontFamily)
+                                    Text(RevFormatters.formatBytes(exp.sizeBytes), style = MaterialTheme.typography.labelSmall, fontFamily = MonoFontFamily)
                                 }
                                 TextButton(onClick = { onImportConfig(exp.ref, pass) }, enabled = pass.length >= 4) { Text("Import") }
                             }

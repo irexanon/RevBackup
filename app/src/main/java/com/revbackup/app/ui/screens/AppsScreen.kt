@@ -49,8 +49,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import com.revbackup.app.data.engine.LocalNativeEngine
-import com.revbackup.app.data.model.*
+import com.revbackup.core.api.RevFormatters
+import com.revbackup.core.model.*
 import com.revbackup.app.ui.components.*
 import com.revbackup.app.ui.theme.LocalVaultColors
 import com.revbackup.app.ui.theme.MonoFontFamily
@@ -1457,7 +1457,7 @@ private fun BatchBackupOptionsSheet(
                                 color = cs.onSurface
                             )
                             Text(
-                                text = "$count apps · ~${LocalNativeEngine.formatBytes(estimatedSizeBytes)}",
+                                text = "$count apps · ~${RevFormatters.formatBytes(estimatedSizeBytes)}",
                                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
                                 color = cs.primary
                             )

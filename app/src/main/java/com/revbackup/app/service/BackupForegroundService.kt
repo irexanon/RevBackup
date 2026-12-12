@@ -12,7 +12,7 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.revbackup.app.MainActivity
 import com.revbackup.app.R
-import com.revbackup.app.data.model.OperationProgress
+import com.revbackup.core.model.OperationProgress
 
 class BackupForegroundService : Service() {
 

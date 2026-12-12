@@ -20,7 +20,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.revbackup.app.data.model.DestinationConfig
+import com.revbackup.core.model.DestinationConfig
 import com.revbackup.app.ui.components.ConnectedGroupPosition
 import com.revbackup.app.ui.components.ConnectedSplitButtons
 import com.revbackup.app.ui.components.DestructiveConfirmDialog

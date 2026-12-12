@@ -28,8 +28,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.revbackup.app.data.engine.FriendlyErrorTranslator
-import com.revbackup.app.data.model.OperationProgress
+import com.revbackup.core.engine.FriendlyErrorTranslator
+import com.revbackup.core.model.OperationProgress
 import com.revbackup.app.ui.components.*
 import com.revbackup.app.ui.theme.LocalVaultColors
 
