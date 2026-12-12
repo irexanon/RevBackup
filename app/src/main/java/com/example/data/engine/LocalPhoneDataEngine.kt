@@ -320,13 +320,19 @@ class LocalPhoneDataEngine(
         portableJson: Boolean = true,
         callLogsMaxCount: Int = 0,
         callLogsIncludeBlocked: Boolean = true,
+        systemManager: RevSystemManager? = null,
+        isRooted: Boolean = false,
         onProgress: (Int, String, String) -> Unit
     ): Result<SpecialBackupRecord> = withContext(Dispatchers.IO) {
         runCatching {
-            val supported = setOf("contacts", "calendar", "wallpaper", "messages", "call_logs")
+            val supported = if (isRooted && systemManager != null) {
+                setOf("contacts", "calendar", "wallpaper", "messages", "call_logs", "wifi", "bluetooth", "rcs", "dns", "system_settings")
+            } else {
+                setOf("contacts", "calendar", "wallpaper", "messages", "call_logs")
+            }
             val wanted = categories.filter { it in supported }
             if (wanted.isEmpty()) {
-                error("Select Contacts, Messages, Call History, Calendar, or Wallpapers to back up.")
+                error("Select at least one phone data category to back up.")
             }
 
             val ts = stampFormat.format(Date())
@@ -404,8 +410,24 @@ class LocalPhoneDataEngine(
                     notes.add("$savedWalls wallpaper(s)")
                 }
 
+                if (isRooted && systemManager != null) {
+                    val (rootCats, rootNotes) = systemManager.backupRootSpecialCategories(
+                        categories = wanted,
+                        outDir = outDir,
+                        stagingDir = stagingDir,
+                        passphrase = passphrase,
+                        onProgress = onProgress
+                    )
+                    backedCats.addAll(rootCats)
+                    notes.addAll(rootNotes)
+                }
+
+                if (stagingDir.listFiles().isNullOrEmpty()) {
+                    File(stagingDir, "meta.json").writeText(JSONObject().put("engine", "revcore-special").toString())
+                }
+
                 val zipFile = File(outDir, "special.zip")
-                onProgress(80, "archiving", "special.zip")
+                onProgress(92, "archiving", "special.zip")
                 ZipOutputStream(BufferedOutputStream(FileOutputStream(zipFile))).use { zos ->
                     stagingDir.listFiles()?.filter { it.isFile }?.forEach { f ->
                         zos.putNextEntry(ZipEntry(f.name))
@@ -424,6 +446,7 @@ class LocalPhoneDataEngine(
 
                 val sha = engine.sha256Public(finalArchive)
                 val createdIso = engine.nowIso()
+                val totalDirBytes = engine.calculateDirectorySize(outDir)
                 val manifest = JSONObject().apply {
                     put("format_version", 2)
                     put("engine", "revbackup-native")
@@ -431,7 +454,7 @@ class LocalPhoneDataEngine(
                     put("categories", JSONArray(backedCats))
                     put("archive_file", finalArchive.name)
                     put("sha256", sha)
-                    put("size_bytes", finalArchive.length())
+                    put("size_bytes", totalDirBytes)
                     put("encrypted", encrypted)
                     put("portable", portableJson)
                     put("summary", notes.joinToString(", "))
@@ -447,7 +470,7 @@ class LocalPhoneDataEngine(
                     categories = backedCats,
                     encrypted = encrypted,
                     portableJson = portableJson,
-                    sizeBytes = finalArchive.length()
+                    sizeBytes = totalDirBytes
                 )
             } finally {
                 stagingDir.deleteRecursively()
@@ -459,7 +482,9 @@ class LocalPhoneDataEngine(
         ref: String,
         categories: List<String>,
         passphrase: String,
-        onProgress: (Int, String, String) -> Unit
+        onProgress: (Int, String, String) -> Unit,
+        systemManager: RevSystemManager? = null,
+        isRooted: Boolean = false
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val dir = File(ref)
@@ -548,9 +573,21 @@ class LocalPhoneDataEngine(
                 }
 
                 if ("wallpaper" in targetCats) {
-                    onProgress(94, "restoring", "wallpaper")
+                    onProgress(80, "restoring", "wallpaper")
                     val applied = importWallpapers(stageDir)
                     if (applied > 0) summary.add("wallpaper applied")
+                }
+
+                if (isRooted && systemManager != null) {
+                    summary.addAll(
+                        systemManager.restoreRootSpecialCategories(
+                            categories = targetCats,
+                            backupDir = dir,
+                            stagingDir = stageDir,
+                            passphrase = passphrase,
+                            onProgress = onProgress
+                        )
+                    )
                 }
 
                 val detail = summary.ifEmpty { listOf("No matching data items restored") }.joinToString(", ")

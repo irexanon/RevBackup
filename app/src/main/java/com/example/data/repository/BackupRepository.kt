@@ -245,16 +245,28 @@ class BackupRepository(private val context: Context) {
         autoCloudWifiOnly: Boolean
     ): Pair<DestinationConfig, String>? {
         val allDests = localEngine.readDestinations()
+        val rcloneReady = systemManager.findRcloneBinary(isRooted) != null
+        val supportedTypes = if (rcloneReady) setOf("webdav", "saf", "rclone") else setOf("webdav", "saf")
         val chosen = when {
             requestedDestId != "local" -> allDests.firstOrNull { it.id == requestedDestId }
             autoCloudUpload -> {
                 if (autoCloudWifiOnly && !isOnWifi()) null
-                else allDests.firstOrNull { it.id != "local" && it.type in listOf("webdav", "saf") }
+                else allDests.firstOrNull { it.id != "local" && it.type in supportedTypes }
             }
             else -> null
         } ?: return null
-        if (chosen.type !in listOf("webdav", "saf")) return null
+        if (chosen.type !in supportedTypes) return null
         return chosen to localEngine.readDestinationPassword(chosen.id)
+    }
+
+    private suspend fun uploadDirToDestination(
+        dest: DestinationConfig,
+        password: String,
+        subFolder: String,
+        localDir: File
+    ): Result<String> = when (dest.type) {
+        "rclone" -> systemManager.pushRcloneBackup(localDir, dest.pathOrRemote, subFolder, isRooted)
+        else -> webDavClient.uploadBackupDir(dest, password, subFolder, localDir).map { "synced" }
     }
 
     private suspend fun resolveActiveDaemonBackend(): RevDaemonClient.Backend? {
@@ -325,7 +337,7 @@ class BackupRepository(private val context: Context) {
             } else null
 
             val res = if (daemonBackend != null) {
-                localEngine.backupAppWithRevCore(app, request, daemonBackend) { pct, phase, item ->
+                localEngine.backupAppWithRevCore(app, request, daemonBackend, systemManager) { pct, phase, item ->
                     val scaledPct = if (uploadTarget != null) (pct * 80) / 100 else pct
                     upsertOp(
                         OperationProgress(
@@ -356,7 +368,7 @@ class BackupRepository(private val context: Context) {
                             percent = 88, phase = "uploading", item = dest.name, cur = app.packageName
                         )
                     )
-                    val up = webDavClient.uploadBackupDir(dest, pass, app.packageName, File(rec.ref))
+                    val up = uploadDirToDestination(dest, pass, app.packageName, File(rec.ref))
                     cloudNote = up.fold(
                         onSuccess = { " · Synced to ${dest.name}" },
                         onFailure = { " · Saved locally (cloud sync failed: ${FriendlyErrorTranslator.humanize(rawMessage = it.message.orEmpty())})" }
@@ -440,14 +452,14 @@ class BackupRepository(private val context: Context) {
                     )
                 }
                 val res = if (daemonBackend != null) {
-                    localEngine.backupAppWithRevCore(app, req, daemonBackend, progressCb)
+                    localEngine.backupAppWithRevCore(app, req, daemonBackend, systemManager, progressCb)
                 } else {
                     localEngine.backupAppApk(app, req, progressCb)
                 }
                 res.onSuccess { rec ->
                     bytesDone += rec.sizeBytes.coerceAtLeast(app.apkSizeBytes)
                     if (remoteDest != null) {
-                        webDavClient.uploadBackupDir(remoteDest, remotePass, app.packageName, File(rec.ref))
+                        uploadDirToDestination(remoteDest, remotePass, app.packageName, File(rec.ref))
                     }
                     okCount++
                 }.onFailure { err ->
@@ -515,7 +527,12 @@ class BackupRepository(private val context: Context) {
                         selectedItems = effectiveItems,
                         backend = daemonBackend,
                         installer = localInstaller,
-                        spoofInstaller = request.spoofInstaller
+                        spoofInstaller = request.spoofInstaller,
+                        systemManager = systemManager,
+                        includeSsaid = request.includeSsaid,
+                        includeNetpolicy = request.includeNetpolicy,
+                        deepSpoof = request.deepSpoof,
+                        asSystem = request.asSystem
                     ) { pct, phase, item ->
                         upsertOp(OperationProgress(opid = opid, title = title, type = "restore", percent = pct, phase = phase, item = item))
                     }
@@ -602,6 +619,11 @@ class BackupRepository(private val context: Context) {
                         backend = daemonBackend,
                         installer = localInstaller,
                         spoofInstaller = spoofInstaller,
+                        systemManager = systemManager,
+                        includeSsaid = includeSsaid || (rec.packageName in ssaidPackages),
+                        includeNetpolicy = includeNetpolicy,
+                        deepSpoof = deepSpoof,
+                        asSystem = asSystem,
                         onProgress = progressCb
                     )
                 } else {
@@ -771,7 +793,9 @@ class BackupRepository(private val context: Context) {
                 messagesMaxCount = prefs.messagesMaxCount,
                 portableJson = effectivePortable,
                 callLogsMaxCount = prefs.callLogsMaxCount,
-                callLogsIncludeBlocked = prefs.callLogsIncludeBlocked
+                callLogsIncludeBlocked = prefs.callLogsIncludeBlocked,
+                systemManager = systemManager,
+                isRooted = isRooted
             ) { pct, phase, item ->
                 upsertOp(OperationProgress(opid = opid, title = title, type = "special-backup", percent = pct, phase = phase, item = item))
             }
@@ -780,7 +804,7 @@ class BackupRepository(private val context: Context) {
                 var cloudNote = ""
                 if (uploadTarget != null) {
                     upsertOp(OperationProgress(opid = opid, title = title, type = "special-backup", percent = 92, phase = "uploading", item = uploadTarget.first.name))
-                    val upRes = webDavClient.uploadBackupDir(uploadTarget.first, uploadTarget.second, "_special", File(rec.ref))
+                    val upRes = uploadDirToDestination(uploadTarget.first, uploadTarget.second, "_special", File(rec.ref))
                     if (upRes.isSuccess) cloudNote = " & synced to ${uploadTarget.first.name}"
                 }
                 upsertOp(OperationProgress(opid = opid, title = title, type = "special-backup", percent = 100, phase = "verified", done = true, ok = true, summaryDetail = "Saved ${rec.categories.joinToString(", ")}$cloudNote"))
@@ -803,9 +827,16 @@ class BackupRepository(private val context: Context) {
         upsertOp(OperationProgress(opid = opid, title = title, type = "special-restore", percent = 10, phase = "restoring"))
         startForegroundServiceIfNeeded(title)
         val job = scope.launch {
-            val res = phoneDataEngine.restoreSpecialLocal(ref, categories, password) { pct, phase, item ->
-                upsertOp(OperationProgress(opid = opid, title = title, type = "special-restore", percent = pct, phase = phase, item = item))
-            }
+            val res = phoneDataEngine.restoreSpecialLocal(
+                ref = ref,
+                categories = categories,
+                passphrase = password,
+                onProgress = { pct, phase, item ->
+                    upsertOp(OperationProgress(opid = opid, title = title, type = "special-restore", percent = pct, phase = phase, item = item))
+                },
+                systemManager = systemManager,
+                isRooted = isRooted
+            )
             res.onSuccess { msg ->
                 upsertOp(OperationProgress(opid = opid, title = title, type = "special-restore", percent = 100, phase = "restored", done = true, ok = true, summaryDetail = msg))
                 emitMessage(msg)
@@ -934,7 +965,7 @@ class BackupRepository(private val context: Context) {
                 var cloudNote = ""
                 if (uploadTarget != null) {
                     upsertOp(OperationProgress(opid = opid, title = title, type = "path-backup", percent = 92, phase = "uploading", item = uploadTarget.first.name))
-                    val upRes = webDavClient.uploadBackupDir(uploadTarget.first, uploadTarget.second, "_paths", File(rec.ref))
+                    val upRes = uploadDirToDestination(uploadTarget.first, uploadTarget.second, "_paths", File(rec.ref))
                     if (upRes.isSuccess) cloudNote = " & synced to ${uploadTarget.first.name}"
                 }
                 upsertOp(OperationProgress(opid = opid, title = title, type = "path-backup", percent = 100, phase = "verified", done = true, ok = true, summaryDetail = "${rec.sourcePath}$cloudNote"))
@@ -1217,12 +1248,18 @@ class BackupRepository(private val context: Context) {
                 onSuccess = { it },
                 onFailure = { FriendlyErrorTranslator.humanize(rawMessage = it.message.orEmpty()) }
             )
-            else -> {
-                val tools = RootShell.discoverTools(isRooted)
-                val hasRclone = tools.any { it.name == "rclone" && it.available }
-                if (hasRclone) "Configured '${dest.name}' (rclone binary present on device)"
-                else "Config saved for '${dest.name}' (use WebDAV or Cloud Folder SAF for direct native sync)"
+            "rclone" -> {
+                val hasRclone = systemManager.findRcloneBinary(isRooted) != null
+                if (!hasRclone) {
+                    "Saved '${dest.name}' — install rclone binary in /data/adb/ksu/bin or Termux to test live sync."
+                } else {
+                    systemManager.testRcloneRemote(dest.pathOrRemote, isRooted).fold(
+                        onSuccess = { it },
+                        onFailure = { FriendlyErrorTranslator.humanize(rawMessage = it.message.orEmpty()) }
+                    )
+                }
             }
+            else -> "Saved destination '${dest.name}' (${dest.type.uppercase()})" 
         }
     }
 
@@ -1243,6 +1280,7 @@ class BackupRepository(private val context: Context) {
     ): String {
         val displayName = name.trim().ifBlank { backend.replaceFirstChar { it.uppercase() } }
         val remoteSlug = displayName.lowercase().replace(Regex("[^a-z0-9_-]"), "_").trim('_').ifBlank { backend }
+        systemManager.writeRcloneConfig(remoteSlug, backend, params)
         localEngine.saveRcloneRemote(RcloneRemoteConfig(remoteSlug, backend, params.keys.joinToString(", ")))
         if (autoCreateDestination) {
             val cleanFolder = folderPath.trim().trimStart('/').ifBlank { "RevBackup" }
@@ -1260,6 +1298,7 @@ class BackupRepository(private val context: Context) {
     }
 
     suspend fun deleteRcloneRemote(name: String): Boolean {
+        systemManager.deleteRcloneConfigSection(name)
         localEngine.deleteRcloneRemote(name)
         return true
     }
@@ -1299,21 +1338,26 @@ class BackupRepository(private val context: Context) {
 
     suspend fun listRcloneBackups(destId: String): List<RcloneBackupEntry> {
         val dest = localEngine.readDestinations().firstOrNull { it.id == destId } ?: return emptyList()
-        if (dest.type in listOf("webdav", "saf")) {
-            return webDavClient.listBackups(dest, localEngine.readDestinationPassword(destId))
+        return when (dest.type) {
+            in listOf("webdav", "saf") -> webDavClient.listBackups(dest, localEngine.readDestinationPassword(destId))
+            "rclone" -> systemManager.listRcloneRemote(destId, dest.pathOrRemote, isRooted)
+            else -> emptyList()
         }
-        return emptyList()
     }
 
     fun pullRcloneBackup(destId: String, rref: String) {
         scope.launch {
             val dest = localEngine.readDestinations().firstOrNull { it.id == destId }
-            if (dest != null && dest.type in listOf("webdav", "saf")) {
+            if (dest != null && dest.type in listOf("webdav", "saf", "rclone")) {
                 val opid = "cloudpull-${UUID.randomUUID().toString().take(8)}"
                 val title = "Download Cloud: $rref"
                 upsertOp(OperationProgress(opid = opid, title = title, type = "cloud-pull", percent = 15, phase = "downloading"))
                 startForegroundServiceIfNeeded(title)
-                val res = webDavClient.pullBackup(dest, localEngine.readDestinationPassword(destId), rref, localEngine.backupsRoot)
+                val res = if (dest.type == "rclone") {
+                    systemManager.pullRcloneRemote(dest.pathOrRemote, rref, localEngine.backupsRoot, isRooted)
+                } else {
+                    webDavClient.pullBackup(dest, localEngine.readDestinationPassword(destId), rref, localEngine.backupsRoot).map { "Pulled" }
+                }
                 res.onSuccess {
                     upsertOp(OperationProgress(opid = opid, title = title, type = "cloud-pull", percent = 100, phase = "downloaded", done = true, ok = true, summaryDetail = "Pulled $rref to local vault"))
                     emitMessage("Downloaded $rref to vault — ready to restore!")
@@ -1324,17 +1368,18 @@ class BackupRepository(private val context: Context) {
                 }
                 stopForegroundServiceIfIdle()
             } else {
-                emitMessage("Direct pull is supported on WebDAV and Cloud Folder (SAF) destinations.")
+                emitMessage("Direct pull is supported on WebDAV, SAF Cloud Folder, and configured rclone destinations.")
             }
         }
     }
 
     suspend fun deleteRcloneBackup(destId: String, rref: String): Boolean {
         val dest = localEngine.readDestinations().firstOrNull { it.id == destId } ?: return false
-        if (dest.type in listOf("webdav", "saf")) {
-            return webDavClient.deleteBackup(dest, localEngine.readDestinationPassword(destId), rref)
+        return when (dest.type) {
+            in listOf("webdav", "saf") -> webDavClient.deleteBackup(dest, localEngine.readDestinationPassword(destId), rref)
+            "rclone" -> systemManager.deleteRcloneRemoteEntry(dest.pathOrRemote, rref, isRooted)
+            else -> false
         }
-        return false
     }
 
     // ---- Telegram (not bundled in RevCore) ----

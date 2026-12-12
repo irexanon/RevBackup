@@ -535,6 +535,7 @@ class LocalNativeEngine(
         app: AppEntry,
         request: BackupRequest,
         backend: RevDaemonClient.Backend,
+        systemManager: RevSystemManager? = null,
         onProgress: (percent: Int, phase: String, item: String) -> Unit
     ): Result<BackupRecord> = withContext(Dispatchers.IO) {
         val baseResult = backupAppApk(app, request) { pct, phase, item ->
@@ -648,8 +649,23 @@ class LocalNativeEngine(
                 }
             }
 
-            if (BackupItemType.PERMISSIONS in request.items && "permissions" !in existingTypes) {
-                existingTypes.add("permissions")
+            if (BackupItemType.PERMISSIONS in request.items) {
+                if ("permissions" !in existingTypes) existingTypes.add("permissions")
+                if (systemManager != null) {
+                    val ops = systemManager.captureAppOps(app.packageName, backend)
+                    if (ops.length() > 0) manifest.put("appops", ops)
+                }
+            }
+            if (request.includeSsaid && backend == RevDaemonClient.Backend.ROOT && systemManager != null) {
+                systemManager.capturePackageSsaid(app.packageName, request.userId)?.let { ssaid ->
+                    manifest.put("ssaid", ssaid)
+                }
+            }
+            if (request.includeNetpolicy && backend == RevDaemonClient.Backend.ROOT && systemManager != null) {
+                val uid = runCatching { context.packageManager.getApplicationInfo(app.packageName, 0).uid }.getOrDefault(-1)
+                systemManager.captureNetpolicy(uid)?.let { np ->
+                    manifest.put("netpolicy", np)
+                }
             }
 
             manifest.put("engine", "revcore-daemon")
@@ -678,6 +694,11 @@ class LocalNativeEngine(
         backend: RevDaemonClient.Backend,
         installer: LocalPackageInstaller,
         spoofInstaller: Boolean = false,
+        systemManager: RevSystemManager? = null,
+        includeSsaid: Boolean = false,
+        includeNetpolicy: Boolean = false,
+        deepSpoof: Boolean = false,
+        asSystem: Boolean = false,
         onProgress: (Int, String, String) -> Unit
     ): Result<String> = withContext(Dispatchers.IO) {
         val baseRes = restoreAppLocal(
@@ -773,6 +794,36 @@ class LocalNativeEngine(
                         extraSummary.add("${perms.size} permissions")
                     }
                 }
+                val opsArr = manifest.optJSONArray("appops")
+                if (opsArr != null && opsArr.length() > 0 && systemManager != null) {
+                    val restoredOps = systemManager.restoreAppOps(pkg, opsArr, backend)
+                    if (restoredOps > 0) extraSummary.add("$restoredOps appops")
+                }
+            }
+
+            if (deepSpoof && backend == RevDaemonClient.Backend.ROOT) {
+                RevDaemonClient.execArgs(context, backend, listOf("pm", "set-installer", pkg, "com.android.vending"), 8)
+                extraSummary.add("deep-spoofed")
+            }
+
+            if (includeSsaid && backend == RevDaemonClient.Backend.ROOT && systemManager != null) {
+                val ssaidVal = manifest.optString("ssaid", "")
+                if (ssaidVal.isNotBlank() && systemManager.restorePackageSsaid(pkg, userId, ssaidVal)) {
+                    extraSummary.add("SSAID")
+                }
+            }
+
+            if (includeNetpolicy && backend == RevDaemonClient.Backend.ROOT && systemManager != null) {
+                val np = manifest.optJSONObject("netpolicy")
+                val uid = runCatching { context.packageManager.getApplicationInfo(pkg, 0).uid }.getOrDefault(-1)
+                if (np != null && uid > 0 && systemManager.restoreNetpolicy(uid, np)) {
+                    extraSummary.add("netpolicy")
+                }
+            }
+
+            if (asSystem && backend == RevDaemonClient.Backend.ROOT && systemManager != null) {
+                systemManager.mountInstalledApp(pkg, privApp = false)
+                extraSummary.add("sysmount")
             }
 
             onProgress(100, "restored", pkg)
@@ -1515,7 +1566,7 @@ class LocalNativeEngine(
     suspend fun generateLocalKeypair(): String = withContext(Dispatchers.IO) {
         val bytes = ByteArray(32)
         SecureRandom().nextBytes(bytes)
-        val pub = "age1vdb" + bytes.joinToString("") { "%02x".format(it) }.take(52)
+        val pub = "rev1" + bytes.joinToString("") { "%02x".format(it) }.take(52)
         val current = readConfig()
         writeConfig(current.copy(hasAgeKeypair = true, agePublicKey = pub))
         appendAudit("keygen", "vault", "ok", "Generated local vault encryption keypair", "ERR_NONE")
