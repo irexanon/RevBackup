@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.util.Base64
+import com.revbackup.core.model.CloudDiagnosticReport
 import com.revbackup.core.model.DestinationConfig
 import com.revbackup.core.model.RcloneBackupEntry
 import kotlinx.coroutines.Dispatchers
@@ -80,6 +81,86 @@ class WebDavCloudClient(private val context: Context) {
             } else {
                 error("HTTP $code from WebDAV server")
             }
+        }
+    }
+
+
+    suspend fun diagnoseConnection(dest: DestinationConfig, password: String): CloudDiagnosticReport = withContext(Dispatchers.IO) {
+        val started = System.currentTimeMillis()
+        if (dest.type == "saf") {
+            return@withContext runCatching {
+                val uri = Uri.parse(dest.pathOrRemote)
+                val docId = DocumentsContract.getTreeDocumentId(uri)
+                val children = DocumentsContract.buildChildDocumentsUriUsingTree(uri, docId)
+                val readable = context.contentResolver.query(
+                    children, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID), null, null, null
+                )?.use { true } ?: false
+                CloudDiagnosticReport(
+                    destId = dest.id,
+                    reachable = readable,
+                    authenticated = readable,
+                    latencyMs = System.currentTimeMillis() - started,
+                    protocol = "Android SAF",
+                    detail = if (readable) "Document tree accessible" else "Persisted SAF permission missing or revoked"
+                )
+            }.getOrElse { err ->
+                CloudDiagnosticReport(
+                    destId = dest.id,
+                    reachable = false,
+                    authenticated = false,
+                    latencyMs = System.currentTimeMillis() - started,
+                    protocol = "Android SAF",
+                    detail = err.message ?: "SAF tree inaccessible"
+                )
+            }
+        }
+        if (dest.host.isBlank()) {
+            return@withContext CloudDiagnosticReport(
+                destId = dest.id,
+                reachable = false,
+                authenticated = false,
+                latencyMs = 0L,
+                protocol = "WebDAV",
+                detail = "Host URL is empty"
+            )
+        }
+        val baseUrl = buildBaseUrl(dest)
+        val auth = authHeader(dest.username, password)
+        runCatching {
+            val conn = openConn("$baseUrl/", "OPTIONS", auth, timeoutMs = 12_000)
+            val code = conn.responseCode
+            val davHeader = conn.getHeaderField("DAV").orEmpty()
+            val serverHeader = conn.getHeaderField("Server").orEmpty()
+            conn.disconnect()
+            val latency = System.currentTimeMillis() - started
+            val reachable = code in 100..599
+            val authed = code in 200..299 || code == 207
+            val banner = listOfNotNull(
+                serverHeader.takeIf { it.isNotBlank() },
+                davHeader.takeIf { it.isNotBlank() }?.let { "DAV $it" }
+            ).joinToString(" · ")
+            CloudDiagnosticReport(
+                destId = dest.id,
+                reachable = reachable,
+                authenticated = authed,
+                latencyMs = latency,
+                protocol = if (baseUrl.startsWith("https://")) "WebDAV (HTTPS/TLS)" else "WebDAV (HTTP)",
+                serverBanner = banner,
+                detail = when {
+                    authed -> "HTTP $code OK (${latency}ms)"
+                    code == 401 || code == 403 -> "Authentication rejected (HTTP $code)"
+                    else -> "Server responded with HTTP $code"
+                }
+            )
+        }.getOrElse { err ->
+            CloudDiagnosticReport(
+                destId = dest.id,
+                reachable = false,
+                authenticated = false,
+                latencyMs = System.currentTimeMillis() - started,
+                protocol = if (baseUrl.startsWith("https://")) "WebDAV (HTTPS/TLS)" else "WebDAV (HTTP)",
+                detail = err.message ?: "Connection failed"
+            )
         }
     }
 

@@ -497,13 +497,19 @@ class RevAppBackupEngine(
             runCatching { dir.canonicalPath.startsWith(root.canonicalPath) }.getOrDefault(false)
         }
         if (!dir.exists() || !inRoot) return@withContext false
+        val isLocked = File(dir, ".protectedBackup").exists() || File(dir, ".locked").exists() ||
+            runCatching { JSONObject(File(dir, "manifest.json").readText()).optBoolean("locked", false) }.getOrDefault(false)
+        if (isLocked) return@withContext false
         val ok = dir.deleteRecursively()
-        if (ok) appendAudit("delete-backup", dir.parentFile?.name ?: dir.name, "ok", "Deleted $ref", "ERR_NONE")
+        if (ok) {
+            runCatching { store.indexRepository.deleteSnapshotByRef(ref) }
+            appendAudit("delete-backup", dir.parentFile?.name ?: dir.name, "ok", "Deleted $ref", "ERR_NONE")
+        }
         ok
     }
 
     suspend fun prunePackageBackups(packageName: String, keep: Int): Int = withContext(Dispatchers.IO) {
-        val list = browser.listLocalBackups(packageName)
+        val list = browser.listLocalBackups(packageName).filter { !it.pinned && !it.locked }
         if (list.size <= keep) return@withContext 0
         var removed = 0
         list.drop(keep).forEach { rec ->

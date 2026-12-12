@@ -6,12 +6,14 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import com.revbackup.core.api.RevEngineFactory
-import java.util.Calendar
+import com.revbackup.core.api.SchedulePlannerMath
+import com.revbackup.core.model.ScheduleJob
 
 /**
  * Schedules exact wake alarms alongside WorkManager when the user has granted
  * SCHEDULE_EXACT_ALARM (Android 12+) or on earlier Android versions.
- * Falls back gracefully to WorkManager periodic heartbeats if exact alarms are not permitted.
+ * Uses [SchedulePlannerMath.nextTriggerTimeMillis] so retries, weekly cadence,
+ * and day-of-week masks stay strictly aligned with `:revcore`.
  */
 object ExactScheduleAlarmScheduler {
     private const val REQUEST_CODE = 42019
@@ -25,40 +27,31 @@ object ExactScheduleAlarmScheduler {
         }
     }
 
-    suspend fun syncNextExactAlarm(context: Context) {
+    fun syncAll(context: Context, schedules: List<ScheduleJob>) {
         val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         val pending = buildPendingIntent(context)
-        val engine = RevEngineFactory.create(AppEngineEnvironmentFactory.create(context))
-        val enabled = engine.schedules.loadSchedules().getOrNull().orEmpty().filter { it.enabled && it.action == "backup" }
+        val enabled = schedules.filter { it.enabled && it.action == "backup" }
         if (enabled.isEmpty() || !canScheduleExact(context)) {
             am.cancel(pending)
             return
         }
-        val nextTriggerMs = enabled.mapNotNull { job -> computeNextTriggerMillis(job.atTime, job.cron) }.minOrNull()
-            ?: return
+        val nowMs = System.currentTimeMillis()
+        val nextTriggerMs = enabled
+            .mapNotNull { job -> SchedulePlannerMath.nextTriggerTimeMillis(job, nowMs) }
+            .minOrNull()
+            ?: run {
+                am.cancel(pending)
+                return
+            }
         runCatching {
             am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, nextTriggerMs, pending)
         }
     }
 
-    private fun computeNextTriggerMillis(atTime: String, cron: String): Long? {
-        val now = Calendar.getInstance()
-        if (cron.equals("hourly", ignoreCase = true)) {
-            return now.timeInMillis + 60L * 60L * 1000L
-        }
-        val parts = atTime.split(":")
-        val hour = parts.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 23) ?: 2
-        val min = parts.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 59) ?: 30
-        val next = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, hour)
-            set(Calendar.MINUTE, min)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-            if (timeInMillis <= now.timeInMillis + 30_000L) {
-                add(Calendar.DAY_OF_YEAR, 1)
-            }
-        }
-        return next.timeInMillis
+    suspend fun syncNextExactAlarm(context: Context) {
+        val engine = RevEngineFactory.create(AppEngineEnvironmentFactory.create(context))
+        val schedules = engine.schedules.loadSchedules().getOrNull().orEmpty()
+        syncAll(context, schedules)
     }
 
     private fun buildPendingIntent(context: Context): PendingIntent {

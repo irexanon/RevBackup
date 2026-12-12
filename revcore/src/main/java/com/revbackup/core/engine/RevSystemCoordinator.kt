@@ -117,6 +117,23 @@ internal class RevSystemCoordinator(
             updated
         }
 
+    override suspend fun saveBackupProfile(profile: BackupConfigProfile): RevResult<AppEngineConfig> =
+        RevResult.catching {
+            val current = store.readConfig()
+            val updatedProfiles = current.backupProfiles.filterNot { it.id == profile.id } + profile
+            val updated = current.copy(backupProfiles = updatedProfiles)
+            store.writeConfig(updated)
+            updated
+        }
+
+    override suspend fun deleteBackupProfile(profileId: String): RevResult<AppEngineConfig> =
+        RevResult.catching {
+            val current = store.readConfig()
+            val updated = current.copy(backupProfiles = current.backupProfiles.filterNot { it.id == profileId })
+            store.writeConfig(updated)
+            updated
+        }
+
     override suspend fun toggleExcludedPackage(packageName: String): RevResult<AppEngineConfig> =
         RevResult.catching {
             val current = store.readConfig()

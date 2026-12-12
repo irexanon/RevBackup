@@ -10,10 +10,12 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.revbackup.app.service.AppEngineEnvironmentFactory
 import com.revbackup.core.api.*
+import com.revbackup.core.index.ScheduleNoticeEntity
 import com.revbackup.core.installer.InstallResultBus
 import com.revbackup.core.model.*
 import com.revbackup.app.data.preferences.AppPreferencesRepository
 import com.revbackup.app.data.preferences.UiPreferences
+import com.revbackup.app.service.ExactScheduleAlarmScheduler
 import com.revbackup.app.service.ScheduleWorker
 import com.revbackup.app.ui.screens.QuickAppsActionScope
 import com.revbackup.app.ui.screens.QuickRestoreScope
@@ -152,7 +154,11 @@ data class CloudUiState(
     val importSource: ImportSourceType = ImportSourceType.SWIFT_BACKUP,
     val importScanPath: String = "/sdcard/SwiftBackup",
     val importCandidates: List<ImportCandidate> = emptyList(),
-    val isScanningImport: Boolean = false
+    val isScanningImport: Boolean = false,
+    val diagnosticReport: CloudDiagnosticReport? = null,
+    val cloudOrphans: List<CloudOrphanEntry> = emptyList(),
+    val orphanScanDestId: String = "",
+    val isRunningCloudMaintenance: Boolean = false
 )
 
 data class AutomateUiState(
@@ -164,7 +170,8 @@ data class AutomateUiState(
     val moduleUpdateInfo: ModuleUpdateInfo? = null,
     val configExports: List<ConfigExportEntry> = emptyList(),
     val provenanceJson: String = "",
-    val exportedReportFile: File? = null
+    val exportedReportFile: File? = null,
+    val scheduleNotices: List<ScheduleNoticeEntity> = emptyList()
 )
 
 class RevBackupViewModel(application: Application) : AndroidViewModel(application) {
@@ -213,6 +220,18 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
     init {
         ScheduleWorker.enqueuePeriodicHeartbeat(application.applicationContext)
+        viewModelScope.launch {
+            engine.vault.observeCachedBackups().collect { cached ->
+                if (cached.isNotEmpty() && _appsState.value.backups.isEmpty()) {
+                    _appsState.update { it.copy(backups = cached) }
+                }
+            }
+        }
+        viewModelScope.launch {
+            engine.vault.observeScheduleNotices().collect { notices ->
+                _automateState.update { it.copy(scheduleNotices = notices) }
+            }
+        }
         refreshAll()
         viewModelScope.launch {
             InstallResultBus.events.collect { ev ->
@@ -694,11 +713,54 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun toggleBackupLocked(ref: String, locked: Boolean) {
+        viewModelScope.launch {
+            if (engine.vault.setBackupLocked(ref, locked).getOrDefault(false)) {
+                engine.emitMessage(if (locked) "Locked snapshot (protected from delete & prune)" else "Unlocked snapshot")
+                refreshApps()
+            } else {
+                engine.emitMessage("Could not update snapshot lock")
+            }
+        }
+    }
+
+    fun saveAppBackupRules(
+        pkg: String,
+        includeGlobs: List<String>,
+        excludeGlobs: List<String>,
+        maxSizeMb: Int
+    ) {
+        viewModelScope.launch {
+            val curr = _automateState.value.config
+            val nextInc = curr.appIncludeGlobs.toMutableMap().apply {
+                val cleaned = includeGlobs.map { it.trim() }.filter { it.isNotBlank() }
+                if (cleaned.isEmpty()) remove(pkg) else put(pkg, cleaned)
+            }
+            val nextExc = curr.appExcludeGlobs.toMutableMap().apply {
+                val cleaned = excludeGlobs.map { it.trim() }.filter { it.isNotBlank() }
+                if (cleaned.isEmpty()) remove(pkg) else put(pkg, cleaned)
+            }
+            val nextLimit = curr.appMaxSizeMb.toMutableMap().apply {
+                if (maxSizeMb <= 0) remove(pkg) else put(pkg, maxSizeMb)
+            }
+            val updated = curr.copy(
+                appIncludeGlobs = nextInc,
+                appExcludeGlobs = nextExc,
+                appMaxSizeMb = nextLimit
+            )
+            engine.system.saveConfig(updated)
+            _automateState.update { it.copy(config = updated) }
+            engine.emitMessage("Saved backup filter & size rules for $pkg")
+        }
+    }
+
     fun deleteBackup(ref: String) {
         viewModelScope.launch {
             if (engine.vault.deleteBackup(ref).getOrDefault(false)) {
                 engine.emitMessage("Backup deleted")
                 refreshApps()
+            } else {
+                engine.emitMessage("Snapshot is locked — unlock it before deleting")
             }
         }
     }
@@ -1042,6 +1104,78 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun runCloudDiagnostics(destId: String) {
+        viewModelScope.launch {
+            _cloudState.update { it.copy(isRunningCloudMaintenance = true) }
+            when (val res = engine.cloud.runCloudDiagnostics(destId)) {
+                is RevResult.Ok -> {
+                    _cloudState.update { it.copy(diagnosticReport = res.value, isRunningCloudMaintenance = false) }
+                    engine.emitMessage(res.value.detail.ifBlank { if (res.value.reachable && res.value.authenticated) "Cloud destination healthy (${res.value.latencyMs} ms)" else "Cloud diagnostics detected issues" })
+                }
+                is RevResult.Err -> {
+                    _cloudState.update { it.copy(isRunningCloudMaintenance = false) }
+                    engine.emitMessage(res.error.message)
+                }
+            }
+        }
+    }
+
+    fun clearCloudDiagnostics() {
+        _cloudState.update { it.copy(diagnosticReport = null) }
+    }
+
+    fun scanCloudOrphans(destId: String) {
+        viewModelScope.launch {
+            _cloudState.update { it.copy(isRunningCloudMaintenance = true, orphanScanDestId = destId) }
+            when (val res = engine.cloud.scanCloudOrphans(destId)) {
+                is RevResult.Ok -> {
+                    _cloudState.update {
+                        it.copy(
+                            cloudOrphans = res.value,
+                            orphanScanDestId = destId,
+                            isRunningCloudMaintenance = false
+                        )
+                    }
+                    engine.emitMessage(
+                        if (res.value.isEmpty()) "Cloud vault is clean — no stale or orphaned entries found"
+                        else "Found ${res.value.size} cloud orphan/stale entry(s)"
+                    )
+                }
+                is RevResult.Err -> {
+                    _cloudState.update { it.copy(isRunningCloudMaintenance = false) }
+                    engine.emitMessage(res.error.message)
+                }
+            }
+        }
+    }
+
+    fun deleteCloudOrphans(destId: String, orphans: List<CloudOrphanEntry>) {
+        if (orphans.isEmpty()) return
+        viewModelScope.launch {
+            _cloudState.update { it.copy(isRunningCloudMaintenance = true) }
+            when (val res = engine.cloud.deleteCloudOrphans(destId, orphans)) {
+                is RevResult.Ok -> {
+                    val deletedRefs = orphans.map { it.remoteRef }.toSet()
+                    _cloudState.update { st ->
+                        st.copy(
+                            cloudOrphans = st.cloudOrphans.filterNot { it.remoteRef in deletedRefs },
+                            isRunningCloudMaintenance = false
+                        )
+                    }
+                    engine.emitMessage("Cleaned ${res.value}/${orphans.size} cloud orphan(s)")
+                }
+                is RevResult.Err -> {
+                    _cloudState.update { it.copy(isRunningCloudMaintenance = false) }
+                    engine.emitMessage(res.error.message)
+                }
+            }
+        }
+    }
+
+    fun clearCloudOrphans() {
+        _cloudState.update { it.copy(cloudOrphans = emptyList(), orphanScanDestId = "") }
+    }
+
     fun deleteDestination(id: String) {
         viewModelScope.launch {
             if (engine.cloud.deleteDestination(id).getOrDefault(false)) {
@@ -1242,6 +1376,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
             val prov = engine.system.readProvenanceJson().getOrDefault("")
             val passStatus = engine.vault.getPassphraseStatus().getOrDefault(PassphraseStatus())
             val verifier = engine.system.checkVerifierHealth().getOrNull()
+            ExactScheduleAlarmScheduler.syncAll(getApplication<Application>().applicationContext, schedules)
             _automateState.update {
                 it.copy(
                     schedules = schedules,
@@ -1457,6 +1592,26 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
             )
             prefsRepo.saveBackupPresets(next)
             engine.emitMessage("Saved backup preset '$cleanName'")
+        }
+    }
+
+    fun saveBackupConfigProfile(profile: BackupConfigProfile) {
+        viewModelScope.launch {
+            val saved = engine.system.saveBackupProfile(profile).getOrNull()
+            if (saved != null) {
+                _automateState.update { it.copy(config = saved) }
+                engine.emitMessage("Saved backup profile '${profile.name}'")
+            }
+        }
+    }
+
+    fun deleteBackupConfigProfile(profileId: String) {
+        viewModelScope.launch {
+            val saved = engine.system.deleteBackupProfile(profileId).getOrNull()
+            if (saved != null) {
+                _automateState.update { it.copy(config = saved) }
+                engine.emitMessage("Deleted backup profile")
+            }
         }
     }
 

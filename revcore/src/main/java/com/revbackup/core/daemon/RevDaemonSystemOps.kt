@@ -1,7 +1,9 @@
 package com.revbackup.core.daemon
 
 import com.revbackup.core.archive.RevArchiveEngine
+import com.revbackup.core.archive.RevMirrorEngine
 import com.revbackup.core.archive.RevPosixFs
+import com.revbackup.core.archive.RevSnapshotEngine
 import com.revbackup.core.ipc.IRevProgressCallback
 import com.revbackup.core.security.RevSecurityGuards
 import org.json.JSONArray
@@ -429,5 +431,300 @@ internal object RevDaemonSystemOps {
         }
         val (code, out) = runFixedProcess(argv, timeoutSec.coerceIn(5, 600))
         return JSONObject().put("exitCode", code).put("output", out)
+    }
+
+    private const val NOTIFICATION_POLICY_PATH = "/data/system/notification_policy.xml"
+    private const val ADB_ROOT_PREFIX = "/data/adb"
+
+    private fun isAllowedAdbPath(rawPath: String): Boolean =
+        RevSecurityGuards.isUnderAllowedRoots(rawPath, listOf(ADB_ROOT_PREFIX))
+
+    fun backupAdbSubtree(
+        adbSourcePath: String,
+        outArchivePath: String,
+        passphrase: String,
+        callback: IRevProgressCallback?
+    ): JSONObject {
+        if (!isAllowedAdbPath(adbSourcePath)) {
+            return JSONObject().put("ok", false).put("code", "ERR_PATH_REJECTED").put("message", "Source must be inside /data/adb")
+        }
+        if (!RevSecurityGuards.isAllowedWritePath(outArchivePath)) {
+            return JSONObject().put("ok", false).put("code", "ERR_PATH_REJECTED").put("message", "Archive output outside allowed storage roots")
+        }
+        val src = File(adbSourcePath)
+        if (!src.exists() || !src.isDirectory) {
+            return JSONObject().put("ok", false).put("code", "ERR_NOT_FOUND").put("message", "/data/adb subtree not found: $adbSourcePath")
+        }
+        return runCatching {
+            val stats = RevArchiveEngine.packTreesToArchive(
+                sources = listOf(RevArchiveEngine.TreeSource(src, "", excludeCache = false)),
+                outArchiveFile = File(outArchivePath),
+                passphrase = passphrase,
+                onProgress = { pct, item, done, total ->
+                    runCatching { callback?.onProgress(pct, "packing-adb", item, done, total) }
+                }
+            )
+            JSONObject()
+                .put("ok", true)
+                .put("entries", stats.entriesProcessed)
+                .put("bytes", stats.bytesProcessed)
+                .put("skippedSpecial", stats.skippedSpecial)
+                .put("warnings", JSONArray(stats.warnings))
+        }.getOrElse { err ->
+            JSONObject().put("ok", false).put("code", "ERR_PACK").put("message", err.message ?: "/data/adb backup failed")
+        }
+    }
+
+    fun restoreAdbSubtree(
+        archivePath: String,
+        adbTargetPath: String,
+        passphrase: String,
+        callback: IRevProgressCallback?
+    ): JSONObject {
+        if (!RevSecurityGuards.isAllowedReadPath(archivePath)) {
+            return JSONObject().put("ok", false).put("code", "ERR_PATH_REJECTED").put("message", "Invalid archive path")
+        }
+        if (!isAllowedAdbPath(adbTargetPath)) {
+            return JSONObject().put("ok", false).put("code", "ERR_PATH_REJECTED").put("message", "Target must be inside /data/adb")
+        }
+        val targetDir = File(adbTargetPath)
+        return runCatching {
+            val stats = RevArchiveEngine.unpackArchiveToTargets(
+                archiveFile = File(archivePath),
+                targets = listOf(
+                    RevArchiveEngine.RestoreTarget(
+                        archivePrefix = "",
+                        targetDir = targetDir,
+                        restoreSelinux = true,
+                        requireExplicitOwnership = false
+                    )
+                ),
+                passphrase = passphrase,
+                cleanRestore = false,
+                onProgress = { pct, item, done, total ->
+                    runCatching { callback?.onProgress(pct, "restoring-adb", item, done, total) }
+                }
+            )
+            RevPosixFs.restoreconRecursive(targetDir)
+            JSONObject()
+                .put("ok", true)
+                .put("entries", stats.entriesProcessed)
+                .put("bytes", stats.bytesProcessed)
+                .put("skippedSpecial", stats.skippedSpecial)
+                .put("warnings", JSONArray(stats.warnings))
+        }.getOrElse { err ->
+            JSONObject().put("ok", false).put("code", "ERR_UNPACK").put("message", err.message ?: "/data/adb restore failed")
+        }
+    }
+
+    fun readNotificationPolicyXml(): String {
+        val file = File(NOTIFICATION_POLICY_PATH)
+        if (!file.exists()) return ""
+        val abxRes = runFixedProcess(listOf("abx2xml", NOTIFICATION_POLICY_PATH, "-"), 10)
+        if (abxRes.first == 0 && abxRes.second.contains("<notification-policy")) {
+            return abxRes.second
+        }
+        return runCatching { file.readText() }.getOrDefault("")
+    }
+
+    fun writeNotificationPolicyPackage(packageName: String, packageBlockXml: String): Boolean {
+        if (!RevSecurityGuards.isValidPackageName(packageName) || packageBlockXml.isBlank()) return false
+        if (packageBlockXml.length > 512 * 1024 || packageBlockXml.indexOf('\u0000') >= 0) return false
+        val file = File(NOTIFICATION_POLICY_PATH)
+        if (!file.exists()) return false
+        val abxRes = runFixedProcess(listOf("abx2xml", NOTIFICATION_POLICY_PATH, "-"), 10)
+        val isAbx = abxRes.first == 0 && abxRes.second.contains("<notification-policy")
+        val fullXml = if (isAbx) abxRes.second else runCatching { file.readText() }.getOrNull() ?: return false
+        val merged = mergeNotificationPolicyPackageBlock(fullXml, packageName, packageBlockXml) ?: return false
+
+        // Keep atomic .xml.bak safety backup before mutating system notification policy
+        runCatching { file.copyTo(File("$NOTIFICATION_POLICY_PATH.bak"), overwrite = true) }
+
+        val tmpXml = File.createTempFile("rev_notif_", ".xml")
+        return try {
+            tmpXml.writeText(merged)
+            val ok = if (isAbx) {
+                val (code, _) = runFixedProcess(listOf("xml2abx", tmpXml.absolutePath, NOTIFICATION_POLICY_PATH), 10)
+                code == 0
+            } else {
+                file.writeText(merged)
+                true
+            }
+            if (ok) RevPosixFs.restoreconRecursive(file)
+            ok
+        } finally {
+            tmpXml.delete()
+        }
+    }
+
+    fun extractNotificationPolicyPackageBlock(fullXml: String, packageName: String): String? {
+        if (fullXml.isBlank() || !RevSecurityGuards.isValidPackageName(packageName)) return null
+        val esc = Regex.escape(packageName)
+        val fullTag = Regex("""<package\b[^>]*name="$esc"[^>]*>.*?</package>""", setOf(RegexOption.DOT_MATCHES_ALL))
+        fullTag.find(fullXml)?.value?.let { return it }
+        val selfTag = Regex("""<package\b[^>]*name="$esc"[^>]*/>""")
+        return selfTag.find(fullXml)?.value
+    }
+
+    fun mergeNotificationPolicyPackageBlock(
+        fullXml: String,
+        packageName: String,
+        packageBlockXml: String
+    ): String? {
+        if (fullXml.isBlank() || packageBlockXml.isBlank() || !RevSecurityGuards.isValidPackageName(packageName)) return null
+        val esc = Regex.escape(packageName)
+        val fullTag = Regex("""<package\b[^>]*name="$esc"[^>]*>.*?</package>""", setOf(RegexOption.DOT_MATCHES_ALL))
+        fullTag.find(fullXml)?.let { m ->
+            return fullXml.replaceRange(m.range, packageBlockXml)
+        }
+        val selfTag = Regex("""<package\b[^>]*name="$esc"[^>]*/>""")
+        selfTag.find(fullXml)?.let { m ->
+            return fullXml.replaceRange(m.range, packageBlockXml)
+        }
+        val closeIdx = fullXml.lastIndexOf("</notification-policy>")
+        if (closeIdx <= 0) return null
+        return buildString {
+            append(fullXml, 0, closeIdx)
+            append('\n').append(packageBlockXml).append('\n')
+            append(fullXml, closeIdx, fullXml.length)
+        }
+    }
+
+    fun createDaemonSnapshot(
+        sourceDir: String,
+        repoDir: String,
+        excludeCache: Boolean,
+        includeGlobs: List<String>,
+        excludeGlobs: List<String>,
+        passphrase: String,
+        dryRun: Boolean,
+        callback: IRevProgressCallback?
+    ): JSONObject {
+        if (!RevSecurityGuards.isAllowedReadPath(sourceDir) || !RevSecurityGuards.isAllowedWritePath(repoDir)) {
+            return JSONObject().put("ok", false).put("code", "ERR_PATH_REJECTED").put("message", "Snapshot path outside allowed roots")
+        }
+        val src = File(sourceDir)
+        if (!src.exists() || !src.isDirectory) {
+            return JSONObject().put("ok", false).put("code", "ERR_NOT_FOUND").put("message", "Snapshot source not found: $sourceDir")
+        }
+        return runCatching {
+            val res = RevSnapshotEngine.createSnapshot(
+                sourceDir = src,
+                repoDir = File(repoDir),
+                passphrase = passphrase,
+                excludeCache = excludeCache,
+                includeGlobs = includeGlobs,
+                excludeGlobs = excludeGlobs,
+                dryRun = dryRun,
+                onProgress = { pct, item ->
+                    runCatching { callback?.onProgress(pct, "snapshot", item, 0L, 0L) }
+                }
+            )
+            JSONObject()
+                .put("ok", true)
+                .put("snapshotId", res.snapshotId)
+                .put("filesProcessed", res.filesProcessed)
+                .put("bytes", res.totalBytes)
+                .put("newChunks", res.newChunksWritten)
+                .put("reusedChunks", res.reusedChunks)
+                .put("skippedSpecial", res.skippedSpecial)
+                .put("dryRun", res.dryRun)
+                .put("warnings", JSONArray(res.warnings))
+        }.getOrElse { err ->
+            JSONObject().put("ok", false).put("code", "ERR_SNAPSHOT").put("message", err.message ?: "Snapshot failed")
+        }
+    }
+
+    fun restoreDaemonSnapshot(
+        repoDir: String,
+        snapshotId: String,
+        targetDir: String,
+        targetUid: Int,
+        targetGid: Int,
+        restoreSelinux: Boolean,
+        cleanRestore: Boolean,
+        passphrase: String
+    ): JSONObject {
+        if (!RevSecurityGuards.isAllowedReadPath(repoDir) || !RevSecurityGuards.isAllowedWritePath(targetDir)) {
+            return JSONObject().put("ok", false).put("code", "ERR_PATH_REJECTED").put("message", "Restore path outside allowed roots")
+        }
+        val isPrivateApp = targetDir.startsWith("/data/user/") || targetDir.startsWith("/data/user_de/") || targetDir.startsWith("/data/data/")
+        if (isPrivateApp && targetUid <= 0) {
+            return JSONObject().put("ok", false).put("code", "ERR_UID_NOT_FOUND").put("message", "ERR_UID_NOT_FOUND: Explicit current UID required")
+        }
+        val dst = File(targetDir)
+        return runCatching {
+            val count = RevSnapshotEngine.restoreSnapshot(
+                repoDir = File(repoDir),
+                snapshotId = snapshotId,
+                targetDir = dst,
+                passphrase = passphrase,
+                cleanRestore = cleanRestore
+            )
+            if (isPrivateApp && targetUid > 0) {
+                val uidStr = "$targetUid:${if (targetGid > 0) targetGid else targetUid}"
+                runFixedProcess(listOf("chown", "-R", uidStr, dst.absolutePath), 30)
+            }
+            if (restoreSelinux) {
+                RevPosixFs.restoreconRecursive(dst)
+            }
+            JSONObject().put("ok", true).put("entries", count)
+        }.getOrElse { err ->
+            val msg = err.message ?: "Snapshot restore failed"
+            val code = if (msg.contains("ERR_WRONG_PASSWORD") || err is javax.crypto.AEADBadTagException) "ERR_WRONG_PASSWORD" else "ERR_SNAPSHOT_RESTORE"
+            JSONObject().put("ok", false).put("code", code).put("message", msg)
+        }
+    }
+
+    fun syncDaemonMirror(
+        sourceDir: String,
+        mirrorDir: String,
+        excludeCache: Boolean,
+        includeGlobs: List<String>,
+        excludeGlobs: List<String>,
+        deleteExtraneous: Boolean,
+        dryRun: Boolean,
+        targetUid: Int,
+        targetGid: Int,
+        restoreSelinux: Boolean
+    ): JSONObject {
+        if (!RevSecurityGuards.isAllowedReadPath(sourceDir) || !RevSecurityGuards.isAllowedWritePath(mirrorDir)) {
+            return JSONObject().put("ok", false).put("code", "ERR_PATH_REJECTED").put("message", "Mirror path outside allowed roots")
+        }
+        val src = File(sourceDir)
+        if (!src.exists() || !src.isDirectory) {
+            return JSONObject().put("ok", false).put("code", "ERR_NOT_FOUND").put("message", "Mirror source not found: $sourceDir")
+        }
+        val dst = File(mirrorDir)
+        return runCatching {
+            val stats = RevMirrorEngine.syncTree(
+                sourceDir = src,
+                mirrorDir = dst,
+                excludeCache = excludeCache,
+                includeGlobs = includeGlobs,
+                excludeGlobs = excludeGlobs,
+                deleteExtraneous = deleteExtraneous,
+                dryRun = dryRun
+            )
+            val isPrivateApp = mirrorDir.startsWith("/data/user/") || mirrorDir.startsWith("/data/user_de/") || mirrorDir.startsWith("/data/data/")
+            if (!dryRun && isPrivateApp && targetUid > 0) {
+                val uidStr = "$targetUid:${if (targetGid > 0) targetGid else targetUid}"
+                runFixedProcess(listOf("chown", "-R", uidStr, dst.absolutePath), 30)
+            }
+            if (!dryRun && restoreSelinux) {
+                RevPosixFs.restoreconRecursive(dst)
+            }
+            JSONObject()
+                .put("ok", true)
+                .put("copiedFiles", stats.copiedFiles)
+                .put("skippedUnchanged", stats.skippedUnchanged)
+                .put("deletedFiles", stats.deletedFiles)
+                .put("skippedSpecial", stats.skippedSpecial)
+                .put("bytes", stats.bytesCopied)
+                .put("dryRun", stats.dryRun)
+                .put("warnings", JSONArray(stats.warnings))
+        }.getOrElse { err ->
+            JSONObject().put("ok", false).put("code", "ERR_MIRROR").put("message", err.message ?: "Mirror sync failed")
+        }
     }
 }

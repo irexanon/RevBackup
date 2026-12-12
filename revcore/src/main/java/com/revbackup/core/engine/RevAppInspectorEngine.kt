@@ -68,6 +68,7 @@ class RevAppInspectorEngine(
             val totalApkSize = (baseFile?.takeIf { it.exists() }?.length() ?: 0L) +
                 splitDirs.sumOf { File(it).takeIf { f -> f.exists() }?.length() ?: 0L }
             val installer = resolveInstallerPackage(pm, pkgInfo.packageName)
+            val sharedLibs = appInfo.sharedLibraryFiles?.toList().orEmpty()
             val backupMeta = backupCounts[pkgInfo.packageName]
 
             AppEntry(
@@ -86,7 +87,8 @@ class RevAppInspectorEngine(
                 backupCount = backupMeta?.first ?: 0,
                 latestBackupAt = backupMeta?.second,
                 sourceDir = appInfo.sourceDir.orEmpty(),
-                splitSourceDirs = splitDirs
+                splitSourceDirs = splitDirs,
+                sharedLibs = sharedLibs
             )
         }.sortedWith(compareBy<AppEntry> { it.isSystem }.thenBy { it.label.lowercase(Locale.US) })
     }

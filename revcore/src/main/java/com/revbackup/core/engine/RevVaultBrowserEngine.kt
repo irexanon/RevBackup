@@ -112,7 +112,7 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
                             note = note,
                             tags = tags,
                             encrypted = m.optBoolean("encrypted", false),
-                            locked = false,
+                            locked = File(inst, ".protectedBackup").exists() || File(inst, ".locked").exists() || m.optBoolean("locked", false),
                             verified = true,
                             items = items,
                             pinned = File(inst, ".pinned").exists(),
@@ -124,7 +124,15 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
             }
             }
         }
-        result.sortedByDescending { it.createdAt }
+        val sorted = result.sortedByDescending { it.createdAt }
+        if (packageFilter == null) {
+            runCatching { store.indexRepository.syncSnapshots(sorted) }
+        }
+        sorted
+    }
+
+    suspend fun listCachedBackups(packageFilter: String? = null): List<BackupRecord> = withContext(Dispatchers.IO) {
+        runCatching { store.indexRepository.getCachedSnapshots(packageFilter) }.getOrDefault(emptyList())
     }
 
     suspend fun setBackupPinned(ref: String, pinned: Boolean): Boolean = withContext(Dispatchers.IO) {
@@ -135,7 +143,27 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
         if (!dir.exists() || !inRoot) return@withContext false
         val marker = File(dir, ".pinned")
         if (pinned) marker.writeText("") else marker.delete()
+        runCatching { listLocalBackups(dir.parentFile?.name).firstOrNull { it.ref == dir.absolutePath }?.let { store.indexRepository.upsertSnapshot(it) } }
         appendAudit("pin-set", dir.parentFile?.name ?: dir.name, "ok", if (pinned) "Pinned backup" else "Unpinned backup", "ERR_NONE")
+        true
+    }
+
+    suspend fun setBackupLocked(ref: String, locked: Boolean): Boolean = withContext(Dispatchers.IO) {
+        val dir = File(ref)
+        val inRoot = allBackupRoots().any { root ->
+            runCatching { dir.canonicalPath.startsWith(root.canonicalPath) }.getOrDefault(false)
+        }
+        if (!dir.exists() || !inRoot) return@withContext false
+        val marker = File(dir, ".protectedBackup")
+        val legacyMarker = File(dir, ".locked")
+        if (locked) {
+            marker.writeText("locked=${nowIso()}\n")
+        } else {
+            marker.delete()
+            legacyMarker.delete()
+        }
+        runCatching { listLocalBackups(dir.parentFile?.name).firstOrNull { it.ref == dir.absolutePath }?.let { store.indexRepository.upsertSnapshot(it) } }
+        appendAudit("lock-set", dir.parentFile?.name ?: dir.name, "ok", if (locked) "Locked snapshot against deletion/pruning" else "Unlocked snapshot", "ERR_NONE")
         true
     }
 
@@ -187,8 +215,14 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
                 items = itemInfos,
                 grantedPermsCount = grantedCount,
                 encrypted = enc,
-                locked = false,
-                unlocked = true
+                locked = File(dir, ".protectedBackup").exists() || File(dir, ".locked").exists() || m.optBoolean("locked", false),
+                unlocked = true,
+                hasAccessibilityService = (m.optJSONArray("accessibility_services")?.length() ?: 0) > 0,
+                hasNotificationListener = (m.optJSONArray("notification_listeners")?.length() ?: 0) > 0,
+                hasNotificationPolicyXml = m.optString("notification_policy_xml", "").isNotBlank(),
+                sharedLibs = buildList {
+                    m.optJSONArray("shared_libs")?.let { a -> for (idx in 0 until a.length()) add(a.optString(idx)) }
+                }
             )
         }.getOrNull()
     }
@@ -204,6 +238,7 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
             put("tags", JSONArray(tags))
         }
         File(dir, "note.json").writeText(sidecar.toString(2))
+        runCatching { listLocalBackups(dir.parentFile?.name).firstOrNull { it.ref == dir.absolutePath }?.let { store.indexRepository.upsertSnapshot(it) } }
         appendAudit("note-set", dir.parentFile?.name ?: dir.name, "ok", "Updated note/tags", "ERR_NONE")
         true
     }

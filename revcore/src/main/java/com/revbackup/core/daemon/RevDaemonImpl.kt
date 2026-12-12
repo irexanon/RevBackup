@@ -160,6 +160,16 @@ class RevDaemonImpl(
         excludeCache: Boolean,
         passphrase: String,
         callback: IRevProgressCallback?
+    ): String = packDirectoryFiltered(sourceDir, outArchivePath, excludeCache, emptyArray(), emptyArray(), passphrase, callback)
+
+    override fun packDirectoryFiltered(
+        sourceDir: String,
+        outArchivePath: String,
+        excludeCache: Boolean,
+        includeGlobs: Array<out String>?,
+        excludeGlobs: Array<out String>?,
+        passphrase: String,
+        callback: IRevProgressCallback?
     ): String {
         enforceCallerAuthorized()
         if (!RevSecurityGuards.isAllowedReadPath(sourceDir) || !RevSecurityGuards.isAllowedWritePath(outArchivePath)) {
@@ -171,7 +181,7 @@ class RevDaemonImpl(
         }
         return runCatching {
             val stats = RevArchiveEngine.packTreesToArchive(
-                sources = listOf(RevArchiveEngine.TreeSource(src, "", excludeCache)),
+                sources = listOf(RevArchiveEngine.TreeSource(src, "", excludeCache, includeGlobs?.toList().orEmpty(), excludeGlobs?.toList().orEmpty())),
                 outArchiveFile = File(outArchivePath),
                 passphrase = passphrase,
                 onProgress = { pct, item, done, total ->
@@ -238,6 +248,20 @@ class RevDaemonImpl(
         excludeCache: Boolean,
         passphrase: String,
         callback: IRevProgressCallback?
+    ): String = backupAppDataTreeFiltered(
+        packageName, sourceDataDir, sourceDeDataDir, outArchivePath, excludeCache, emptyArray(), emptyArray(), passphrase, callback
+    )
+
+    override fun backupAppDataTreeFiltered(
+        packageName: String,
+        sourceDataDir: String,
+        sourceDeDataDir: String,
+        outArchivePath: String,
+        excludeCache: Boolean,
+        includeGlobs: Array<out String>?,
+        excludeGlobs: Array<out String>?,
+        passphrase: String,
+        callback: IRevProgressCallback?
     ): String {
         enforceCallerAuthorized()
         if (!RevSecurityGuards.isValidPackageName(packageName)) {
@@ -253,7 +277,7 @@ class RevDaemonImpl(
             }
             val ceDir = File(sourceDataDir)
             if (ceDir.exists() && ceDir.isDirectory) {
-                sources.add(RevArchiveEngine.TreeSource(ceDir, "ce", excludeCache))
+                sources.add(RevArchiveEngine.TreeSource(ceDir, "ce", excludeCache, includeGlobs?.toList().orEmpty(), excludeGlobs?.toList().orEmpty()))
             }
         }
         if (sourceDeDataDir.isNotBlank()) {
@@ -262,7 +286,7 @@ class RevDaemonImpl(
             }
             val deDir = File(sourceDeDataDir)
             if (deDir.exists() && deDir.isDirectory) {
-                sources.add(RevArchiveEngine.TreeSource(deDir, "de", excludeCache))
+                sources.add(RevArchiveEngine.TreeSource(deDir, "de", excludeCache, includeGlobs?.toList().orEmpty(), excludeGlobs?.toList().orEmpty()))
             }
         }
         if (sources.isEmpty()) {
@@ -571,6 +595,93 @@ class RevDaemonImpl(
     override fun runRclone(configPath: String, args: Array<out String>?, timeoutSec: Int): String {
         enforceCallerAuthorized()
         return RevDaemonSystemOps.runRclone(configPath, args?.toList().orEmpty(), timeoutSec).toString()
+    }
+
+
+    override fun backupAdbSubtree(
+        adbSourcePath: String,
+        outArchivePath: String,
+        passphrase: String,
+        callback: IRevProgressCallback?
+    ): String {
+        enforceCallerAuthorized()
+        return RevDaemonSystemOps.backupAdbSubtree(adbSourcePath, outArchivePath, passphrase, callback).toString()
+    }
+
+    override fun restoreAdbSubtree(
+        archivePath: String,
+        adbTargetPath: String,
+        passphrase: String,
+        callback: IRevProgressCallback?
+    ): String {
+        enforceCallerAuthorized()
+        return RevDaemonSystemOps.restoreAdbSubtree(archivePath, adbTargetPath, passphrase, callback).toString()
+    }
+
+    override fun readNotificationPolicyXml(): String {
+        enforceCallerAuthorized()
+        return RevDaemonSystemOps.readNotificationPolicyXml()
+    }
+
+    override fun writeNotificationPolicyPackage(packageName: String, packageBlockXml: String): Boolean {
+        enforceCallerAuthorized()
+        return RevDaemonSystemOps.writeNotificationPolicyPackage(packageName, packageBlockXml)
+    }
+
+    override fun createDaemonSnapshot(
+        sourceDir: String,
+        repoDir: String,
+        excludeCache: Boolean,
+        includeGlobs: Array<out String>?,
+        excludeGlobs: Array<out String>?,
+        passphrase: String,
+        dryRun: Boolean,
+        callback: IRevProgressCallback?
+    ): String {
+        enforceCallerAuthorized()
+        return RevDaemonSystemOps.createDaemonSnapshot(
+            sourceDir, repoDir, excludeCache,
+            includeGlobs?.toList().orEmpty(),
+            excludeGlobs?.toList().orEmpty(),
+            passphrase, dryRun, callback
+        ).toString()
+    }
+
+    override fun restoreDaemonSnapshot(
+        repoDir: String,
+        snapshotId: String,
+        targetDir: String,
+        targetUid: Int,
+        targetGid: Int,
+        restoreSelinux: Boolean,
+        cleanRestore: Boolean,
+        passphrase: String
+    ): String {
+        enforceCallerAuthorized()
+        return RevDaemonSystemOps.restoreDaemonSnapshot(
+            repoDir, snapshotId, targetDir, targetUid, targetGid, restoreSelinux, cleanRestore, passphrase
+        ).toString()
+    }
+
+    override fun syncDaemonMirror(
+        sourceDir: String,
+        mirrorDir: String,
+        excludeCache: Boolean,
+        includeGlobs: Array<out String>?,
+        excludeGlobs: Array<out String>?,
+        deleteExtraneous: Boolean,
+        dryRun: Boolean,
+        targetUid: Int,
+        targetGid: Int,
+        restoreSelinux: Boolean
+    ): String {
+        enforceCallerAuthorized()
+        return RevDaemonSystemOps.syncDaemonMirror(
+            sourceDir, mirrorDir, excludeCache,
+            includeGlobs?.toList().orEmpty(),
+            excludeGlobs?.toList().orEmpty(),
+            deleteExtraneous, dryRun, targetUid, targetGid, restoreSelinux
+        ).toString()
     }
 
     private fun errorJson(code: String, message: String): String =

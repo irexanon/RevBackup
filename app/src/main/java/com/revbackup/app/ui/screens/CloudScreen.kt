@@ -62,7 +62,12 @@ fun CloudScreen(
     autoCloudUpload: Boolean = false,
     autoCloudWifiOnly: Boolean = true,
     onToggleAutoCloudUpload: (Boolean) -> Unit = {},
-    onToggleAutoCloudWifiOnly: (Boolean) -> Unit = {}
+    onToggleAutoCloudWifiOnly: (Boolean) -> Unit = {},
+    onRunCloudDiagnostics: (String) -> Unit = {},
+    onClearCloudDiagnostics: () -> Unit = {},
+    onScanCloudOrphans: (String) -> Unit = {},
+    onDeleteCloudOrphans: (String, List<CloudOrphanEntry>) -> Unit = { _, _ -> },
+    onClearCloudOrphans: () -> Unit = {}
 ) {
     val vault = LocalVaultColors.current
     val cs = MaterialTheme.colorScheme
@@ -440,6 +445,34 @@ fun CloudScreen(
                                             Text("Browse", style = MaterialTheme.typography.labelMedium)
                                         }
                                     }
+                                    if (dest.type in listOf("webdav", "saf", "rclone", "gdrive", "drive", "s3")) {
+                                        IconButton(
+                                            onClick = { onRunCloudDiagnostics(dest.id) },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("cloud_diagnose_${dest.id}")
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.HealthAndSafety,
+                                                contentDescription = "Diagnose ${dest.name}",
+                                                tint = cs.primary,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onScanCloudOrphans(dest.id) },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("cloud_scan_orphans_${dest.id}")
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.CleaningServices,
+                                                contentDescription = "Clean orphans on ${dest.name}",
+                                                tint = cs.secondary,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
                                     Spacer(Modifier.weight(1f))
                                     if (dest.type.lowercase() in listOf("webdav", "sftp", "smb", "ftp", "rsync", "restic")) {
                                         IconButton(
@@ -456,6 +489,127 @@ fun CloudScreen(
                                         Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove ${dest.name}", tint = vault.danger, modifier = Modifier.size(20.dp))
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            state.diagnosticReport?.let { report ->
+                item {
+                    val isHealthy = report.reachable && report.authenticated
+                    val destLabel = state.destinations.firstOrNull { it.id == report.destId }?.name ?: report.destId
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = if (isHealthy) cs.secondaryContainer.copy(alpha = 0.6f) else cs.errorContainer.copy(alpha = 0.65f),
+                        modifier = Modifier.fillMaxWidth().testTag("cloud_diagnostics_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Diagnostics: $destLabel (${report.latencyMs} ms)",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = cs.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(onClick = onClearCloudDiagnostics) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Dismiss diagnostics")
+                                }
+                            }
+                            Text(
+                                text = "${report.protocol.uppercase()} · Reachable: ${if (report.reachable) "Yes" else "No"} · Auth: ${if (report.authenticated) "OK" else "Failed"}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant
+                            )
+                            if (report.serverBanner.isNotBlank()) {
+                                Text(
+                                    text = "Server: ${report.serverBanner}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.onSurfaceVariant
+                                )
+                            }
+                            if (report.detail.isNotBlank()) {
+                                Text(
+                                    text = report.detail,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (state.cloudOrphans.isNotEmpty()) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = cs.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth().testTag("cloud_orphans_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Cloud orphans (${state.cloudOrphans.size})",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = cs.onSurface
+                                )
+                                IconButton(onClick = onClearCloudOrphans) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Close orphan cleaner")
+                                }
+                            }
+                            state.cloudOrphans.take(8).forEach { orphan ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = orphan.remoteRef,
+                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = orphan.reason,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = cs.onSurfaceVariant
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onDeleteCloudOrphans(orphan.destId, listOf(orphan)) },
+                                        modifier = Modifier.minimumInteractiveComponentSize()
+                                    ) {
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete ${orphan.remoteRef}", tint = vault.danger)
+                                    }
+                                }
+                            }
+                            Button(
+                                onClick = {
+                                    val destId = state.orphanScanDestId.ifBlank { state.cloudOrphans.first().destId }
+                                    onDeleteCloudOrphans(destId, state.cloudOrphans)
+                                },
+                                shape = CircleShape,
+                                modifier = Modifier.fillMaxWidth().testTag("cloud_clean_all_orphans_btn")
+                            ) {
+                                Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Clean all ${state.cloudOrphans.size} orphan(s)")
                             }
                         }
                     }

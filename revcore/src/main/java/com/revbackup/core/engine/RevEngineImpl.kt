@@ -14,7 +14,10 @@ import com.revbackup.core.installer.ApkBundleImporter
 import com.revbackup.core.installer.LocalPackageInstaller
 import com.revbackup.core.model.*
 import com.revbackup.core.phonedata.RevPhoneDataEngine
+import com.revbackup.core.crypto.RevVaultCrypto
+import com.revbackup.core.index.ScheduleNoticeEntity
 import com.revbackup.core.privilege.PrivilegeResolver
+import kotlinx.coroutines.flow.Flow
 import com.revbackup.core.privilege.RootShell
 import com.revbackup.core.privilege.ShizukuBridge
 import com.revbackup.core.system.RevSystemManager
@@ -170,7 +173,9 @@ internal class RevEngineImpl(private val env: EngineEnvironment) : RevEngine, Re
                 engineDirectory = store.stateDir.absolutePath,
                 tools = tools,
                 users = users,
-                hasVdModuleInstalled = rooted && File("/data/adb/modules/revbackup").exists()
+                hasVdModuleInstalled = rooted && File("/data/adb/modules/revbackup").exists(),
+                hasAllFilesAccess = store.hasAllFilesAccess(),
+                kdfAlgorithm = RevVaultCrypto.activeKdfAlgorithm().label
             )
             _overview.value = result
             result
@@ -205,7 +210,9 @@ internal class RevEngineImpl(private val env: EngineEnvironment) : RevEngine, Re
                     userId = userId
                 )
             }
-        (installed + uninstalledFromBackups).sortedBy { it.label.lowercase() } to backups
+        val combined = (installed + uninstalledFromBackups).sortedBy { it.label.lowercase() }
+        runCatching { store.indexRepository.syncApps(userId, combined) }
+        combined to backups
     }
 
     override suspend fun listApps(userId: Int): RevResult<Pair<List<AppEntry>, List<BackupRecord>>> =
@@ -227,7 +234,7 @@ internal class RevEngineImpl(private val env: EngineEnvironment) : RevEngine, Re
             is EngineBackupRequest.SpecialPhoneData ->
                 specialCoordinator.startSpecialBackup(request.categories, request.password, request.destId, request.wallpaperPickUri, request.portableJson)
             is EngineBackupRequest.LocalPath ->
-                specialCoordinator.startPathBackup(request.sourcePath, request.compression, request.password, request.destId)
+                specialCoordinator.startPathBackup(request.sourcePath, request.compression, request.password, request.destId, request.mode, request.dryRun)
             is EngineBackupRequest.SafTree ->
                 specialCoordinator.startSafPathBackup(request.treeUri, request.password, request.destId)
             is EngineBackupRequest.AdbTree ->
@@ -324,8 +331,15 @@ internal class RevEngineImpl(private val env: EngineEnvironment) : RevEngine, Re
     override suspend fun setBackupNote(ref: String, note: String, tags: List<String>): RevResult<Boolean> =
         RevResult.catching { browser.updateBackupNote(ref, note, tags) }
 
+    override fun observeCachedBackups(): Flow<List<BackupRecord>> = store.indexRepository.snapshotsFlow
+
+    override fun observeScheduleNotices(): Flow<List<ScheduleNoticeEntity>> = store.indexRepository.noticesFlow
+
     override suspend fun setBackupPinned(ref: String, pinned: Boolean): RevResult<Boolean> =
         RevResult.catching { browser.setBackupPinned(ref, pinned) }
+
+    override suspend fun setBackupLocked(ref: String, locked: Boolean): RevResult<Boolean> =
+        RevResult.catching { browser.setBackupLocked(ref, locked) }
 
     override suspend fun deleteBackup(ref: String): RevResult<Boolean> = RevResult.catching {
         val ok = appEngine.deleteBackup(ref)

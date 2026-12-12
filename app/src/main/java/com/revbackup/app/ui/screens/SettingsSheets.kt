@@ -33,12 +33,15 @@ fun AppBackupRulesSheet(
     onUpdateConfig: ((AppEngineConfig) -> AppEngineConfig) -> Unit,
     onSavePreset: (String, List<String>) -> Unit,
     onDeletePreset: (String) -> Unit,
+    onSaveProfile: (BackupConfigProfile) -> Unit = {},
+    onDeleteProfile: (String) -> Unit = {},
     onOpenSpoofPkgDialog: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val vault = LocalVaultColors.current
     var newPresetName by remember { mutableStateOf("") }
     var newPresetItems by remember { mutableStateOf(setOf("apk", "data", "permissions")) }
+    var newProfileName by remember { mutableStateOf("") }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -100,6 +103,87 @@ fun AppBackupRulesSheet(
                                     label = { Text(lbl) }
                                 )
                             }
+                        }
+                    }
+                }
+            }
+
+            // Reusable Backup Config Profiles (mode + compression + encryption + retention)
+            item {
+                VaultCard(contentPadding = PaddingValues(16.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Reusable backup profiles", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Save current mode (${config.defaultBackupMode}), compression (${config.compression}), retention (${config.autoBackupKeep}), and encryption as a named profile.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        config.backupProfiles.forEach { prof ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(prof.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        "${prof.mode} · ${prof.compression} · keep ${prof.keepCount}${if (prof.encryptData) " · encrypted" else ""}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        onUpdateConfig {
+                                            it.copy(
+                                                defaultBackupMode = prof.mode,
+                                                compression = prof.compression,
+                                                autoBackupKeep = prof.keepCount,
+                                                encryptDataDefault = prof.encryptData
+                                            )
+                                        }
+                                    }
+                                ) { Text("Apply") }
+                                IconButton(onClick = { onDeleteProfile(prof.id) }) {
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete profile", tint = vault.danger)
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = newProfileName,
+                                onValueChange = { newProfileName = it },
+                                label = { Text("Profile name") },
+                                placeholder = { Text("e.g. Nightly Snapshot") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.weight(1f).testTag("backup_profile_name_input")
+                            )
+                            FilledTonalButton(
+                                onClick = {
+                                    val clean = newProfileName.trim()
+                                    if (clean.isNotBlank()) {
+                                        onSaveProfile(
+                                            BackupConfigProfile(
+                                                id = "prof_${System.currentTimeMillis()}",
+                                                name = clean,
+                                                mode = config.defaultBackupMode,
+                                                compression = config.compression,
+                                                items = newPresetItems.toList(),
+                                                keepCount = config.autoBackupKeep,
+                                                encryptData = config.encryptDataDefault
+                                            )
+                                        )
+                                        newProfileName = ""
+                                    }
+                                },
+                                enabled = newProfileName.isNotBlank(),
+                                modifier = Modifier.testTag("save_backup_profile_btn")
+                            ) { Text("Save") }
                         }
                     }
                 }

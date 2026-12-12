@@ -33,10 +33,6 @@ class ScheduleWorker(
         val status = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
         val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
         val tempTenths = batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 300) ?: 300
-        if (tempTenths >= 440) {
-            runCatching { ExactScheduleAlarmScheduler.syncNextExactAlarm(applicationContext) }
-            return Result.success()
-        }
 
         val cm = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val caps = cm.getNetworkCapabilities(cm.activeNetwork)
@@ -48,7 +44,8 @@ class ScheduleWorker(
             isCharging = isCharging,
             isOnWifi = onWifi,
             batteryPercent = batteryPct,
-            trigger = "worker"
+            trigger = "worker",
+            tempTenthsC = tempTenths
         )
         engine.awaitRunningOperations(timeoutMs = 180_000L)
         runCatching { ExactScheduleAlarmScheduler.syncNextExactAlarm(applicationContext) }

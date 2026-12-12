@@ -39,7 +39,9 @@ data class EnvironmentOverview(
     val engineDirectory: String = "",
     val tools: List<ToolBinaryStatus> = emptyList(),
     val users: List<AndroidUser> = listOf(AndroidUser(0, "Owner (User 0)")),
-    val hasVdModuleInstalled: Boolean = false
+    val hasVdModuleInstalled: Boolean = false,
+    val hasAllFilesAccess: Boolean = false,
+    val kdfAlgorithm: String = "Argon2id"
 )
 
 enum class BackupItemType(val apiKey: String, val label: String, val requiresRoot: Boolean) {
@@ -98,7 +100,8 @@ data class AppEntry(
     val latestBackupAt: String? = null,
     val sourceDir: String = "",
     val splitSourceDirs: List<String> = emptyList(),
-    val isInstalled: Boolean = true
+    val isInstalled: Boolean = true,
+    val sharedLibs: List<String> = emptyList()
 )
 
 data class AppSizeBreakdown(
@@ -152,7 +155,9 @@ data class BackupRequest(
     val note: String = "",
     val skipIfUnchanged: Boolean = false,
     val includeGlobs: List<String> = emptyList(),
-    val excludeGlobs: List<String> = emptyList()
+    val excludeGlobs: List<String> = emptyList(),
+    val maxSizeMb: Int = 0,
+    val profileId: String = ""
 )
 
 data class RestoreRequest(
@@ -372,7 +377,11 @@ data class ScheduleJob(
     val minBattery: Int = 20,
     val days: List<Int> = listOf(0, 1, 2, 3, 4, 5, 6),
     val enabled: Boolean = true,
-    val lastRun: String = ""
+    val lastRun: String = "",
+    val lastRunStatus: String = "",
+    val lastBlockReason: String = "",
+    val consecutiveFailures: Int = 0,
+    val nextRunAtMs: Long = 0L
 )
 
 data class AuditLogEntry(
@@ -411,6 +420,8 @@ data class AppEngineConfig(
     val favoritePackages: Set<String> = emptySet(),
     val appIncludeGlobs: Map<String, List<String>> = emptyMap(),
     val appExcludeGlobs: Map<String, List<String>> = emptyMap(),
+    val appMaxSizeMb: Map<String, Int> = emptyMap(),
+    val backupProfiles: List<BackupConfigProfile> = emptyList(),
     val backupsDir: String = "/sdcard/RevBackup"
 )
 
@@ -441,7 +452,11 @@ data class BackupDetailInfo(
     val hasSsaid: Boolean = false,
     val encrypted: Boolean = false,
     val locked: Boolean = false,
-    val unlocked: Boolean = true
+    val unlocked: Boolean = true,
+    val hasAccessibilityService: Boolean = false,
+    val hasNotificationListener: Boolean = false,
+    val hasNotificationPolicyXml: Boolean = false,
+    val sharedLibs: List<String> = emptyList()
 )
 
 data class PassphraseStatus(
@@ -567,4 +582,46 @@ data class AppFilterCriteria(
     val labelFilter: String = "",
     val favoritesOnly: Boolean = false,
     val searchQuery: String = ""
+)
+
+data class BackupConfigProfile(
+    val id: String,
+    val name: String,
+    val mode: String = "full",
+    val compression: String = "zstd:10",
+    val items: List<String> = listOf("apk", "data", "permissions"),
+    val keepCount: Int = 5,
+    val encryptData: Boolean = false,
+    val includeGlobs: List<String> = emptyList(),
+    val excludeGlobs: List<String> = emptyList(),
+    val maxSizeMb: Int = 0,
+    val cleanRestore: Boolean = false
+)
+
+data class CloudOrphanEntry(
+    val destId: String,
+    val remoteRef: String,
+    val packageName: String,
+    val timestampVersion: String,
+    val reason: String
+)
+
+data class CloudDiagnosticReport(
+    val destId: String,
+    val reachable: Boolean,
+    val authenticated: Boolean,
+    val latencyMs: Long,
+    val protocol: String,
+    val serverBanner: String = "",
+    val detail: String = ""
+)
+
+data class FolderIncrementalChainResult(
+    val ref: String,
+    val isDelta: Boolean,
+    val baseRef: String,
+    val changedFiles: Int,
+    val unchangedSkipped: Int,
+    val deletedTracked: Int,
+    val sizeBytes: Long
 )

@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.net.Uri
 import com.revbackup.core.engine.BackupPlan
 import com.revbackup.core.model.*
+import com.revbackup.core.index.ScheduleNoticeEntity
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import java.io.File
 
@@ -52,7 +54,10 @@ interface RevVaultFacade {
     suspend fun estimateAppSizes(app: AppEntry): RevResult<AppSizeBreakdown>
     suspend fun loadBackupDetailInfo(ref: String, passphrase: String = ""): RevResult<BackupDetailInfo>
     suspend fun setBackupNote(ref: String, note: String, tags: List<String>): RevResult<Boolean>
+    fun observeCachedBackups(): Flow<List<BackupRecord>>
+    fun observeScheduleNotices(): Flow<List<ScheduleNoticeEntity>>
     suspend fun setBackupPinned(ref: String, pinned: Boolean): RevResult<Boolean>
+    suspend fun setBackupLocked(ref: String, locked: Boolean): RevResult<Boolean>
     suspend fun deleteBackup(ref: String): RevResult<Boolean>
     suspend fun prunePackage(packageName: String, keep: Int): RevResult<String>
     suspend fun exportBackupBundle(ref: String): RevResult<File>
@@ -93,6 +98,9 @@ interface RevCloudFacade {
     suspend fun addDestination(dest: DestinationConfig, password: String): RevResult<String>
     suspend fun testDestination(id: String): RevResult<String>
     suspend fun deleteDestination(id: String): RevResult<Boolean>
+    suspend fun runCloudDiagnostics(destId: String): RevResult<CloudDiagnosticReport>
+    suspend fun scanCloudOrphans(destId: String, localBackups: List<BackupRecord> = emptyList(), keepPerPackage: Int = 5): RevResult<List<CloudOrphanEntry>>
+    suspend fun deleteCloudOrphans(destId: String, orphans: List<CloudOrphanEntry>): RevResult<Int>
 
     suspend fun loadRcloneRemotes(): RevResult<List<RcloneRemoteConfig>>
     suspend fun addRcloneRemote(
@@ -154,6 +162,8 @@ interface RevSystemFacade {
     suspend fun saveConfig(config: AppEngineConfig): RevResult<Boolean>
     suspend fun setAppDefaultItems(packageName: String, items: List<String>): RevResult<AppEngineConfig>
     suspend fun toggleExcludedPackage(packageName: String): RevResult<AppEngineConfig>
+    suspend fun saveBackupProfile(profile: BackupConfigProfile): RevResult<AppEngineConfig>
+    suspend fun deleteBackupProfile(profileId: String): RevResult<AppEngineConfig>
     suspend fun generateAgeKeypair(): RevResult<String>
     suspend fun exportEncryptedConfig(passphrase: String): RevResult<String>
     suspend fun listConfigExports(): RevResult<List<ConfigExportEntry>>
@@ -185,7 +195,8 @@ interface RevScheduleFacade {
         isCharging: Boolean = false,
         isOnWifi: Boolean = false,
         batteryPercent: Int = 100,
-        trigger: String = "manual"
+        trigger: String = "manual",
+        tempTenthsC: Int = 300
     ): RevResult<ScheduleTickSummary>
 }
 

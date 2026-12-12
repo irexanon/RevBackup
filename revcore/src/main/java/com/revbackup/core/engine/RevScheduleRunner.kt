@@ -10,6 +10,7 @@ import android.os.Build
 import com.revbackup.core.api.EngineEnvironment
 import com.revbackup.core.api.RevResult
 import com.revbackup.core.api.RevScheduleFacade
+import com.revbackup.core.api.SchedulePlannerMath
 import com.revbackup.core.api.ScheduleTickSummary
 import com.revbackup.core.model.*
 import com.revbackup.core.phonedata.RevPhoneDataEngine
@@ -52,7 +53,8 @@ internal class RevScheduleRunner(
         RevResult.catching { store.readSchedules() }
 
     override suspend fun saveSchedule(job: ScheduleJob): RevResult<String> = RevResult.catching {
-        store.saveSchedule(job)
+        val nextAt = SchedulePlannerMath.nextTriggerTimeMillis(job) ?: 0L
+        store.saveSchedule(job.copy(nextRunAtMs = nextAt))
         "Saved schedule '${job.name}'"
     }
 
@@ -111,7 +113,8 @@ internal class RevScheduleRunner(
         isCharging: Boolean,
         isOnWifi: Boolean,
         batteryPercent: Int,
-        trigger: String
+        trigger: String,
+        tempTenthsC: Int
     ): RevResult<ScheduleTickSummary> = RevResult.catching {
         val autoBackedUp = checkNewInstalledPackages()
         val enabled = store.readSchedules().filter { it.enabled && it.action == "backup" }
@@ -123,26 +126,53 @@ internal class RevScheduleRunner(
             return@catching ScheduleTickSummary(1, 1, 0, autoBackedUp, msg)
         }
 
+        val cfg = store.readConfig()
         val nowCal = Calendar.getInstance()
+        val nowMs = nowCal.timeInMillis
         val dayOfWeek = nowCal.get(Calendar.DAY_OF_WEEK) - 1
         var ran = 0
         var skipped = 0
 
         for (job in enabled) {
+            val retryDue = SchedulePlannerMath.isRetryDue(job, nowMs)
             val dayMatches = job.days.isEmpty() || job.days.contains(dayOfWeek)
-            if (!dayMatches || !isScheduleDue(job, nowCal)) continue
+            if (!retryDue && (!dayMatches || !isScheduleDue(job, nowCal))) continue
 
-            val gateFail = when {
-                job.requireWifi && !isOnWifi -> "waiting for Wi-Fi"
-                job.requireCharging && !isCharging -> "waiting for charger"
-                batteryPercent < job.minBattery -> "battery below ${job.minBattery}%"
+            val blockPair: Pair<String, String>? = when {
+                cfg.thermalThrottle && tempTenthsC >= 440 ->
+                    SchedulePlannerMath.BLOCK_HOT_DEVICE to "Device temperature ${tempTenthsC / 10.0}°C exceeds safe backup threshold"
+                job.requireWifi && !isOnWifi ->
+                    SchedulePlannerMath.BLOCK_NO_WIFI to "Waiting for Wi-Fi connection"
+                job.requireCharging && !isCharging ->
+                    SchedulePlannerMath.BLOCK_NOT_CHARGING to "Waiting for charger"
+                batteryPercent < job.minBattery ->
+                    SchedulePlannerMath.BLOCK_LOW_BATTERY to "Battery $batteryPercent% below ${job.minBattery}% minimum"
                 else -> null
             }
-            if (gateFail != null) {
-                store.appendAudit("scheduler-gated", job.name, "skipped", "Deferred ($gateFail)", "ERR_GATED")
+            if (blockPair != null) {
+                val (blockCode, detail) = blockPair
+                val nextAt = SchedulePlannerMath.nextTriggerTimeMillis(job, nowMs) ?: 0L
+                store.saveSchedule(
+                    job.copy(
+                        lastRunStatus = "blocked",
+                        lastBlockReason = blockCode,
+                        nextRunAtMs = nextAt
+                    )
+                )
+                runCatching {
+                    store.indexRepository.recordScheduleNotice(
+                        scheduleId = job.id,
+                        title = job.name,
+                        status = "blocked",
+                        blockReason = blockCode,
+                        detail = detail
+                    )
+                }
+                store.appendAudit("scheduler-gated", job.name, "skipped", "Deferred ($blockCode: $detail)", "ERR_GATED")
                 skipped++
                 continue
             }
+
             val startedAt = System.currentTimeMillis()
             var attempts = 0
             var lastErr: Throwable? = null
@@ -158,12 +188,57 @@ internal class RevScheduleRunner(
                 }
             }
             val durationMs = System.currentTimeMillis() - startedAt
+            val nowIsoStr = store.nowIso()
+            if (succeeded) {
+                val updated = job.copy(
+                    lastRun = nowIsoStr,
+                    lastRunStatus = "ok",
+                    lastBlockReason = "",
+                    consecutiveFailures = 0
+                )
+                val nextAt = SchedulePlannerMath.nextTriggerTimeMillis(updated, System.currentTimeMillis()) ?: 0L
+                store.saveSchedule(updated.copy(nextRunAtMs = nextAt))
+                runCatching {
+                    store.indexRepository.recordScheduleNotice(
+                        scheduleId = job.id,
+                        title = job.name,
+                        status = "ok",
+                        blockReason = "",
+                        detail = "Completed in ${durationMs}ms (attempt $attempts)"
+                    )
+                }
+                ran++
+            } else {
+                val fails = job.consecutiveFailures + 1
+                val retryPending = fails < SchedulePlannerMath.MAX_RETRY_ATTEMPTS
+                val status = if (retryPending) "retry_pending" else "failed"
+                val updated = job.copy(
+                    lastRun = nowIsoStr,
+                    lastRunStatus = status,
+                    lastBlockReason = lastErr?.message.orEmpty().take(120),
+                    consecutiveFailures = fails
+                )
+                val nextAt = SchedulePlannerMath.nextTriggerTimeMillis(updated, System.currentTimeMillis()) ?: 0L
+                store.saveSchedule(updated.copy(nextRunAtMs = nextAt))
+                runCatching {
+                    store.indexRepository.recordScheduleNotice(
+                        scheduleId = job.id,
+                        title = job.name,
+                        status = status,
+                        blockReason = lastErr?.message.orEmpty().take(80),
+                        detail = if (retryPending) "Retry $fails/${SchedulePlannerMath.MAX_RETRY_ATTEMPTS} scheduled in 15m"
+                        else "Failed after $fails attempts"
+                    )
+                }
+                store.appendAudit("schedule-fail", job.name, "error", lastErr?.message ?: "Scheduled run failed", "ERR_SCHEDULE_FAIL")
+                skipped++
+            }
             store.appendScheduleRun(
                 ScheduleRunRecord(
                     id = "run-${UUID.randomUUID().toString().take(8)}",
                     scheduleId = job.id,
                     scheduleName = job.name,
-                    timestamp = store.nowIso(),
+                    timestamp = nowIsoStr,
                     status = if (succeeded) "ok" else "failed",
                     attempts = attempts,
                     succeededCount = if (succeeded) 1 else 0,
@@ -173,7 +248,6 @@ internal class RevScheduleRunner(
                     else "Failed after $attempts attempt(s): ${lastErr?.message.orEmpty()}"
                 )
             )
-            if (succeeded) ran++ else skipped++
         }
         ScheduleTickSummary(
             evaluatedCount = enabled.size,

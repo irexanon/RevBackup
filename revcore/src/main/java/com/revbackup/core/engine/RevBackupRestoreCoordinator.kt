@@ -125,7 +125,7 @@ internal class RevBackupRestoreCoordinator(
             val needsPrivileged = request.items.any {
                 it == BackupItemType.DATA || it == BackupItemType.DATA_DE ||
                     it == BackupItemType.PERMISSIONS || it == BackupItemType.SSAID
-            } || request.compression == CompressionCodec.ZSTD
+            } || request.compression == CompressionCodec.ZSTD || request.mode != BackupMode.FULL || request.dryRun
             val progressCb: (Int, String, String) -> Unit = { pct, phase, item ->
                 tracker.upsertOp(
                     OperationProgress(opid = opid, title = title, type = "backup", percent = pct, phase = phase, item = item)

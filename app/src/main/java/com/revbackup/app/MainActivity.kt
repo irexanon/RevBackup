@@ -479,6 +479,8 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                                     onStartRestore = vm::startSingleRestore,
                                     onToggleExclude = { vm.toggleExcludeApp(app.packageName) },
                                     onTogglePin = vm::toggleBackupPinned,
+                                    onToggleLock = vm::toggleBackupLocked,
+                                    onSaveAppBackupRules = vm::saveAppBackupRules,
                                     onInspectBackup = vm::inspectBackupDetails,
                                     onClearInspectedBackup = vm::clearInspectedBackupDetails,
                                     onSaveAppDefaultItems = vm::saveAppDefaultItems,
@@ -959,10 +961,16 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                                                         autoCloudUpload = uiPrefs.autoCloudUpload,
                                                         autoCloudWifiOnly = uiPrefs.autoCloudWifiOnly,
                                                         onToggleAutoCloudUpload = vm::setAutoCloudUpload,
-                                                        onToggleAutoCloudWifiOnly = vm::setAutoCloudWifiOnly
+                                                        onToggleAutoCloudWifiOnly = vm::setAutoCloudWifiOnly,
+                                                        onRunCloudDiagnostics = vm::runCloudDiagnostics,
+                                                        onClearCloudDiagnostics = vm::clearCloudDiagnostics,
+                                                        onScanCloudOrphans = vm::scanCloudOrphans,
+                                                        onDeleteCloudOrphans = vm::deleteCloudOrphans,
+                                                        onClearCloudOrphans = vm::clearCloudOrphans
                                                     )
                                                     2 -> SchedulesScreen(
                                                         schedules = automateState.schedules,
+                                                        scheduleNotices = automateState.scheduleNotices,
                                                         destinations = cloudState.destinations,
                                                         installedApps = appsState.apps,
                                                         appTags = uiPrefs.appTags,
@@ -1007,6 +1015,8 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                                                         onSetNotificationSounds = vm::setNotificationSounds,
                                                         onSaveBackupPreset = vm::saveBackupPreset,
                                                         onDeleteBackupPreset = vm::deleteBackupPreset,
+                                                        onSaveBackupConfigProfile = vm::saveBackupConfigProfile,
+                                                        onDeleteBackupConfigProfile = vm::deleteBackupConfigProfile,
                                                         onUpdateMessagesSettings = vm::updateMessagesBackupSettings,
                                                         onUpdateCallLogsSettings = vm::updateCallLogsBackupSettings,
                                                         onUpdateFolderSettings = vm::updateFolderBackupSettings,

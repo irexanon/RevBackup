@@ -369,4 +369,115 @@ internal class RevCloudCoordinator(
         tracker.runningJobs[opid] = job
         return opid
     }
+
+    override suspend fun runCloudDiagnostics(destId: String): RevResult<CloudDiagnosticReport> = RevResult.catching {
+        val dest = store.readDestinations().firstOrNull { it.id == destId }
+            ?: return RevResult.Err(RevError.NotFound("Destination not found"))
+        val started = System.currentTimeMillis()
+        when (dest.type) {
+            "local" -> {
+                val root = store.backupsRoot
+                val ok = root.exists() && root.canWrite()
+                CloudDiagnosticReport(
+                    destId = dest.id,
+                    reachable = ok,
+                    authenticated = ok,
+                    latencyMs = System.currentTimeMillis() - started,
+                    protocol = "Local Filesystem",
+                    detail = if (ok) "Writable at ${root.absolutePath}" else "Local vault not writable"
+                )
+            }
+            "webdav", "saf" -> webDavClient.diagnoseConnection(dest, store.readDestinationPassword(destId))
+            "telegram" -> {
+                val res = telegramClient.testConnection()
+                CloudDiagnosticReport(
+                    destId = dest.id,
+                    reachable = res.isSuccess,
+                    authenticated = res.isSuccess,
+                    latencyMs = System.currentTimeMillis() - started,
+                    protocol = "Telegram Bot API (HTTPS)",
+                    detail = res.fold(onSuccess = { it }, onFailure = { it.message ?: "Telegram check failed" })
+                )
+            }
+            "rclone" -> {
+                val hasBin = systemManager.rootPhoneAndRclone.findRcloneBinary(isRooted) != null
+                if (!hasBin) {
+                    CloudDiagnosticReport(dest.id, false, false, 0L, "rclone", detail = "rclone binary not installed")
+                } else {
+                    val res = systemManager.rootPhoneAndRclone.testRcloneRemote(dest.pathOrRemote, isRooted)
+                    CloudDiagnosticReport(
+                        destId = dest.id,
+                        reachable = res.isSuccess,
+                        authenticated = res.isSuccess,
+                        latencyMs = System.currentTimeMillis() - started,
+                        protocol = "rclone",
+                        detail = res.fold(onSuccess = { it }, onFailure = { it.message ?: "rclone probe failed" })
+                    )
+                }
+            }
+            else -> CloudDiagnosticReport(dest.id, true, true, 0L, dest.type.uppercase(), detail = "Configured")
+        }
+    }
+
+    override suspend fun scanCloudOrphans(
+        destId: String,
+        localBackups: List<BackupRecord>,
+        keepPerPackage: Int
+    ): RevResult<List<CloudOrphanEntry>> = RevResult.catching {
+        val entries = listRcloneBackups(destId).getOrNull().orEmpty()
+        computeCloudOrphans(destId, entries, localBackups, keepPerPackage)
+    }
+
+    override suspend fun deleteCloudOrphans(
+        destId: String,
+        orphans: List<CloudOrphanEntry>
+    ): RevResult<Int> = RevResult.catching {
+        var deleted = 0
+        for (o in orphans) {
+            val ok = deleteRcloneBackup(destId, o.remoteRef).getOrNull() == true
+            if (ok) deleted++
+        }
+        store.appendAudit("cloud-orphan-clean", destId, "ok", "Deleted $deleted/${orphans.size} remote orphan(s)", "ERR_NONE")
+        deleted
+    }
+
+    companion object {
+        fun computeCloudOrphans(
+            destId: String,
+            remoteEntries: List<RcloneBackupEntry>,
+            localBackups: List<BackupRecord>,
+            keepPerPackage: Int = 5
+        ): List<CloudOrphanEntry> {
+            val localByPkg = localBackups.groupBy { it.packageName }
+            val orphans = mutableListOf<CloudOrphanEntry>()
+            val seen = mutableSetOf<String>()
+            remoteEntries.groupBy { it.packageName }.forEach { (pkg, pkgEntries) ->
+                if (pkg.startsWith("_")) return@forEach
+                val sorted = pkgEntries.sortedByDescending { it.timestampVersion }
+                sorted.forEachIndexed { idx, entry ->
+                    val reason = when {
+                        entry.timestampVersion.isBlank() || entry.timestampVersion.endsWith(".tmp") ->
+                            "Incomplete or temporary upload"
+                        keepPerPackage > 0 && idx >= keepPerPackage ->
+                            "Exceeds retention limit (keep $keepPerPackage)"
+                        localBackups.isNotEmpty() && pkg !in localByPkg ->
+                            "No matching local backup for $pkg"
+                        else -> null
+                    }
+                    if (reason != null && seen.add(entry.rref)) {
+                        orphans.add(
+                            CloudOrphanEntry(
+                                destId = destId,
+                                remoteRef = entry.rref,
+                                packageName = pkg,
+                                timestampVersion = entry.timestampVersion,
+                                reason = reason
+                            )
+                        )
+                    }
+                }
+            }
+            return orphans
+        }
+    }
 }

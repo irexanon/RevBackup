@@ -122,6 +122,38 @@ class RevSystemManager(
         RevDaemonClient.setNotificationPolicy(context, backend, packageName, allowed)
     }
 
+    suspend fun captureNotificationPolicyXml(packageName: String): String? = withContext(Dispatchers.IO) {
+        val fullXml = RevDaemonClient.readNotificationPolicyXml(context, RevDaemonClient.Backend.ROOT)
+        extractNotificationPolicyPackageBlock(fullXml, packageName)
+    }
+
+    suspend fun restoreNotificationPolicyXml(packageName: String, packageBlockXml: String): Boolean =
+        withContext(Dispatchers.IO) {
+            if (packageBlockXml.isBlank() || !RevSecurityGuards.isValidPackageName(packageName)) return@withContext false
+            RevDaemonClient.writeNotificationPolicyPackage(context, RevDaemonClient.Backend.ROOT, packageName, packageBlockXml)
+        }
+
+    suspend fun capturePackageComponentSetting(
+        packageName: String,
+        settingKey: String,
+        backend: RevDaemonClient.Backend
+    ): List<String> = withContext(Dispatchers.IO) {
+        val res = RevDaemonClient.getSystemSetting(context, backend, "secure", settingKey)
+        filterComponentEntriesForPackage(res.optString("value", ""), packageName)
+    }
+
+    suspend fun restorePackageComponentSetting(
+        settingKey: String,
+        entriesToAdd: List<String>,
+        backend: RevDaemonClient.Backend
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (entriesToAdd.isEmpty()) return@withContext false
+        val current = RevDaemonClient.getSystemSetting(context, backend, "secure", settingKey).optString("value", "")
+        val merged = mergeComponentEntries(current, entriesToAdd)
+        if (merged.isBlank() || merged == current) return@withContext false
+        RevDaemonClient.putSystemSetting(context, backend, "secure", settingKey, merged)
+    }
+
     // ---- Root Phone Data (Wi-Fi / Bluetooth / RCS / Private DNS / System Settings) ----
 
 
@@ -216,12 +248,11 @@ class RevSystemManager(
                 val slug = cleanSrc.removePrefix("/data/adb").trim('/').replace('/', '_').ifBlank { "adb_root" }
                 val archiveName = if (useEnc) "$slug.rvb2" else "$slug.tar.zst"
                 val outFile = File(outDir, archiveName)
-                val res = RevDaemonClient.packDirectory(
+                val res = RevDaemonClient.backupAdbSubtree(
                     context = context,
                     backend = RevDaemonClient.Backend.ROOT,
-                    sourceDir = cleanSrc,
+                    adbSourcePath = cleanSrc,
                     outArchivePath = outFile.absolutePath,
-                    excludeCache = false,
                     passphrase = effectivePass
                 ) { pct, _, item, _, _ ->
                     val overall = ((idx * 100) + pct) / paths.size.coerceAtLeast(1)
@@ -279,11 +310,11 @@ class RevSystemManager(
                 if (paths.isNotEmpty() && srcPath !in paths) continue
                 val arc = File(dir, item.optString("archive"))
                 if (!arc.exists()) continue
-                val res = RevDaemonClient.unpackDirectory(
+                val res = RevDaemonClient.restoreAdbSubtree(
                     context = context,
                     backend = RevDaemonClient.Backend.ROOT,
                     archivePath = arc.absolutePath,
-                    targetDir = srcPath,
+                    adbTargetPath = srcPath,
                     passphrase = effectivePass
                 ) { pct, _, cur, _, _ ->
                     onProgress(pct, "restoring", cur)
@@ -421,7 +452,7 @@ class RevSystemManager(
     fun readProvenanceJson(abi: String): String = JSONObject()
         .put("engine", "RevCore 1.0")
         .put("archive_codec", "zstd-jni 1.5.6-8 + POSIX PAX TAR")
-        .put("crypto", "RevVaultCrypto RVB2 (AES-256-GCM 1MiB chunks, 600k PBKDF2-HMAC-SHA256)")
+        .put("crypto", "RevVaultCrypto RVB2 (AES-256-GCM 1MiB chunks, Argon2id + 600k PBKDF2-HMAC-SHA256)")
         .put("privilege_ipc", "libsu RootService + Shizuku UserService (IRevDaemon AIDL)")
         .put("abi", abi)
         .toString(2)
@@ -515,5 +546,37 @@ class RevSystemManager(
 
         fun removeRcloneIniSection(iniContent: String, remoteSlug: String): String =
             RevRootPhoneAndRcloneManager.removeRcloneIniSection(iniContent, remoteSlug)
+
+        fun extractNotificationPolicyPackageBlock(fullXml: String, packageName: String): String? =
+            com.revbackup.core.daemon.RevDaemonSystemOps.extractNotificationPolicyPackageBlock(fullXml, packageName)
+
+        fun mergeNotificationPolicyPackageBlock(
+            fullXml: String,
+            packageName: String,
+            packageBlockXml: String
+        ): String? = com.revbackup.core.daemon.RevDaemonSystemOps.mergeNotificationPolicyPackageBlock(
+            fullXml, packageName, packageBlockXml
+        )
+
+        fun filterComponentEntriesForPackage(settingValue: String, packageName: String): List<String> {
+            if (settingValue.isBlank() || settingValue.equals("null", ignoreCase = true)) return emptyList()
+            val prefix = "$packageName/"
+            return settingValue.split(':')
+                .map { it.trim() }
+                .filter { it.startsWith(prefix) && !it.contains(' ') }
+                .distinct()
+        }
+
+        fun mergeComponentEntries(existingSettingValue: String, entriesToAdd: List<String>): String {
+            val base = if (existingSettingValue.isBlank() || existingSettingValue.equals("null", ignoreCase = true)) {
+                emptyList()
+            } else {
+                existingSettingValue.split(':').map { it.trim() }.filter { it.isNotBlank() }
+            }
+            return (base + entriesToAdd.map { it.trim() }.filter { it.isNotBlank() && !it.contains(' ') })
+                .distinct()
+                .joinToString(":")
+        }
+
     }
 }

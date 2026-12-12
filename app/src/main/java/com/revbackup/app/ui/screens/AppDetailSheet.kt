@@ -95,6 +95,8 @@ fun AppDetailScreen(
     onStartRestore: (RestoreRequest) -> Unit,
     onToggleExclude: () -> Unit,
     onTogglePin: (String, Boolean) -> Unit,
+    onToggleLock: (String, Boolean) -> Unit = { _, _ -> },
+    onSaveAppBackupRules: (String, List<String>, List<String>, Int) -> Unit = { _, _, _, _ -> },
     onInspectBackup: (String, String) -> Unit,
     onClearInspectedBackup: () -> Unit,
     onSaveAppDefaultItems: (String, List<String>) -> Unit,
@@ -154,6 +156,7 @@ fun AppDetailScreen(
     var confirmSsaidDialog by remember { mutableStateOf(false) }
     var showAppPassphraseDialog by remember { mutableStateOf(false) }
     var showEditTagsDialog by remember { mutableStateOf(false) }
+    var showAppRulesDialog by remember { mutableStateOf(false) }
     var inspectingBackupRef by remember { mutableStateOf<String?>(null) }
 
     val everythingPreset = remember(isRooted) {
@@ -246,6 +249,11 @@ fun AppDetailScreen(
                                 text = { Text("Edit app tags") },
                                 leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Label, contentDescription = null) },
                                 onClick = { menuExpanded = false; showEditTagsDialog = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("File filters & size limit") },
+                                leadingIcon = { Icon(Icons.Rounded.Tune, contentDescription = null) },
+                                onClick = { menuExpanded = false; showAppRulesDialog = true }
                             )
                             DropdownMenuItem(
                                 text = { Text(if (app.excluded) "Include in automatic backups" else "Skip in automatic backups") },
@@ -721,6 +729,14 @@ fun AppDetailScreen(
                                                     overflow = TextOverflow.Ellipsis,
                                                     modifier = Modifier.weight(1f, fill = false)
                                                 )
+                                                if (rec.locked) {
+                                                    Icon(
+                                                        Icons.Rounded.Shield,
+                                                        contentDescription = "Snapshot locked",
+                                                        tint = vault.verified,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
                                                 if (rec.pinned) {
                                                     Icon(
                                                         Icons.Rounded.PushPin,
@@ -782,6 +798,14 @@ fun AppDetailScreen(
                                                         }
                                                     )
                                                     DropdownMenuItem(
+                                                        text = { Text(if (rec.locked) "Unlock snapshot" else "Lock snapshot") },
+                                                        leadingIcon = { Icon(Icons.Rounded.Shield, contentDescription = null) },
+                                                        onClick = {
+                                                            recMenuOpen = false
+                                                            onToggleLock(rec.ref, !rec.locked)
+                                                        }
+                                                    )
+                                                    DropdownMenuItem(
                                                         text = { Text("Share backup (.zip)") },
                                                         leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
                                                         onClick = { recMenuOpen = false; onShareBackupBundle(rec.ref) }
@@ -792,8 +816,20 @@ fun AppDetailScreen(
                                                         onClick = { recMenuOpen = false; editingNoteRecord = rec }
                                                     )
                                                     DropdownMenuItem(
-                                                        text = { Text("Delete backup", color = vault.danger) },
-                                                        leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = vault.danger) },
+                                                        text = {
+                                                            Text(
+                                                                if (rec.locked) "Delete backup (locked)" else "Delete backup",
+                                                                color = if (rec.locked) cs.onSurfaceVariant else vault.danger
+                                                            )
+                                                        },
+                                                        leadingIcon = {
+                                                            Icon(
+                                                                Icons.Rounded.DeleteOutline,
+                                                                contentDescription = null,
+                                                                tint = if (rec.locked) cs.onSurfaceVariant else vault.danger
+                                                            )
+                                                        },
+                                                        enabled = !rec.locked,
                                                         onClick = { recMenuOpen = false; pendingDeleteRecord = rec }
                                                     )
                                                 }
@@ -1491,6 +1527,70 @@ fun AppDetailScreen(
         )
     }
 
+    if (showAppRulesDialog) {
+        var includeText by remember(app.packageName, engineConfig) {
+            mutableStateOf(engineConfig.appIncludeGlobs[app.packageName].orEmpty().joinToString(", "))
+        }
+        var excludeText by remember(app.packageName, engineConfig) {
+            mutableStateOf(engineConfig.appExcludeGlobs[app.packageName].orEmpty().joinToString(", "))
+        }
+        var maxSizeText by remember(app.packageName, engineConfig) {
+            mutableStateOf((engineConfig.appMaxSizeMb[app.packageName] ?: 0).takeIf { it > 0 }?.toString().orEmpty())
+        }
+        AlertDialog(
+            onDismissRequest = { showAppRulesDialog = false },
+            title = { Text("Per-app filters & size limit") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Comma-separated glob patterns (e.g. saves/**, *.db) and optional max size cap in MiB.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = includeText,
+                        onValueChange = { includeText = it },
+                        label = { Text("Include globs (blank = all)") },
+                        placeholder = { Text("saves/**, config/*.xml") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("app_include_globs_input")
+                    )
+                    OutlinedTextField(
+                        value = excludeText,
+                        onValueChange = { excludeText = it },
+                        label = { Text("Exclude globs") },
+                        placeholder = { Text("cache/**, *.tmp, logs/**") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("app_exclude_globs_input")
+                    )
+                    OutlinedTextField(
+                        value = maxSizeText,
+                        onValueChange = { maxSizeText = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("Max size limit (MiB, 0 = unlimited)") },
+                        placeholder = { Text("e.g. 500") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("app_max_size_mb_input")
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val inc = includeText.split(",").map { it.trim() }.filter { it.isNotBlank() }
+                        val exc = excludeText.split(",").map { it.trim() }.filter { it.isNotBlank() }
+                        val maxMb = maxSizeText.toIntOrNull() ?: 0
+                        onSaveAppBackupRules(app.packageName, inc, exc, maxMb)
+                        showAppRulesDialog = false
+                    },
+                    modifier = Modifier.testTag("app_rules_save_button")
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAppRulesDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
     if (showEditTagsDialog) {
         var rawTags by remember(app.packageName, appTags) { mutableStateOf(appTags.joinToString(", ")) }
         AlertDialog(
@@ -1653,6 +1753,7 @@ private fun SwiftRestoreBottomSheet(
     var dataOnly by remember { mutableStateOf(false) }
     var spoofInstaller by remember { mutableStateOf(true) }
     var deepSpoof by remember { mutableStateOf(false) }
+    var cleanRestore by remember { mutableStateOf(false) }
     var asSystem by remember { mutableStateOf(false) }
     var includeSsaid by remember { mutableStateOf(false) }
     var includeNetpolicy by remember { mutableStateOf(false) }
@@ -1747,6 +1848,14 @@ private fun SwiftRestoreBottomSheet(
                                 )
                             }
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("Clean restore (wipe existing data first)", style = MaterialTheme.typography.bodySmall)
+                                Switch(
+                                    checked = cleanRestore,
+                                    onCheckedChange = { cleanRestore = it },
+                                    modifier = Modifier.testTag("restore_clean_switch")
+                                )
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Text("Set Play Store as installer", style = MaterialTheme.typography.bodySmall)
                                 Switch(checked = spoofInstaller, onCheckedChange = { spoofInstaller = it })
                             }
@@ -1794,7 +1903,8 @@ private fun SwiftRestoreBottomSheet(
                             spoofInstaller = isRooted && spoofInstaller,
                             deepSpoof = isRooted && deepSpoof,
                             asSystem = isRooted && asSystem,
-                            dataOnly = isRooted && dataOnly
+                            dataOnly = isRooted && dataOnly,
+                            cleanRestore = isRooted && cleanRestore
                         )
                     )
                 },

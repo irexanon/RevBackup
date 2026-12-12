@@ -197,7 +197,22 @@ class Phase2And3EngineTest {
     @Test
     fun archiveEngineRespectsIncludeExcludeGlobsAndStrongKdfDefault() {
         assertEquals(600_000, RevVaultCrypto.DEFAULT_PBKDF2_ITERATIONS)
-        assertEquals(RevVaultCrypto.KdfAlgorithm.PBKDF2_HMAC_SHA256_600K, RevVaultCrypto.activeKdfAlgorithm())
+        assertEquals(RevVaultCrypto.KdfAlgorithm.ARGON2ID, RevVaultCrypto.activeKdfAlgorithm())
+        // Official RFC 9106 Section 5.3 Argon2id test vector
+        val vec = com.revbackup.core.crypto.Argon2id.deriveRaw(
+            password = ByteArray(32) { 0x01 },
+            salt = ByteArray(16) { 0x02 },
+            memoryKiB = 32,
+            iterations = 3,
+            parallelism = 4,
+            outputLength = 32,
+            secret = ByteArray(8) { 0x03 },
+            associatedData = ByteArray(12) { 0x04 }
+        )
+        assertEquals(
+            "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659",
+            vec.joinToString("") { "%02x".format(it) }
+        )
 
         val src = tempFolder.newFolder("glob_src")
         File(src, "databases").mkdirs()

@@ -121,4 +121,71 @@ interface IRevDaemon {
     String runSysMountMaintenance();
 
     String runRclone(String configPath, in String[] args, int timeoutSec);
+
+    String packDirectoryFiltered(
+        String sourceDir,
+        String outArchivePath,
+        boolean excludeCache,
+        in String[] includeGlobs,
+        in String[] excludeGlobs,
+        String passphrase,
+        IRevProgressCallback callback
+    );
+    String backupAppDataTreeFiltered(
+        String packageName,
+        String sourceDataDir,
+        String sourceDeDataDir,
+        String outArchivePath,
+        boolean excludeCache,
+        in String[] includeGlobs,
+        in String[] excludeGlobs,
+        String passphrase,
+        IRevProgressCallback callback
+    );
+    String backupAdbSubtree(
+        String adbSourcePath,
+        String outArchivePath,
+        String passphrase,
+        IRevProgressCallback callback
+    );
+    String restoreAdbSubtree(
+        String archivePath,
+        String adbTargetPath,
+        String passphrase,
+        IRevProgressCallback callback
+    );
+    String readNotificationPolicyXml();
+    boolean writeNotificationPolicyPackage(String packageName, String packageBlockXml);
+    String createDaemonSnapshot(
+        String sourceDir,
+        String repoDir,
+        boolean excludeCache,
+        in String[] includeGlobs,
+        in String[] excludeGlobs,
+        String passphrase,
+        boolean dryRun,
+        IRevProgressCallback callback
+    );
+    String restoreDaemonSnapshot(
+        String repoDir,
+        String snapshotId,
+        String targetDir,
+        int targetUid,
+        int targetGid,
+        boolean restoreSelinux,
+        boolean cleanRestore,
+        String passphrase
+    );
+    String syncDaemonMirror(
+        String sourceDir,
+        String mirrorDir,
+        boolean excludeCache,
+        in String[] includeGlobs,
+        in String[] excludeGlobs,
+        boolean deleteExtraneous,
+        boolean dryRun,
+        int targetUid,
+        int targetGid,
+        boolean restoreSelinux
+    );
 }

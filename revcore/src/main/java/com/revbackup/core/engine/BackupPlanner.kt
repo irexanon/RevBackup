@@ -44,7 +44,8 @@ object BackupPlanner {
         requestedItems: Set<BackupItemType>,
         provider: PrivilegeProvider,
         latestBackup: BackupRecord? = null,
-        skipIfUnchanged: Boolean = false
+        skipIfUnchanged: Boolean = false,
+        maxSizeMb: Int = 0
     ): BackupPlan {
         if (!SecurityValidators.isValidPackageName(app.packageName)) {
             return BackupPlan(
@@ -67,6 +68,13 @@ object BackupPlanner {
                 packageName = app.packageName,
                 allowed = false,
                 blockReason = "App is not currently installed."
+            )
+        }
+        if (maxSizeMb > 0 && app.apkSizeBytes > maxSizeMb.toLong() * 1024L * 1024L) {
+            return BackupPlan(
+                packageName = app.packageName,
+                allowed = false,
+                blockReason = "Exceeds per-app max size limit ($maxSizeMb MiB)."
             )
         }
 

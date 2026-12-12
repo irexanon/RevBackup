@@ -1,5 +1,6 @@
 plugins {
   alias(libs.plugins.android.library)
+  alias(libs.plugins.google.devtools.ksp)
 }
 
 android {
@@ -24,6 +25,13 @@ android {
   testOptions {
     unitTests {
       isIncludeAndroidResources = true
+      all {
+        val m2Dir = file("/home/appuser/.m2/repository/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7")
+        if (m2Dir.exists()) {
+          it.systemProperty("robolectric.offline", "true")
+          it.systemProperty("robolectric.dependency.dir", m2Dir.absolutePath)
+        }
+      }
     }
   }
 }
@@ -32,11 +40,18 @@ dependencies {
   implementation(libs.androidx.core.ktx)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
+  implementation(libs.androidx.room.runtime)
+  implementation(libs.androidx.room.ktx)
+  ksp(libs.androidx.room.compiler)
   implementation("com.github.luben:zstd-jni:1.5.6-8@aar")
   api(libs.libsu.core)
   api(libs.libsu.service)
   api(libs.shizuku.api)
+
   testImplementation(libs.junit)
   testImplementation("com.github.luben:zstd-jni:1.5.6-8")
   testImplementation(libs.kotlinx.coroutines.test)
+  testImplementation(libs.androidx.core)
+  testImplementation(libs.androidx.junit)
+  testImplementation(libs.robolectric)
 }

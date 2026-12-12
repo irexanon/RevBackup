@@ -75,6 +75,8 @@ fun SettingsScreen(
     onSetNotificationSounds: (Boolean) -> Unit = {},
     onSaveBackupPreset: (String, List<String>) -> Unit = { _, _ -> },
     onDeleteBackupPreset: (String) -> Unit = {},
+    onSaveBackupConfigProfile: (BackupConfigProfile) -> Unit = {},
+    onDeleteBackupConfigProfile: (String) -> Unit = {},
     onUpdateMessagesSettings: (Boolean, Boolean, Boolean, Int, Boolean) -> Unit = { _, _, _, _, _ -> },
     onUpdateCallLogsSettings: (Int, Boolean, Boolean) -> Unit = { _, _, _ -> },
     onUpdateFolderSettings: (Boolean, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
@@ -537,6 +539,8 @@ fun SettingsScreen(
             onUpdateConfig = onUpdateConfig,
             onSavePreset = onSaveBackupPreset,
             onDeletePreset = onDeleteBackupPreset,
+            onSaveProfile = onSaveBackupConfigProfile,
+            onDeleteProfile = onDeleteBackupConfigProfile,
             onOpenSpoofPkgDialog = { showSpoofPkgDialog = true },
             onDismiss = { showAppRulesSheet = false }
         )

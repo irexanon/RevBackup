@@ -133,6 +133,90 @@ class RevShizukuService : IRevDaemon.Stub {
     override fun runRclone(configPath: String, args: Array<out String>?, timeoutSec: Int): String =
         delegate.runRclone(configPath, args, timeoutSec)
 
+    override fun packDirectoryFiltered(
+        sourceDir: String,
+        outArchivePath: String,
+        excludeCache: Boolean,
+        includeGlobs: Array<out String>?,
+        excludeGlobs: Array<out String>?,
+        passphrase: String,
+        callback: IRevProgressCallback?
+    ): String = delegate.packDirectoryFiltered(sourceDir, outArchivePath, excludeCache, includeGlobs, excludeGlobs, passphrase, callback)
+
+    override fun backupAppDataTreeFiltered(
+        packageName: String,
+        sourceDataDir: String,
+        sourceDeDataDir: String,
+        outArchivePath: String,
+        excludeCache: Boolean,
+        includeGlobs: Array<out String>?,
+        excludeGlobs: Array<out String>?,
+        passphrase: String,
+        callback: IRevProgressCallback?
+    ): String = delegate.backupAppDataTreeFiltered(
+        packageName, sourceDataDir, sourceDeDataDir, outArchivePath, excludeCache, includeGlobs, excludeGlobs, passphrase, callback
+    )
+
+    override fun backupAdbSubtree(
+        adbSourcePath: String,
+        outArchivePath: String,
+        passphrase: String,
+        callback: IRevProgressCallback?
+    ): String = delegate.backupAdbSubtree(adbSourcePath, outArchivePath, passphrase, callback)
+
+    override fun restoreAdbSubtree(
+        archivePath: String,
+        adbTargetPath: String,
+        passphrase: String,
+        callback: IRevProgressCallback?
+    ): String = delegate.restoreAdbSubtree(archivePath, adbTargetPath, passphrase, callback)
+
+    override fun readNotificationPolicyXml(): String = delegate.readNotificationPolicyXml()
+
+    override fun writeNotificationPolicyPackage(packageName: String, packageBlockXml: String): Boolean =
+        delegate.writeNotificationPolicyPackage(packageName, packageBlockXml)
+
+    override fun createDaemonSnapshot(
+        sourceDir: String,
+        repoDir: String,
+        excludeCache: Boolean,
+        includeGlobs: Array<out String>?,
+        excludeGlobs: Array<out String>?,
+        passphrase: String,
+        dryRun: Boolean,
+        callback: IRevProgressCallback?
+    ): String = delegate.createDaemonSnapshot(
+        sourceDir, repoDir, excludeCache, includeGlobs, excludeGlobs, passphrase, dryRun, callback
+    )
+
+    override fun restoreDaemonSnapshot(
+        repoDir: String,
+        snapshotId: String,
+        targetDir: String,
+        targetUid: Int,
+        targetGid: Int,
+        restoreSelinux: Boolean,
+        cleanRestore: Boolean,
+        passphrase: String
+    ): String = delegate.restoreDaemonSnapshot(
+        repoDir, snapshotId, targetDir, targetUid, targetGid, restoreSelinux, cleanRestore, passphrase
+    )
+
+    override fun syncDaemonMirror(
+        sourceDir: String,
+        mirrorDir: String,
+        excludeCache: Boolean,
+        includeGlobs: Array<out String>?,
+        excludeGlobs: Array<out String>?,
+        deleteExtraneous: Boolean,
+        dryRun: Boolean,
+        targetUid: Int,
+        targetGid: Int,
+        restoreSelinux: Boolean
+    ): String = delegate.syncDaemonMirror(
+        sourceDir, mirrorDir, excludeCache, includeGlobs, excludeGlobs, deleteExtraneous, dryRun, targetUid, targetGid, restoreSelinux
+    )
+
     @Suppress("unused")
     fun destroy() {}
 }

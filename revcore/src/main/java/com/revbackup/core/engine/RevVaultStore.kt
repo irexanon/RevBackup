@@ -1,9 +1,15 @@
 package com.revbackup.core.engine
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Environment
 import android.os.StatFs
+import androidx.core.content.ContextCompat
 import com.revbackup.core.api.EngineEnvironment
+import com.revbackup.core.index.RevIndexDatabase
+import com.revbackup.core.index.RevIndexRepository
 import com.revbackup.core.api.RevFormatters
 import com.revbackup.core.crypto.RevVaultCrypto
 import com.revbackup.core.model.*
@@ -37,34 +43,70 @@ class RevVaultStore(val env: EngineEnvironment) {
         }
         return revDir.apply { mkdirs() }
     }
+    val indexRepository: RevIndexRepository by lazy {
+        RevIndexRepository(RevIndexDatabase.getInstance(context))
+    }
+
     val legacyBackupsRoot: File get() = File(stateDir, "backups").apply { mkdirs() }
+
+    fun hasAllFilesAccess(): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { Environment.isExternalStorageManager() }.getOrDefault(false)
+        } else {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+                PackageManager.PERMISSION_GRANTED
+        }
+
+    fun defaultSurvivableExternalDir(): File? = runCatching {
+        Environment.getExternalStorageDirectory()?.let { File(it, "RevBackup") }
+    }.getOrNull()
+
+    fun ensureNoMedia(dir: File) {
+        runCatching {
+            if (!dir.exists()) dir.mkdirs()
+            if (dir.isDirectory && dir.canWrite()) {
+                val nm = File(dir, ".nomedia")
+                if (!nm.exists()) nm.writeText("")
+            }
+        }
+    }
+
+    private fun isWritableDir(target: File): Boolean = runCatching {
+        if (!target.exists()) target.mkdirs()
+        if (target.isDirectory && target.canWrite()) {
+            val probe = File(target, ".rev_probe")
+            probe.writeText("ok")
+            probe.delete()
+            ensureNoMedia(target)
+            true
+        } else false
+    }.getOrDefault(false)
+
     val backupsRoot: File
         get() {
             val configured = readConfiguredBackupsDir()
             if (configured.isNotBlank()) {
                 val target = File(configured)
-                val writable = runCatching {
-                    if (!target.exists()) target.mkdirs()
-                    if (target.isDirectory && target.canWrite()) {
-                        val probe = File(target, ".rev_probe")
-                        probe.writeText("ok")
-                        probe.delete()
-                        true
-                    } else false
-                }.getOrDefault(false)
-                if (writable) return target
-                // If user picked external storage path but Scoped Storage blocks direct root write,
-                // store in app-scoped external storage (persists clearly in Android/data/.../files/RevBackup)
+                if (isWritableDir(target)) return target
                 if (configured.startsWith("/sdcard") || configured.startsWith("/storage")) {
                     context.getExternalFilesDir("RevBackup")?.let { extDir ->
-                        if (extDir.exists() || extDir.mkdirs()) return extDir
+                        if (isWritableDir(extDir)) return extDir
                     }
                 }
             }
-            return legacyBackupsRoot
+            if (hasAllFilesAccess()) {
+                defaultSurvivableExternalDir()?.let { extRoot ->
+                    if (isWritableDir(extRoot)) return extRoot
+                }
+            }
+            env.defaultBackupRoot?.let { customDefault ->
+                if (isWritableDir(customDefault)) return customDefault
+            }
+            return legacyBackupsRoot.also { ensureNoMedia(it) }
         }
-    val pathBackupsRoot: File get() = File(backupsRoot, ".paths").apply { mkdirs() }
-    val configExportsDir: File get() = File(backupsRoot, ".config_exports").apply { mkdirs() }
+
+    val pathBackupsRoot: File get() = File(backupsRoot, ".paths").apply { ensureNoMedia(this) }
+    val configExportsDir: File get() = File(backupsRoot, ".config_exports").apply { ensureNoMedia(this) }
     val logsDir: File get() = File(stateDir, "logs").apply { mkdirs() }
 
     private fun readConfiguredBackupsDir(): String = runCatching {
@@ -72,7 +114,13 @@ class RevVaultStore(val env: EngineEnvironment) {
         JSONObject(configFile.readText()).optString("backups_dir", "").trim()
     }.getOrDefault("")
 
-    fun allBackupRoots(): List<File> = listOf(backupsRoot, legacyBackupsRoot)
+    fun allBackupRoots(): List<File> = listOfNotNull(
+        backupsRoot,
+        defaultSurvivableExternalDir(),
+        env.defaultBackupRoot,
+        runCatching { context.getExternalFilesDir("RevBackup") }.getOrNull(),
+        legacyBackupsRoot
+    )
         .distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
         .filter { it.exists() && it.isDirectory }
 
@@ -128,6 +176,65 @@ class RevVaultStore(val env: EngineEnvironment) {
                     }
                 }
             }
+            val favorites = buildSet {
+                o.optJSONArray("favorite_packages")?.let { arr ->
+                    for (i in 0 until arr.length()) add(arr.optString(i))
+                }
+            }
+            val includeGlobsMap = buildMap<String, List<String>> {
+                o.optJSONObject("app_include_globs")?.let { obj ->
+                    obj.keys().forEach { pkg ->
+                        val a = obj.optJSONArray(pkg) ?: return@forEach
+                        val globs = buildList { for (i in 0 until a.length()) add(a.optString(i)) }.filter { it.isNotBlank() }
+                        if (globs.isNotEmpty()) put(pkg, globs)
+                    }
+                }
+            }
+            val excludeGlobsMap = buildMap<String, List<String>> {
+                o.optJSONObject("app_exclude_globs")?.let { obj ->
+                    obj.keys().forEach { pkg ->
+                        val a = obj.optJSONArray(pkg) ?: return@forEach
+                        val globs = buildList { for (i in 0 until a.length()) add(a.optString(i)) }.filter { it.isNotBlank() }
+                        if (globs.isNotEmpty()) put(pkg, globs)
+                    }
+                }
+            }
+            val maxSizeMap = buildMap<String, Int> {
+                o.optJSONObject("app_max_size_mb")?.let { obj ->
+                    obj.keys().forEach { pkg ->
+                        val mb = obj.optInt(pkg, 0)
+                        if (mb > 0) put(pkg, mb)
+                    }
+                }
+            }
+            val profilesList = buildList {
+                o.optJSONArray("backup_profiles")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val po = arr.optJSONObject(i) ?: continue
+                        val pItems = mutableListOf<String>()
+                        po.optJSONArray("items")?.let { a -> for (k in 0 until a.length()) pItems.add(a.optString(k)) }
+                        val pInc = mutableListOf<String>()
+                        po.optJSONArray("include_globs")?.let { a -> for (k in 0 until a.length()) pInc.add(a.optString(k)) }
+                        val pExc = mutableListOf<String>()
+                        po.optJSONArray("exclude_globs")?.let { a -> for (k in 0 until a.length()) pExc.add(a.optString(k)) }
+                        add(
+                            BackupConfigProfile(
+                                id = po.optString("id"),
+                                name = po.optString("name"),
+                                mode = po.optString("mode", "full"),
+                                compression = po.optString("compression", "zstd:10"),
+                                items = pItems.ifEmpty { listOf("apk", "data", "permissions") },
+                                keepCount = po.optInt("keep_count", 5),
+                                encryptData = po.optBoolean("encrypt_data", false),
+                                includeGlobs = pInc,
+                                excludeGlobs = pExc,
+                                maxSizeMb = po.optInt("max_size_mb", 0),
+                                cleanRestore = po.optBoolean("clean_restore", false)
+                            )
+                        )
+                    }
+                }
+            }
             AppEngineConfig(
                 compression = o.optString("compression", "zstd:10"),
                 defaultBackupMode = o.optString("default_backup_mode", "full"),
@@ -152,6 +259,11 @@ class RevVaultStore(val env: EngineEnvironment) {
                 hasAgeKeypair = o.optBoolean("has_age_keypair", false),
                 agePublicKey = o.optString("age_public_key", ""),
                 excludedPackages = excl,
+                favoritePackages = favorites,
+                appIncludeGlobs = includeGlobsMap,
+                appExcludeGlobs = excludeGlobsMap,
+                appMaxSizeMb = maxSizeMap,
+                backupProfiles = profilesList,
                 backupsDir = o.optString("backups_dir", backupsRoot.absolutePath)
             )
         }.getOrDefault(AppEngineConfig(backupsDir = backupsRoot.absolutePath))
@@ -191,6 +303,26 @@ class RevVaultStore(val env: EngineEnvironment) {
             })
             put("app_exclude_globs", JSONObject().apply {
                 cfg.appExcludeGlobs.forEach { (k, v) -> put(k, JSONArray(v)) }
+            })
+            put("app_max_size_mb", JSONObject().apply {
+                cfg.appMaxSizeMb.forEach { (k, v) -> put(k, v) }
+            })
+            put("backup_profiles", JSONArray().apply {
+                cfg.backupProfiles.forEach { p ->
+                    put(JSONObject().apply {
+                        put("id", p.id)
+                        put("name", p.name)
+                        put("mode", p.mode)
+                        put("compression", p.compression)
+                        put("items", JSONArray(p.items))
+                        put("keep_count", p.keepCount)
+                        put("encrypt_data", p.encryptData)
+                        put("include_globs", JSONArray(p.includeGlobs))
+                        put("exclude_globs", JSONArray(p.excludeGlobs))
+                        put("max_size_mb", p.maxSizeMb)
+                        put("clean_restore", p.cleanRestore)
+                    })
+                }
             })
             put("backups_dir", cfg.backupsDir)
         }
@@ -386,7 +518,11 @@ class RevVaultStore(val env: EngineEnvironment) {
                     minBattery = o.optInt("min_battery", 20),
                     days = days.ifEmpty { listOf(0, 1, 2, 3, 4, 5, 6) },
                     enabled = o.optBoolean("enabled", true),
-                    lastRun = o.optString("last_run", "")
+                    lastRun = o.optString("last_run", ""),
+                    lastRunStatus = o.optString("last_run_status", ""),
+                    lastBlockReason = o.optString("last_block_reason", ""),
+                    consecutiveFailures = o.optInt("consecutive_failures", 0),
+                    nextRunAtMs = o.optLong("next_run_at_ms", 0L)
                 )
             }
         }.getOrDefault(emptyList())
@@ -429,6 +565,10 @@ class RevVaultStore(val env: EngineEnvironment) {
                 put("days", JSONArray(j.days))
                 put("enabled", j.enabled)
                 put("last_run", j.lastRun)
+                put("last_run_status", j.lastRunStatus)
+                put("last_block_reason", j.lastBlockReason)
+                put("consecutive_failures", j.consecutiveFailures)
+                put("next_run_at_ms", j.nextRunAtMs)
             })
         }
         schedulesFile.writeText(arr.toString(2))

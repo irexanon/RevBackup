@@ -51,7 +51,9 @@ sealed interface EngineBackupRequest {
         val sourcePath: String,
         val compression: String = "zstd",
         val password: String = "",
-        val destId: String = "local"
+        val destId: String = "local",
+        val mode: String = "full",
+        val dryRun: Boolean = false
     ) : EngineBackupRequest
 
     data class SafTree(

@@ -33,6 +33,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.revbackup.app.service.ExactScheduleAlarmScheduler
+import com.revbackup.core.api.SchedulePlannerMath
+import com.revbackup.core.index.ScheduleNoticeEntity
 import com.revbackup.core.model.*
 import com.revbackup.app.ui.components.*
 import com.revbackup.app.ui.theme.LocalVaultColors
@@ -110,6 +113,7 @@ private fun scheduleCategoryBadge(job: ScheduleJob): Pair<String, ImageVector> =
 @Composable
 fun SchedulesScreen(
     schedules: List<ScheduleJob>,
+    scheduleNotices: List<ScheduleNoticeEntity> = emptyList(),
     destinations: List<DestinationConfig>,
     installedApps: List<AppEntry>,
     appTags: Map<String, List<String>> = emptyMap(),
@@ -140,14 +144,18 @@ fun SchedulesScreen(
             } else true
         )
     }
+    var canExactAlarms by remember { mutableStateOf(ExactScheduleAlarmScheduler.canScheduleExact(context)) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                ignoringBatteryOpt = runCatching {
-                    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-                    pm?.isIgnoringBatteryOptimizations(context.packageName) ?: true
-                }.getOrDefault(true)
+            if (event == Lifecycle.Event.ON_RESUME) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    ignoringBatteryOpt = runCatching {
+                        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                        pm?.isIgnoringBatteryOptimizations(context.packageName) ?: true
+                    }.getOrDefault(true)
+                }
+                canExactAlarms = ExactScheduleAlarmScheduler.canScheduleExact(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -482,6 +490,61 @@ fun SchedulesScreen(
                 }
             }
 
+            if (!canExactAlarms && activeSchedules.isNotEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = cs.secondaryContainer,
+                        contentColor = cs.onSecondaryContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("schedules_exact_alarm_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Allow exact backup alarms",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = cs.onSecondaryContainer
+                                )
+                                Text(
+                                    text = "Lets scheduled backups fire accurately on Android 12+ instead of slipping during Doze.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSecondaryContainer.copy(alpha = 0.85f)
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Surface(
+                                onClick = {
+                                    runCatching {
+                                        val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                                            data = android.net.Uri.parse("package:${context.packageName}")
+                                        }
+                                        context.startActivity(intent)
+                                    }
+                                },
+                                shape = CircleShape,
+                                color = cs.onSecondaryContainer,
+                                modifier = Modifier.testTag("schedules_grant_exact_alarm_button")
+                            ) {
+                                Text(
+                                    text = "Grant",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = cs.secondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // Master Schedule Controls Card
             item {
                 val allEnabled = schedules.isNotEmpty() && schedules.all { it.enabled }
@@ -684,6 +747,21 @@ fun SchedulesScreen(
                                     )
                                 }
                             }
+                            if (job.lastRunStatus.isNotBlank()) {
+                                item {
+                                    val (statusText, statusColor, statusBg) = when (job.lastRunStatus) {
+                                        "ok" -> Triple("Last run OK", vault.verified, vault.verified.copy(alpha = 0.14f))
+                                        "blocked" -> Triple(formatScheduleBlockLabel(job.lastBlockReason), vault.onWarningContainer, vault.warningContainer)
+                                        "retry_pending" -> Triple("Retry #${job.consecutiveFailures} in 15m", vault.onWarningContainer, vault.warningContainer)
+                                        else -> Triple("Last run failed", vault.danger, vault.danger.copy(alpha = 0.14f))
+                                    }
+                                    StatusPill(
+                                        text = statusText,
+                                        color = statusColor,
+                                        containerColor = statusBg
+                                    )
+                                }
+                            }
                         }
 
                         // Action row
@@ -761,6 +839,61 @@ fun SchedulesScreen(
                                             onClick = { jobMenuOpen = false; pendingDeleteJob = job }
                                         )
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (scheduleNotices.isNotEmpty()) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = cs.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth().testTag("schedules_recent_notices_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Recent schedule runs",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = cs.onSurface
+                        )
+                        scheduleNotices.take(4).forEach { notice ->
+                            val badgeColor = when (notice.status) {
+                                "ok" -> vault.verified
+                                "blocked", "retry_pending" -> vault.warning
+                                else -> vault.danger
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(badgeColor)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = notice.title,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = cs.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = if (notice.blockReason.isNotBlank()) "${formatScheduleBlockLabel(notice.blockReason)} · ${notice.detail}" else notice.detail,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = cs.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                         }
@@ -1686,3 +1819,10 @@ internal fun AppPickerDialog(
     )
 }
 
+private fun formatScheduleBlockLabel(code: String): String = when (code) {
+    SchedulePlannerMath.BLOCK_NO_WIFI -> "Waiting for Wi-Fi"
+    SchedulePlannerMath.BLOCK_NOT_CHARGING -> "Waiting for charger"
+    SchedulePlannerMath.BLOCK_LOW_BATTERY -> "Low battery"
+    SchedulePlannerMath.BLOCK_HOT_DEVICE -> "Paused (device hot)"
+    else -> code.ifBlank { "Skipped" }
+}

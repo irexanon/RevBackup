@@ -73,6 +73,12 @@ fun StorageLocationScreen(
                 .fillMaxSize()
                 .padding(pad)
         ) {
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            val hasAllFiles = remember {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                    runCatching { android.os.Environment.isExternalStorageManager() }.getOrDefault(false)
+                } else true
+            }
             LazyColumn(
                 modifier = Modifier
                     .weight(1f)
@@ -80,6 +86,63 @@ fun StorageLocationScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = if (hasAllFiles) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                            else MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (hasAllFiles) Icons.Rounded.VerifiedUser else Icons.Rounded.FolderOff,
+                                    contentDescription = null,
+                                    tint = if (hasAllFiles) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                                )
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = if (hasAllFiles) "Uninstall-safe storage enabled" else "All Files Access needed",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = if (hasAllFiles) {
+                                            "Backups stored on external storage survive app uninstall (.nomedia protected)."
+                                        } else {
+                                            "Grant All Files Access so backups stay in /sdcard/RevBackup if you uninstall the app."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (!hasAllFiles) {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            val intent = runCatching {
+                                                android.content.Intent(
+                                                    android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                                    android.net.Uri.parse("package:${ctx.packageName}")
+                                                )
+                                            }.getOrElse {
+                                                android.content.Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                                            }
+                                            runCatching { ctx.startActivity(intent) }
+                                        },
+                                        modifier = Modifier.testTag("grant_all_files_access_btn")
+                                    ) {
+                                        Text("Allow")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Option 1: Internal storage
                 item {
                     StorageOptionCard(
