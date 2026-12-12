@@ -746,10 +746,9 @@ private fun VdBackupAppShell(vm: VdBackupViewModel) {
                         ActiveSubScreen.TELEGRAM -> TelegramCloudScreen(
                             session = cloudState.telegram,
                             backups = cloudState.telegramBackups,
-                            isRooted = overview.isRooted,
                             onBack = { activeSubScreen = null },
-                            onSendCode = vm::sendTelegramCode,
-                            onSignIn = vm::signInTelegram,
+                            onDetectChat = vm::detectTelegramChat,
+                            onConnect = vm::connectTelegramBot,
                             onLogout = vm::logoutTelegram,
                             onPull = vm::pullTelegramBackup,
                             onDelete = vm::deleteTelegramBackup,

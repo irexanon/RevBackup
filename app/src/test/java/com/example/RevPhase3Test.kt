@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.data.engine.RevSystemManager
+import com.example.data.engine.TelegramCloudClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -17,6 +18,7 @@ class RevPhase3Test {
             SYSTEM_ALERT_WINDOW: deny
             RUN_IN_BACKGROUND: ignore
         """.trimIndent()
+
         val pairs = RevSystemManager.parseAppOpsPairs(raw)
         assertEquals(3, pairs.size)
         assertEquals("READ_EXTERNAL_STORAGE" to "allow", pairs[0])
@@ -83,5 +85,29 @@ class RevPhase3Test {
         val removed = RevSystemManager.removeRcloneIniSection(combined, "my_drive")
         assertTrue(removed.contains("[other]"))
         assertFalse(removed.contains("[my_drive]"))
+    }
+
+    @Test
+    fun telegramBotHelpersValidateNormalizeAndSplitProperly() {
+        assertTrue(TelegramCloudClient.isValidBotToken("123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"))
+        assertFalse(TelegramCloudClient.isValidBotToken("not-a-token"))
+
+        assertEquals("@my_vault", TelegramCloudClient.normalizeChatId("https://t.me/my_vault"))
+        assertEquals("@my_vault", TelegramCloudClient.normalizeChatId("my_vault"))
+        assertEquals("-1001987654321", TelegramCloudClient.normalizeChatId("-1001987654321"))
+
+        assertEquals("123456:AAH***saw", TelegramCloudClient.maskBotToken("123456:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"))
+        assertEquals(
+            "https://api.telegram.org/bot123:abc/getMe",
+            TelegramCloudClient.buildBotApiUrl("123:abc", "getMe")
+        )
+        assertEquals(
+            "https://api.telegram.org/file/bot123:abc/documents/file_1.zip",
+            TelegramCloudClient.buildFileDownloadUrl("123:abc", "/documents/file_1.zip")
+        )
+        assertEquals(1, TelegramCloudClient.computePartCount(1024L))
+        assertEquals(3, TelegramCloudClient.computePartCount(TelegramCloudClient.MAX_PART_BYTES * 2L + 1024L))
+        assertEquals("com.demo.app_2026-12-12", TelegramCloudClient.sanitizeArchiveName("com.demo.app/2026-12-12"))
+        assertTrue(TelegramCloudClient.formatBackupCaption("com.demo.app/snap1", 2048L, 1, 2).contains("[part 1/2]"))
     }
 }

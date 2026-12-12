@@ -1,11 +1,7 @@
-RevBackup — License & Third-Party Engine Notice
+RevBackup — License Notice
 
-This repository includes the bundled VD-Backup shell engine under
-app/src/main/assets/vdbackup_engine/, which is licensed under the
-GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later).
+RevBackup is an open-source Android backup and restore application built with Kotlin,
+Jetpack Compose, and the self-contained RevCore (:revcore) privilege & archive engine.
 
-See app/src/main/assets/vdbackup_engine/LICENSE for the full AGPL-3.0-or-later
-license text.
-
-Source code and corresponding obligations apply in accordance with the terms of
-the GNU Affero General Public License v3.0 or later.
+Third-party libraries included via Gradle dependencies (such as zstd-jni, libsu,
+Shizuku API, Jetpack Compose, and AndroidX) remain under their respective licenses.

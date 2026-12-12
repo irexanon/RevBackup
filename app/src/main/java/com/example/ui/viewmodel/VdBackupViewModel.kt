@@ -1122,27 +1122,32 @@ class VdBackupViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun sendTelegramCode(phone: String) {
+    fun detectTelegramChat(botToken: String) {
         viewModelScope.launch {
-            repo.telegramSendCode(phone).onSuccess { msg ->
-                _cloudState.update { it.copy(telegram = it.telegram.copy(awaitingCode = true, pendingPhone = phone)) }
-                repo.emitMessage(msg)
-            }.onFailure { repo.emitMessage(it.message ?: "Failed to send code") }
+            repo.detectTelegramChat(botToken).onSuccess { (chatId, title) ->
+                _cloudState.update {
+                    it.copy(
+                        telegram = it.telegram.copy(
+                            detectedChatId = chatId,
+                            detectedChatTitle = title
+                        )
+                    )
+                }
+                repo.emitMessage("Detected chat: $title ($chatId)")
+            }.onFailure { err ->
+                repo.emitMessage(err.message ?: "Could not detect Telegram chat")
+            }
         }
     }
 
-    fun signInTelegram(phone: String, code: String, password: String) {
+    fun connectTelegramBot(botToken: String, chatId: String) {
         viewModelScope.launch {
-            repo.telegramSignIn(phone, code, password).onSuccess { msg ->
-                repo.emitMessage(msg)
+            repo.connectTelegramBot(botToken, chatId).onSuccess { session ->
+                _cloudState.update { it.copy(telegram = session) }
+                repo.emitMessage("Connected Telegram Cloud (${session.channelDisplay})")
                 refreshCloud()
             }.onFailure { err ->
-                if (err.message == "2FA_REQUIRED") {
-                    _cloudState.update { it.copy(telegram = it.telegram.copy(awaiting2Fa = true)) }
-                    repo.emitMessage("Telegram 2FA password required")
-                } else {
-                    repo.emitMessage(err.message ?: "Sign-in failed")
-                }
+                repo.emitMessage(err.message ?: "Telegram connection failed")
             }
         }
     }

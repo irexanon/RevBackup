@@ -338,9 +338,10 @@ data class TelegramSessionState(
     val loggedIn: Boolean = false,
     val userDisplay: String = "",
     val channelDisplay: String = "",
-    val awaitingCode: Boolean = false,
-    val awaiting2Fa: Boolean = false,
-    val pendingPhone: String = ""
+    val botTokenMask: String = "",
+    val chatId: String = "",
+    val detectedChatId: String = "",
+    val detectedChatTitle: String = ""
 )
 
 @Immutable
@@ -348,7 +349,11 @@ data class TelegramBackupEntry(
     val messageId: String,
     val name: String,
     val sizeBytes: Long,
-    val date: String
+    val date: String,
+    val fileId: String = "",
+    val subFolder: String = "apps",
+    val partMessageIds: List<String> = emptyList(),
+    val partFileIds: List<String> = emptyList()
 )
 
 enum class ImportSourceType(val apiKey: String, val label: String) {

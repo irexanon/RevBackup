@@ -20,6 +20,7 @@ import com.example.data.engine.RevSystemManager
 import com.example.data.engine.RootShell
 import com.example.data.engine.ShizukuBridge
 import com.example.data.engine.SwiftBackupImporter
+import com.example.data.engine.TelegramCloudClient
 import com.example.data.engine.WebDavCloudClient
 import com.example.data.model.*
 import com.example.data.preferences.AppPreferencesRepository
@@ -58,6 +59,7 @@ class BackupRepository(private val context: Context) {
     val localInstaller = LocalPackageInstaller(context)
     val phoneDataEngine = LocalPhoneDataEngine(context, localEngine)
     val webDavClient = WebDavCloudClient(context)
+    val telegramClient = TelegramCloudClient(context)
     val apkBundleImporter = ApkBundleImporter(context, localInstaller)
     val swiftImporter = SwiftBackupImporter(context, localEngine, localInstaller, phoneDataEngine)
 
@@ -246,7 +248,12 @@ class BackupRepository(private val context: Context) {
     ): Pair<DestinationConfig, String>? {
         val allDests = localEngine.readDestinations()
         val rcloneReady = systemManager.findRcloneBinary(isRooted) != null
-        val supportedTypes = if (rcloneReady) setOf("webdav", "saf", "rclone") else setOf("webdav", "saf")
+        val supportedTypes = buildSet {
+            add("webdav")
+            add("saf")
+            if (rcloneReady) add("rclone")
+            if (telegramClient.isConnected()) add("telegram")
+        }
         val chosen = when {
             requestedDestId != "local" -> allDests.firstOrNull { it.id == requestedDestId }
             autoCloudUpload -> {
@@ -266,6 +273,7 @@ class BackupRepository(private val context: Context) {
         localDir: File
     ): Result<String> = when (dest.type) {
         "rclone" -> systemManager.pushRcloneBackup(localDir, dest.pathOrRemote, subFolder, isRooted)
+        "telegram" -> telegramClient.uploadBackupDir(subFolder, localDir)
         else -> webDavClient.uploadBackupDir(dest, password, subFolder, localDir).map { "synced" }
     }
 
@@ -1259,6 +1267,10 @@ class BackupRepository(private val context: Context) {
                     )
                 }
             }
+            "telegram" -> telegramClient.testConnection().fold(
+                onSuccess = { it },
+                onFailure = { FriendlyErrorTranslator.humanize(rawMessage = it.message.orEmpty()) }
+            )
             else -> "Saved destination '${dest.name}' (${dest.type.uppercase()})" 
         }
     }
@@ -1341,6 +1353,16 @@ class BackupRepository(private val context: Context) {
         return when (dest.type) {
             in listOf("webdav", "saf") -> webDavClient.listBackups(dest, localEngine.readDestinationPassword(destId))
             "rclone" -> systemManager.listRcloneRemote(destId, dest.pathOrRemote, isRooted)
+            "telegram" -> telegramClient.listBackups().map { tg ->
+                val pkg = tg.name.substringBefore('/', tg.subFolder)
+                val ts = tg.name.substringAfter('/', tg.date)
+                RcloneBackupEntry(
+                    destId = destId,
+                    rref = tg.messageId,
+                    packageName = pkg,
+                    timestampVersion = ts
+                )
+            }
             else -> emptyList()
         }
     }
@@ -1348,15 +1370,19 @@ class BackupRepository(private val context: Context) {
     fun pullRcloneBackup(destId: String, rref: String) {
         scope.launch {
             val dest = localEngine.readDestinations().firstOrNull { it.id == destId }
-            if (dest != null && dest.type in listOf("webdav", "saf", "rclone")) {
+            if (dest != null && dest.type in listOf("webdav", "saf", "rclone", "telegram")) {
                 val opid = "cloudpull-${UUID.randomUUID().toString().take(8)}"
                 val title = "Download Cloud: $rref"
                 upsertOp(OperationProgress(opid = opid, title = title, type = "cloud-pull", percent = 15, phase = "downloading"))
                 startForegroundServiceIfNeeded(title)
-                val res = if (dest.type == "rclone") {
-                    systemManager.pullRcloneRemote(dest.pathOrRemote, rref, localEngine.backupsRoot, isRooted)
-                } else {
-                    webDavClient.pullBackup(dest, localEngine.readDestinationPassword(destId), rref, localEngine.backupsRoot).map { "Pulled" }
+                val res = when (dest.type) {
+                    "rclone" -> systemManager.pullRcloneRemote(dest.pathOrRemote, rref, localEngine.backupsRoot, isRooted)
+                    "telegram" -> {
+                        val tgEntry = telegramClient.listBackups().firstOrNull { it.messageId == rref || it.name == rref }
+                        if (tgEntry == null) Result.failure(Exception("Telegram backup not found in catalog"))
+                        else telegramClient.pullBackup(tgEntry, localEngine.backupsRoot).map { "Pulled" }
+                    }
+                    else -> webDavClient.pullBackup(dest, localEngine.readDestinationPassword(destId), rref, localEngine.backupsRoot).map { "Pulled" }
                 }
                 res.onSuccess {
                     upsertOp(OperationProgress(opid = opid, title = title, type = "cloud-pull", percent = 100, phase = "downloaded", done = true, ok = true, summaryDetail = "Pulled $rref to local vault"))
@@ -1378,23 +1404,85 @@ class BackupRepository(private val context: Context) {
         return when (dest.type) {
             in listOf("webdav", "saf") -> webDavClient.deleteBackup(dest, localEngine.readDestinationPassword(destId), rref)
             "rclone" -> systemManager.deleteRcloneRemoteEntry(dest.pathOrRemote, rref, isRooted)
+            "telegram" -> telegramClient.deleteBackup(rref)
             else -> false
         }
     }
 
-    // ---- Telegram (not bundled in RevCore) ----
+    // ---- Telegram Bot API Cloud Transport ----
 
-    suspend fun checkTelegramSession(): TelegramSessionState = TelegramSessionState()
-    suspend fun telegramSendCode(phone: String): Result<String> =
-        Result.failure(Exception("Telegram cloud transport is not enabled in this RevCore build; use WebDAV or SAF Cloud Folder."))
-    suspend fun telegramSignIn(phone: String, code: String, password: String): Result<String> =
-        Result.failure(Exception("Telegram cloud transport is not enabled in this RevCore build."))
-    suspend fun telegramLogout(): Boolean = true
-    suspend fun listTelegramBackups(): List<TelegramBackupEntry> = emptyList()
-    fun pullTelegramBackup(entry: TelegramBackupEntry) {
-        emitMessage("Telegram cloud transport is not enabled in this RevCore build.")
+    suspend fun checkTelegramSession(): TelegramSessionState = telegramClient.loadSession()
+
+    suspend fun detectTelegramChat(botToken: String): Result<Pair<String, String>> =
+        telegramClient.detectChatFromUpdates(botToken)
+
+    suspend fun connectTelegramBot(botToken: String, chatId: String): Result<TelegramSessionState> {
+        val res = telegramClient.connectBot(botToken, chatId)
+        res.onSuccess { session ->
+            localEngine.saveDestination(
+                DestinationConfig(
+                    id = "telegram_cloud",
+                    name = "Telegram Cloud (${session.channelDisplay.ifBlank { session.chatId }})",
+                    type = "telegram",
+                    pathOrRemote = session.chatId,
+                    username = session.userDisplay
+                )
+            )
+        }
+        return res
     }
-    suspend fun deleteTelegramBackup(messageId: String): Boolean = false
+
+    suspend fun telegramLogout(): Boolean {
+        localEngine.deleteDestination("telegram_cloud")
+        return telegramClient.logout()
+    }
+
+    suspend fun listTelegramBackups(): List<TelegramBackupEntry> = telegramClient.listBackups()
+
+    fun pullTelegramBackup(entry: TelegramBackupEntry) {
+        scope.launch {
+            val opid = "tgpull-${UUID.randomUUID().toString().take(8)}"
+            val title = "Download Telegram: ${entry.name}"
+            upsertOp(OperationProgress(opid = opid, title = title, type = "cloud-pull", percent = 15, phase = "downloading"))
+            startForegroundServiceIfNeeded(title)
+            telegramClient.pullBackup(entry, localEngine.backupsRoot)
+                .onSuccess { outDir ->
+                    upsertOp(
+                        OperationProgress(
+                            opid = opid,
+                            title = title,
+                            type = "cloud-pull",
+                            percent = 100,
+                            phase = "downloaded",
+                            done = true,
+                            ok = true,
+                            summaryDetail = "Pulled ${entry.name} to ${outDir.name}"
+                        )
+                    )
+                    emitMessage("Downloaded ${entry.name} from Telegram — ready to restore!")
+                    probeEnvironment(reattachOps = false)
+                }
+                .onFailure { err ->
+                    val friendly = FriendlyErrorTranslator.humanize("ERR_TELEGRAM_PULL", err.message.orEmpty())
+                    upsertOp(
+                        OperationProgress(
+                            opid = opid,
+                            title = title,
+                            type = "cloud-pull",
+                            percent = 100,
+                            phase = "failed",
+                            done = true,
+                            ok = false,
+                            errorMessage = friendly
+                        )
+                    )
+                    emitMessage(friendly)
+                }
+            stopForegroundServiceIfIdle()
+        }
+    }
+
+    suspend fun deleteTelegramBackup(messageId: String): Boolean = telegramClient.deleteBackup(messageId)
 
     // ---- Migration (Swift Backup / Neo-Backup / Android-DataBackup) ----
 

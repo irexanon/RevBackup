@@ -72,7 +72,7 @@ private val popularCloudProviders = listOf(
 )
 
 private val privateCloudProviders = listOf(
-    CloudProviderOption("telegram", "Telegram Cloud", "Private channel backups (MTProto)", Icons.AutoMirrored.Rounded.Send, CloudProviderFlow.TELEGRAM, "telegram", requiresRoot = true, badge = "Unlimited"),
+    CloudProviderOption("telegram", "Telegram Cloud", "Private channel or bot vault · Bot API", Icons.AutoMirrored.Rounded.Send, CloudProviderFlow.TELEGRAM, "telegram", requiresRoot = false, badge = "No root"),
     CloudProviderOption("nextcloud", "Nextcloud / OwnCloud", "Self-hosted cloud · Works root & non-root", Icons.Rounded.Language, CloudProviderFlow.NEXTCLOUD, "webdav", requiresRoot = false, badge = "No root"),
     CloudProviderOption("webdav", "WebDAV Server", "Koofr, Hetzner Storage Box, custom DAV", Icons.Rounded.Public, CloudProviderFlow.WEBDAV, "webdav", requiresRoot = false, badge = "No root"),
     CloudProviderOption("saf", "Cloud Folder (Files)", "Drive, OneDrive, Syncthing or USB OTG", Icons.Rounded.FolderShared, CloudProviderFlow.SAF_FOLDER, "saf", requiresRoot = false, badge = "No root")
@@ -1976,25 +1976,27 @@ private fun ServerDestinationSetupSheet(
 }
 
 /**
- * Full-screen Telegram MTProto Cloud Vault
+ * Full-screen Telegram Bot API Cloud Vault (works on Standard, Shizuku, and Root).
  */
 @Composable
 fun TelegramCloudScreen(
     session: TelegramSessionState,
     backups: List<TelegramBackupEntry>,
-    isRooted: Boolean,
     onBack: () -> Unit,
-    onSendCode: (String) -> Unit,
-    onSignIn: (String, String, String) -> Unit,
+    onDetectChat: (String) -> Unit,
+    onConnect: (String, String) -> Unit,
     onLogout: () -> Unit,
     onPull: (TelegramBackupEntry) -> Unit,
     onDelete: (String) -> Unit,
     onRefresh: () -> Unit
 ) {
     val vault = LocalVaultColors.current
-    var phone by remember { mutableStateOf(session.pendingPhone) }
-    var code by remember { mutableStateOf("") }
-    var twoFa by remember { mutableStateOf("") }
+    var botToken by remember { mutableStateOf("") }
+    var chatId by remember(session.detectedChatId, session.chatId) {
+        mutableStateOf(
+            session.detectedChatId.ifBlank { session.chatId }
+        )
+    }
     var pendingDeleteTg by remember { mutableStateOf<TelegramBackupEntry?>(null) }
 
     BackHandler(onBack = onBack)
@@ -2004,7 +2006,7 @@ fun TelegramCloudScreen(
         topBar = {
             SubScreenTopBar(
                 title = "Telegram Cloud",
-                subtitle = "Private channel storage",
+                subtitle = "Bot API private vault",
                 onBack = onBack,
                 actions = {
                     if (session.loggedIn) {
@@ -2014,11 +2016,11 @@ fun TelegramCloudScreen(
                             containerColor = vault.verifiedContainer,
                             modifier = Modifier.padding(end = 12.dp)
                         )
-                    } else if (!isRooted) {
+                    } else {
                         StatusPill(
-                            text = "Root",
-                            color = vault.onWarningContainer,
-                            containerColor = vault.warningContainer,
+                            text = "No root",
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
                             modifier = Modifier.padding(end = 12.dp)
                         )
                     }
@@ -2034,96 +2036,58 @@ fun TelegramCloudScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = tgNavBottom + 24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            if (!isRooted && !session.loggedIn) {
-                item {
-                    FriendlyInfoBanner(
-                        icon = Icons.Rounded.Info,
-                        title = "Root needed for Telegram Cloud",
-                        subtitle = "Grant root via Magisk, KernelSU, or APatch to save and restore encrypted backups in a private Telegram channel.",
-                        tint = vault.warning
-                    )
-                }
-            }
-
             item {
-                var codeRequested by remember(session.pendingPhone) {
-                    mutableStateOf(session.pendingPhone.isNotBlank())
-                }
                 VaultCard(contentPadding = PaddingValues(16.dp)) {
                     if (!session.loggedIn) {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             StatusPill(
-                                text = if (!codeRequested) "Step 1 of 2 · Phone number" else "Step 2 of 2 · Enter code",
+                                text = "Telegram Bot API · Works root & non-root",
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 containerColor = MaterialTheme.colorScheme.primaryContainer
                             )
                             Text(
-                                text = if (!codeRequested) {
-                                    "Enter your Telegram phone number. Telegram will send you a one-time login code."
-                                } else {
-                                    "Check your Telegram app for the login code and enter it below."
-                                },
+                                text = "1) Create a bot via @BotFather (/newbot) and paste the token below.\n2) Add the bot as admin in a private channel (or send /start in DM), then tap Detect Chat or enter @channel / -100... ID.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            SecretTextField(
+                                value = botToken,
+                                onValueChange = { botToken = it },
+                                label = "Bot Token (123456:ABC...)"
+                            )
                             OutlinedTextField(
-                                value = phone,
-                                onValueChange = { phone = it },
-                                label = { Text("Phone number (e.g. +1 555 019 4820)") },
+                                value = chatId,
+                                onValueChange = { chatId = it },
+                                label = { Text("Channel or Chat ID (optional if detected)") },
+                                placeholder = { Text("@my_backup_channel or -1001234567890") },
                                 shape = RoundedCornerShape(16.dp),
                                 singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("telegram_chat_id_input")
                             )
-                            if (!codeRequested) {
-                                Button(
-                                    onClick = {
-                                        onSendCode(phone.trim())
-                                        codeRequested = true
-                                    },
-                                    enabled = phone.trim().length >= 6,
-                                    shape = CircleShape,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(48.dp)
-                                ) {
-                                    Text("Send login code", fontWeight = FontWeight.SemiBold)
-                                }
-                                TextButton(
-                                    onClick = { codeRequested = true },
-                                    modifier = Modifier.align(Alignment.CenterHorizontally)
-                                ) {
-                                    Text("Already have a code?")
-                                }
-                            } else {
-                                OutlinedTextField(
-                                    value = code,
-                                    onValueChange = { code = it },
-                                    label = { Text("Telegram login code") },
-                                    shape = RoundedCornerShape(16.dp),
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                SecretTextField(
-                                    value = twoFa,
-                                    onValueChange = { twoFa = it },
-                                    label = "2FA password (only if enabled)"
-                                )
-                                ConnectedSplitButtons(
-                                    leftText = "Resend code",
-                                    leftIcon = Icons.Rounded.Refresh,
-                                    onLeftClick = { onSendCode(phone.trim()) },
-                                    rightText = "Connect channel",
-                                    rightIcon = Icons.Rounded.Check,
-                                    onRightClick = { onSignIn(phone.trim(), code.trim(), twoFa) },
-                                    leftContainer = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    leftContent = MaterialTheme.colorScheme.onSurface,
-                                    rightContainer = MaterialTheme.colorScheme.primary,
-                                    rightContent = MaterialTheme.colorScheme.onPrimary,
-                                    leftWeight = 0.85f,
-                                    rightWeight = 1.25f,
-                                    buttonHeight = 46.dp
+                            if (session.detectedChatTitle.isNotBlank()) {
+                                Text(
+                                    text = "Detected: ${session.detectedChatTitle} (${session.detectedChatId})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary
                                 )
                             }
+                            ConnectedSplitButtons(
+                                leftText = "Detect chat",
+                                leftIcon = Icons.Rounded.Search,
+                                onLeftClick = { onDetectChat(botToken.trim()) },
+                                rightText = "Connect vault",
+                                rightIcon = Icons.Rounded.Check,
+                                onRightClick = { onConnect(botToken.trim(), chatId.trim()) },
+                                leftContainer = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                leftContent = MaterialTheme.colorScheme.onSurface,
+                                rightContainer = MaterialTheme.colorScheme.primary,
+                                rightContent = MaterialTheme.colorScheme.onPrimary,
+                                leftWeight = 0.9f,
+                                rightWeight = 1.25f,
+                                buttonHeight = 48.dp
+                            )
                         }
                     } else {
                         Row(
@@ -2131,19 +2095,24 @@ fun TelegramCloudScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    text = session.userDisplay.ifBlank { "Telegram Account" },
+                                    text = session.channelDisplay.ifBlank { "Telegram Cloud Vault" },
                                     style = MaterialTheme.typography.titleMedium
                                 )
                                 Text(
-                                    text = session.channelDisplay.ifBlank { "Private Backup Channel Linked" },
+                                    text = "${session.userDisplay.ifBlank { "Bot" }} · ${session.botTokenMask.ifBlank { session.chatId }}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            TextButton(onClick = onLogout) {
-                                Text("Log out", color = vault.danger)
+                            TextButton(
+                                onClick = onLogout,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("telegram_logout_button")
+                            ) {
+                                Text("Disconnect", color = vault.danger)
                             }
                         }
                     }
@@ -2159,16 +2128,18 @@ fun TelegramCloudScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Saved in cloud",
+                        text = "Saved in cloud (${backups.size})",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    Text(
-                        text = "Refresh",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.clickable(onClick = onRefresh)
-                    )
+                    TextButton(
+                        onClick = onRefresh,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("telegram_refresh_button")
+                    ) {
+                        Text("Refresh")
+                    }
                 }
             }
 
@@ -2177,18 +2148,14 @@ fun TelegramCloudScreen(
                     VaultCard(contentPadding = PaddingValues(18.dp)) {
                         EmptyVaultState(
                             icon = Icons.AutoMirrored.Rounded.Send,
-                            title = if (session.loggedIn) "No cloud backups yet" else "Connect your channel above",
-                            subtitle = "Backups uploaded to your private Telegram channel will appear here for one-tap restore."
+                            title = if (session.loggedIn) "No cloud backups yet" else "Connect your bot above",
+                            subtitle = "Backups synced to Telegram Cloud are indexed in your private channel for one-tap restore on any device."
                         )
                     }
                 }
             } else {
-                items(backups, key = { it.messageId }) { entry ->
-                    Surface(
-                        shape = RoundedCornerShape(24.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
+                items(backups, key = { "${it.messageId}_${it.name}" }) { entry ->
+                    VaultCard(contentPadding = PaddingValues(0.dp)) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
