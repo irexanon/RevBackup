@@ -6,7 +6,17 @@ import com.revbackup.core.daemon.RevDaemonClient
 import com.revbackup.core.installer.LocalPackageInstaller
 import com.revbackup.core.model.*
 import com.revbackup.core.phonedata.RevPhoneDataEngine
+import com.revbackup.core.api.RevResult
+import com.revbackup.core.privilege.PrivilegeMode
+import com.revbackup.core.privilege.PrivilegeProvider
+import com.revbackup.core.privilege.RootPrivilegeProvider
 import com.revbackup.core.privilege.ShizukuBridge
+import com.revbackup.core.privilege.ShizukuPrivilegeProvider
+import com.revbackup.core.privilege.StandardPrivilegeProvider
+import com.revbackup.core.usecase.PlanBackupUseCase
+import com.revbackup.core.usecase.RunBackupUseCase
+import com.revbackup.core.usecase.RunRestoreUseCase
+import com.revbackup.core.usecase.VerifyBackupUseCase
 import com.revbackup.core.system.RevSystemManager
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -34,6 +44,20 @@ internal class RevBackupRestoreCoordinator(
     private val onRefreshVault: suspend () -> Unit
 ) {
     private val isRooted: Boolean get() = isRootedProvider()
+    private val planBackupUseCase = PlanBackupUseCase()
+    private val runBackupUseCase = RunBackupUseCase(appEngine, privilegedAppEngine, systemManager, env.appContext.packageName)
+    private val runRestoreUseCase = RunRestoreUseCase(appEngine, privilegedAppEngine, systemManager, installer, env.appContext.packageName)
+    private val verifyBackupUseCase = VerifyBackupUseCase(inspector)
+
+    private suspend fun resolvePrivilegeAndBackend(): Pair<PrivilegeProvider, RevDaemonClient.Backend?> {
+        val backend = resolveActiveDaemonBackend()
+        val provider: PrivilegeProvider = when (backend) {
+            RevDaemonClient.Backend.ROOT -> RootPrivilegeProvider(env.appContext)
+            RevDaemonClient.Backend.SHIZUKU -> ShizukuPrivilegeProvider(env.appContext)
+            null -> if (isRooted) RootPrivilegeProvider(env.appContext) else StandardPrivilegeProvider()
+        }
+        return provider to backend
+    }
 
     private suspend fun resolveActiveDaemonBackend(): RevDaemonClient.Backend? {
         if (isRooted) {
@@ -265,36 +289,17 @@ internal class RevBackupRestoreCoordinator(
                     OperationProgress(opid = opid, title = title, type = if (request.testOnly) "test-restore" else "restore", percent = pct, phase = phase, item = item)
                 )
             }
-            val manifestFile = File(request.ref, "manifest.json")
-            val isRevCoreManifest = runCatching {
-                manifestFile.exists() && JSONObject(manifestFile.readText()).optString("engine", "").startsWith("revcore")
-            }.getOrDefault(false)
-            val backend = if (!request.testOnly) resolveActiveDaemonBackend() else null
             val res = if (request.testOnly) {
-                inspector.verifyOrTestRestore(request.ref, request.passphrase, progressCb)
-            } else if (backend != null && (isRevCoreManifest || isRooted)) {
-                privilegedAppEngine.restoreAppWithRevCore(
-                    ref = request.ref,
-                    passphrase = request.passphrase,
-                    selectedItems = request.items,
-                    backend = backend,
-                    installer = installer,
-                    spoofInstaller = request.spoofInstaller,
-                    systemManager = systemManager,
-                    includeSsaid = request.includeSsaid,
-                    includeNetpolicy = request.includeNetpolicy,
-                    deepSpoof = request.deepSpoof,
-                    asSystem = request.asSystem,
-                    onProgress = progressCb
-                )
+                when (val v = verifyBackupUseCase(request.ref, request.passphrase, progressCb)) {
+                    is RevResult.Ok -> Result.success(v.value)
+                    is RevResult.Err -> Result.failure(IllegalStateException("${v.error.code}: ${v.error.message}"))
+                }
             } else {
-                appEngine.restoreAppLocal(
-                    ref = request.ref,
-                    passphrase = request.passphrase,
-                    selectedItems = request.items,
-                    installer = installer,
-                    onProgress = progressCb
-                )
+                val (privilege, backend) = resolvePrivilegeAndBackend()
+                when (val r = runRestoreUseCase(request, privilege, backend, progressCb)) {
+                    is RevResult.Ok -> Result.success(r.value)
+                    is RevResult.Err -> Result.failure(IllegalStateException("${r.error.code}: ${r.error.message}"))
+                }
             }
             res.onSuccess { msg ->
                 tracker.upsertOp(

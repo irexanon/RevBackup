@@ -5,17 +5,16 @@ import com.revbackup.core.daemon.RevDaemonClient
 import com.revbackup.core.engine.RevVaultStore
 import com.revbackup.core.model.RcloneBackupEntry
 import com.revbackup.core.privilege.RootShell
+import com.revbackup.core.security.RevSecurityGuards
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
 import org.json.JSONObject
-import com.revbackup.core.security.RevSecurityGuards
 import java.io.File
 import java.util.concurrent.TimeUnit
 
 /**
  * Root phone-data categories (Wi-Fi, Bluetooth, RCS/Messaging, Private DNS, System Settings)
- * and external rclone CLI configuration & sync execution.
+ * and external rclone CLI configuration & sync execution using locked-down daemon methods.
  */
 class RevRootPhoneAndRcloneManager(
     private val context: Context,
@@ -37,14 +36,12 @@ class RevRootPhoneAndRcloneManager(
 
         if ("wifi" in categories) {
             onProgress(78, "archiving", "wifi")
-            val wifiSrc = resolveLiveWifiDir()
             val wifiArchive = File(outDir, "root_wifi.$ext")
-            val res = RevDaemonClient.packDirectory(
+            val res = RevDaemonClient.backupSystemPhoneData(
                 context = context,
                 backend = RevDaemonClient.Backend.ROOT,
-                sourceDir = wifiSrc,
+                category = "wifi",
                 outArchivePath = wifiArchive.absolutePath,
-                excludeCache = false,
                 passphrase = usePass
             )
             if (res.optBoolean("ok", false) && wifiArchive.exists()) {
@@ -58,12 +55,11 @@ class RevRootPhoneAndRcloneManager(
         if ("bluetooth" in categories) {
             onProgress(82, "archiving", "bluetooth")
             val btArchive = File(outDir, "root_bluetooth.$ext")
-            val res = RevDaemonClient.packDirectory(
+            val res = RevDaemonClient.backupSystemPhoneData(
                 context = context,
                 backend = RevDaemonClient.Backend.ROOT,
-                sourceDir = "/data/misc/bluedroid",
+                category = "bluetooth",
                 outArchivePath = btArchive.absolutePath,
-                excludeCache = false,
                 passphrase = usePass
             )
             if (res.optBoolean("ok", false) && btArchive.exists()) {
@@ -79,12 +75,11 @@ class RevRootPhoneAndRcloneManager(
             val msgPkg = "com.google.android.apps.messaging"
             RevDaemonClient.forceStop(context, RevDaemonClient.Backend.ROOT, msgPkg)
             val rcsArchive = File(outDir, "root_rcs.$ext")
-            val res = RevDaemonClient.packDirectory(
+            val res = RevDaemonClient.backupSystemPhoneData(
                 context = context,
                 backend = RevDaemonClient.Backend.ROOT,
-                sourceDir = "/data/user/0/$msgPkg/databases",
+                category = "rcs",
                 outArchivePath = rcsArchive.absolutePath,
-                excludeCache = false,
                 passphrase = usePass
             )
             if (res.optBoolean("ok", false) && rcsArchive.exists()) {
@@ -97,17 +92,15 @@ class RevRootPhoneAndRcloneManager(
 
         if ("dns" in categories) {
             onProgress(88, "exporting", "dns")
-            val modeRes = RevDaemonClient.execArgs(
-                context, RevDaemonClient.Backend.ROOT,
-                listOf("settings", "get", "global", "private_dns_mode"), timeoutSec = 5
+            val modeRes = RevDaemonClient.getSystemSetting(
+                context, RevDaemonClient.Backend.ROOT, "global", "private_dns_mode"
             )
-            val specRes = RevDaemonClient.execArgs(
-                context, RevDaemonClient.Backend.ROOT,
-                listOf("settings", "get", "global", "private_dns_specifier"), timeoutSec = 5
+            val specRes = RevDaemonClient.getSystemSetting(
+                context, RevDaemonClient.Backend.ROOT, "global", "private_dns_specifier"
             )
             val dnsObj = JSONObject()
-                .put("mode", modeRes.optString("output").trim().takeIf { it != "null" }.orEmpty())
-                .put("specifier", specRes.optString("output").trim().takeIf { it != "null" }.orEmpty())
+                .put("mode", modeRes.optString("value").trim().takeIf { it != "null" }.orEmpty())
+                .put("specifier", specRes.optString("value").trim().takeIf { it != "null" }.orEmpty())
             File(stagingDir, "private_dns.json").writeText(dnsObj.toString(2))
             backedCats.add("dns")
             notes.add("Private DNS")
@@ -118,10 +111,7 @@ class RevRootPhoneAndRcloneManager(
             val allSettings = JSONObject()
             var totalKeys = 0
             for (ns in listOf("system", "secure", "global")) {
-                val res = RevDaemonClient.execArgs(
-                    context, RevDaemonClient.Backend.ROOT,
-                    listOf("settings", "list", ns), timeoutSec = 10
-                )
+                val res = RevDaemonClient.listSystemSettings(context, RevDaemonClient.Backend.ROOT, ns)
                 val map = parseSettingsList(res.optString("output"))
                 val filtered = filterSafeSystemSettings(map)
                 val nsObj = JSONObject()
@@ -135,7 +125,6 @@ class RevRootPhoneAndRcloneManager(
                 notes.add("$totalKeys system settings")
             }
         }
-
         backedCats to notes
     }
 
@@ -148,7 +137,6 @@ class RevRootPhoneAndRcloneManager(
     ): List<String> = withContext(Dispatchers.IO) {
         val summary = mutableListOf<String>()
         val usePass = passphrase.trim()
-
         fun findRootArchive(prefix: String): File? =
             listOf("$prefix.rvb2", "$prefix.tar.zst")
                 .map { File(backupDir, it) }
@@ -157,16 +145,14 @@ class RevRootPhoneAndRcloneManager(
         if ("wifi" in categories) {
             findRootArchive("root_wifi")?.let { arc ->
                 onProgress(82, "restoring", "wifi")
-                val targetDir = resolveLiveWifiDir()
-                val res = RevDaemonClient.unpackDirectory(
+                val res = RevDaemonClient.restoreSystemPhoneData(
                     context = context,
                     backend = RevDaemonClient.Backend.ROOT,
+                    category = "wifi",
                     archivePath = arc.absolutePath,
-                    targetDir = targetDir,
                     passphrase = usePass
                 )
                 if (res.optBoolean("ok", false)) {
-                    RevDaemonClient.execArgs(context, RevDaemonClient.Backend.ROOT, listOf("restorecon", "-RF", targetDir), 8)
                     summary.add("Wi-Fi networks (reboot to reload)")
                 }
             }
@@ -175,15 +161,14 @@ class RevRootPhoneAndRcloneManager(
         if ("bluetooth" in categories) {
             findRootArchive("root_bluetooth")?.let { arc ->
                 onProgress(86, "restoring", "bluetooth")
-                val res = RevDaemonClient.unpackDirectory(
+                val res = RevDaemonClient.restoreSystemPhoneData(
                     context = context,
                     backend = RevDaemonClient.Backend.ROOT,
+                    category = "bluetooth",
                     archivePath = arc.absolutePath,
-                    targetDir = "/data/misc/bluedroid",
                     passphrase = usePass
                 )
                 if (res.optBoolean("ok", false)) {
-                    RevDaemonClient.execArgs(context, RevDaemonClient.Backend.ROOT, listOf("restorecon", "-RF", "/data/misc/bluedroid"), 8)
                     summary.add("Bluetooth pairings (reboot recommended)")
                 }
             }
@@ -193,22 +178,25 @@ class RevRootPhoneAndRcloneManager(
             findRootArchive("root_rcs")?.let { arc ->
                 onProgress(89, "restoring", "rcs")
                 val msgPkg = "com.google.android.apps.messaging"
-                val uid = runCatching { context.packageManager.getApplicationInfo(msgPkg, 0).uid }.getOrDefault(-1)
                 RevDaemonClient.forceStop(context, RevDaemonClient.Backend.ROOT, msgPkg)
-                val res = RevDaemonClient.restoreAppDataTree(
-                    context = context,
-                    backend = RevDaemonClient.Backend.ROOT,
-                    packageName = msgPkg,
-                    archivePath = arc.absolutePath,
-                    targetDataDir = "/data/user/0/$msgPkg/databases",
-                    targetDeDataDir = "",
-                    targetUid = uid,
-                    targetGid = uid,
-                    restoreSelinux = true,
-                    passphrase = usePass
-                )
-                if (res.optBoolean("ok", false)) {
-                    summary.add("RCS chat databases")
+                val uid = runCatching { context.packageManager.getApplicationInfo(msgPkg, 0).uid }.getOrDefault(-1)
+                if (uid > 0) {
+                    val res = RevDaemonClient.restoreAppDataTree(
+                        context = context,
+                        backend = RevDaemonClient.Backend.ROOT,
+                        packageName = msgPkg,
+                        archivePath = arc.absolutePath,
+                        targetDataDir = "/data/user/0/$msgPkg/databases",
+                        targetDeDataDir = "",
+                        targetUid = uid,
+                        targetGid = uid,
+                        restoreSelinux = true,
+                        cleanRestore = false,
+                        passphrase = usePass
+                    )
+                    if (res.optBoolean("ok", false)) {
+                        summary.add("RCS databases")
+                    }
                 }
             }
         }
@@ -216,53 +204,42 @@ class RevRootPhoneAndRcloneManager(
         if ("dns" in categories) {
             val dnsFile = File(stagingDir, "private_dns.json")
             if (dnsFile.exists()) {
-                onProgress(92, "restoring", "dns")
-                val o = JSONObject(dnsFile.readText())
-                val mode = o.optString("mode")
-                val spec = o.optString("specifier")
+                val obj = runCatching { JSONObject(dnsFile.readText()) }.getOrNull()
+                val mode = obj?.optString("mode").orEmpty()
+                val spec = obj?.optString("specifier").orEmpty()
                 if (mode.isNotBlank()) {
-                    RevDaemonClient.execArgs(context, RevDaemonClient.Backend.ROOT, listOf("settings", "put", "global", "private_dns_mode", mode), 5)
+                    RevDaemonClient.putSystemSetting(context, RevDaemonClient.Backend.ROOT, "global", "private_dns_mode", mode)
                 }
                 if (spec.isNotBlank()) {
-                    RevDaemonClient.execArgs(context, RevDaemonClient.Backend.ROOT, listOf("settings", "put", "global", "private_dns_specifier", spec), 5)
+                    RevDaemonClient.putSystemSetting(context, RevDaemonClient.Backend.ROOT, "global", "private_dns_specifier", spec)
                 }
-                summary.add("Private DNS")
+                if (mode.isNotBlank() || spec.isNotBlank()) summary.add("Private DNS")
             }
         }
 
         if ("system_settings" in categories) {
-            val sysFile = File(stagingDir, "system_settings.json")
-            if (sysFile.exists()) {
-                onProgress(95, "restoring", "system_settings")
-                val root = JSONObject(sysFile.readText())
+            val settingsFile = File(stagingDir, "system_settings.json")
+            if (settingsFile.exists()) {
+                val rootObj = runCatching { JSONObject(settingsFile.readText()) }.getOrNull()
                 var count = 0
                 for (ns in listOf("system", "secure", "global")) {
-                    val nsObj = root.optJSONObject(ns) ?: continue
-                    nsObj.keys().forEach { k ->
-                        val v = nsObj.optString(k)
-                        if (isSafeSystemSettingKey(k) && v.isNotBlank() && v.length < 512) {
-                            val r = RevDaemonClient.execArgs(
-                                context, RevDaemonClient.Backend.ROOT,
-                                listOf("settings", "put", ns, k, v), timeoutSec = 4
-                            )
-                            if (r.optInt("exitCode", -1) == 0) count++
+                    val nsObj = rootObj?.optJSONObject(ns) ?: continue
+                    val keys = nsObj.keys()
+                    while (keys.hasNext()) {
+                        val key = keys.next()
+                        if (!isSafeSystemSettingKey(key)) continue
+                        val value = nsObj.optString(key, "")
+                        if (value.isNotEmpty() &&
+                            RevDaemonClient.putSystemSetting(context, RevDaemonClient.Backend.ROOT, ns, key, value)
+                        ) {
+                            count++
                         }
                     }
                 }
                 if (count > 0) summary.add("$count system settings")
             }
         }
-
         summary
-    }
-
-    private suspend fun resolveLiveWifiDir(): String {
-        val check = RevDaemonClient.execArgs(
-            context, RevDaemonClient.Backend.ROOT,
-            listOf("sh", "-c", "[ -d /data/misc/apexdata/com.android.wifi ] && echo /data/misc/apexdata/com.android.wifi || echo /data/misc/wifi"),
-            timeoutSec = 4
-        )
-        return check.optString("output").trim().ifBlank { "/data/misc/wifi" }
     }
 
     // ---- External rclone CLI Cloud Sync (when rclone binary is available) ----
@@ -288,21 +265,22 @@ class RevRootPhoneAndRcloneManager(
         RootShell.discoverTools(rooted).firstOrNull { it.name == "rclone" && it.available }?.resolvedPath
 
     private suspend fun runRcloneCommand(args: List<String>, rooted: Boolean, timeoutSec: Int = 60): Pair<Int, String> {
-        val bin = findRcloneBinary(rooted) ?: return -1 to "rclone binary not installed on device"
-        val fullArgs = listOf(bin, "--config", rcloneConfFile.absolutePath) + args
-        return if (rooted) {
-            val res = RevDaemonClient.execArgs(context, RevDaemonClient.Backend.ROOT, fullArgs, timeoutSec)
-            res.optInt("exitCode", -1) to res.optString("output")
-        } else {
-            runCatching {
-                val p = ProcessBuilder(fullArgs).redirectErrorStream(true).start()
-                if (!p.waitFor(timeoutSec.toLong(), TimeUnit.SECONDS)) {
-                    p.destroyForcibly()
-                    return -1 to "rclone timed out"
-                }
-                p.exitValue() to p.inputStream.bufferedReader().use { it.readText() }
-            }.getOrElse { -1 to (it.message ?: "rclone execution failed") }
+        if (rooted) {
+            val res = RevDaemonClient.runRclone(
+                context, RevDaemonClient.Backend.ROOT, rcloneConfFile.absolutePath, args, timeoutSec
+            )
+            return res.optInt("exitCode", -1) to res.optString("output")
         }
+        val bin = findRcloneBinary(false) ?: return -1 to "rclone binary not installed on device"
+        val fullArgs = listOf(bin, "--config", rcloneConfFile.absolutePath) + args
+        return runCatching {
+            val p = ProcessBuilder(fullArgs).redirectErrorStream(true).start()
+            if (!p.waitFor(timeoutSec.toLong(), TimeUnit.SECONDS)) {
+                p.destroyForcibly()
+                return -1 to "rclone timed out"
+            }
+            p.exitValue() to p.inputStream.bufferedReader().use { it.readText() }
+        }.getOrElse { -1 to (it.message ?: "rclone execution failed") }
     }
 
     suspend fun testRcloneRemote(remoteSpec: String, rooted: Boolean): Result<String> = withContext(Dispatchers.IO) {
@@ -351,9 +329,6 @@ class RevRootPhoneAndRcloneManager(
             val target = "${remoteSpec.trimEnd('/')}/$cleanRel"
             runRcloneCommand(listOf("purge", target), rooted, timeoutSec = 30).first == 0
         }
-
-    // ---- /data/adb Tree & Root Backups ----
-
 
     companion object {
         private val UNSAFE_SYSTEM_SETTING_KEYS = setOf(

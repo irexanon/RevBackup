@@ -1,0 +1,433 @@
+package com.revbackup.core.daemon
+
+import com.revbackup.core.archive.RevArchiveEngine
+import com.revbackup.core.archive.RevPosixFs
+import com.revbackup.core.ipc.IRevProgressCallback
+import com.revbackup.core.security.RevSecurityGuards
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.TimeUnit
+
+/**
+ * Fixed, strictly-parameterized privileged system operations executed inside RevDaemonImpl.
+ * No arbitrary shell or generic execArgs is exposed.
+ */
+internal object RevDaemonSystemOps {
+    private const val SYSMOUNT_MODULE_DIR = "/data/adb/modules/revbackup_sysmount"
+    private val ALLOWED_PHONE_CATEGORIES = setOf("wifi", "bluetooth", "rcs")
+    private val HEX_16_REGEX = Regex("^[0-9a-fA-F]{8,64}$")
+    private val RCLONE_SUBCOMMANDS = setOf(
+        "version", "lsd", "lsjson", "lsf", "copy", "copyto", "sync", "mkdir", "deletefile", "purge", "about", "check"
+    )
+
+    fun runFixedProcess(argv: List<String>, timeoutSec: Int = 20): Pair<Int, String> {
+        return runCatching {
+            val proc = ProcessBuilder(argv)
+                .redirectErrorStream(true)
+                .start()
+            val out = proc.inputStream.bufferedReader().readText()
+            val finished = proc.waitFor(timeoutSec.coerceIn(2, 600).toLong(), TimeUnit.SECONDS)
+            if (!finished) {
+                proc.destroyForcibly()
+                return -1 to "Timed out after ${timeoutSec}s"
+            }
+            proc.exitValue() to out.trim()
+        }.getOrElse { -1 to (it.message ?: "Process launch failed") }
+    }
+
+    /**
+     * Queries installed/hidden state and current UID for [packageName] in [userId] via
+     * `pm list packages -U --user <userId>` and `pm list packages -u -U --user <userId>`.
+     */
+    fun queryPackageState(packageName: String, userId: Int): JSONObject {
+        val out = JSONObject()
+        if (!RevSecurityGuards.isValidPackageName(packageName) || userId < 0 || userId > 9999) {
+            return out.put("ok", false).put("installed", false).put("hidden", false).put("uid", -1)
+        }
+        val activeRes = runFixedProcess(listOf("pm", "list", "packages", "-U", "--user", userId.toString(), packageName), 12)
+        val activeUid = parsePmPackageUid(activeRes.second, packageName)
+        if (activeUid > 0) {
+            return out
+                .put("ok", true)
+                .put("installed", true)
+                .put("hidden", false)
+                .put("uid", activeUid)
+        }
+        val allRes = runFixedProcess(listOf("pm", "list", "packages", "-u", "-U", "--user", userId.toString(), packageName), 12)
+        val hiddenUid = parsePmPackageUid(allRes.second, packageName)
+        return out
+            .put("ok", true)
+            .put("installed", false)
+            .put("hidden", hiddenUid >= 0)
+            .put("uid", hiddenUid)
+    }
+
+    internal fun parsePmPackageUid(rawOutput: String, packageName: String): Int {
+        val prefix = "package:$packageName"
+        for (line in rawOutput.lineSequence()) {
+            val trimmed = line.trim()
+            if (trimmed == prefix || trimmed.startsWith("$prefix ")) {
+                val m = Regex("uid:(\\d+)").find(trimmed)
+                return m?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            }
+        }
+        return -1
+    }
+
+    fun setInstallSource(packageName: String, installerPackage: String): JSONObject {
+        if (!RevSecurityGuards.isValidPackageName(packageName) ||
+            !RevSecurityGuards.isValidPackageName(installerPackage)
+        ) {
+            return JSONObject().put("ok", false).put("message", "Invalid package name")
+        }
+        val (code, out) = runFixedProcess(listOf("pm", "set-installer", packageName, installerPackage), 10)
+        return JSONObject().put("ok", code == 0).put("exitCode", code).put("output", out)
+    }
+
+    fun listUsers(): JSONObject {
+        val (code, out) = runFixedProcess(listOf("pm", "list", "users"), 10)
+        return JSONObject().put("ok", code == 0).put("exitCode", code).put("output", out)
+    }
+
+    fun getAppOps(packageName: String): JSONObject {
+        if (!RevSecurityGuards.isValidPackageName(packageName)) {
+            return JSONObject().put("ok", false).put("output", "")
+        }
+        val (code, out) = runFixedProcess(listOf("appops", "get", packageName), 10)
+        return JSONObject().put("ok", code == 0).put("exitCode", code).put("output", out)
+    }
+
+    fun readPackageSsaid(packageName: String, userId: Int): JSONObject {
+        if (!RevSecurityGuards.isValidPackageName(packageName) || userId < 0 || userId > 9999) {
+            return JSONObject().put("ok", false).put("ssaid", "")
+        }
+        val ssaidPath = "/data/system/users/$userId/settings_ssaid.xml"
+        val file = File(ssaidPath)
+        if (!file.exists()) {
+            return JSONObject().put("ok", false).put("message", "settings_ssaid.xml not found")
+        }
+        val abxRes = runFixedProcess(listOf("abx2xml", ssaidPath, "-"), 10)
+        val xmlText = if (abxRes.first == 0 && abxRes.second.contains("<settings")) {
+            abxRes.second
+        } else {
+            runCatching { file.readText() }.getOrDefault("")
+        }
+        val escaped = Regex.escape(packageName)
+        val tag = Regex("<setting\\b[^>]*package=\"$escaped\"[^>]*>").find(xmlText)?.value
+        val value = tag?.let { Regex("value=\"([^\"]+)\"").find(it)?.groupValues?.get(1) }.orEmpty()
+        return JSONObject()
+            .put("ok", value.isNotBlank())
+            .put("ssaid", value)
+            .put("abx", abxRes.first == 0)
+    }
+
+    fun writePackageSsaid(packageName: String, userId: Int, ssaidHex: String): Boolean {
+        if (!RevSecurityGuards.isValidPackageName(packageName) || userId < 0 || userId > 9999) return false
+        if (!HEX_16_REGEX.matches(ssaidHex.trim())) return false
+        val ssaidPath = "/data/system/users/$userId/settings_ssaid.xml"
+        val file = File(ssaidPath)
+        if (!file.exists()) return false
+        val abxRes = runFixedProcess(listOf("abx2xml", ssaidPath, "-"), 10)
+        val isAbx = abxRes.first == 0 && abxRes.second.contains("<settings")
+        val xmlText = if (isAbx) abxRes.second else runCatching { file.readText() }.getOrNull() ?: return false
+
+        val escaped = Regex.escape(packageName)
+        val match = Regex("<setting\\b[^>]*package=\"$escaped\"[^>]*>").find(xmlText) ?: return false
+        val updatedTag = match.value.replace(Regex("value=\"[^\"]+\""), "value=\"${ssaidHex.trim()}\"")
+            .replace(Regex("defaultValue=\"[^\"]+\""), "defaultValue=\"${ssaidHex.trim()}\"")
+        val patchedXml = xmlText.substring(0, match.range.first) + updatedTag + xmlText.substring(match.range.last + 1)
+
+        val tmpXml = File.createTempFile("rev_ssaid_", ".xml")
+        return try {
+            tmpXml.writeText(patchedXml)
+            if (isAbx) {
+                val (code, _) = runFixedProcess(listOf("xml2abx", tmpXml.absolutePath, ssaidPath), 10)
+                code == 0
+            } else {
+                file.writeText(patchedXml)
+                true
+            }
+        } finally {
+            tmpXml.delete()
+        }
+    }
+
+    fun getNetpolicy(uid: Int): JSONObject {
+        if (uid <= 0) return JSONObject().put("ok", false)
+        val bl = runFixedProcess(listOf("cmd", "netpolicy", "list", "restrict-background-blacklist"), 8)
+        val wl = runFixedProcess(listOf("cmd", "netpolicy", "list", "restrict-background-whitelist"), 8)
+        val uidStr = uid.toString()
+        val blSet = Regex("\\b\\d+\\b").findAll(bl.second).map { it.value }.toSet()
+        val wlSet = Regex("\\b\\d+\\b").findAll(wl.second).map { it.value }.toSet()
+        return JSONObject()
+            .put("ok", bl.first == 0 || wl.first == 0)
+            .put("restrict_background", uidStr in blSet)
+            .put("whitelist", uidStr in wlSet)
+    }
+
+    fun setNetpolicy(uid: Int, restrictBackground: Boolean, whitelist: Boolean): Boolean {
+        if (uid <= 0) return false
+        var ok = true
+        val blAction = if (restrictBackground) "add" else "remove"
+        val r1 = runFixedProcess(listOf("cmd", "netpolicy", blAction, "restrict-background-blacklist", uid.toString()), 8)
+        if (r1.first != 0) ok = false
+        val wlAction = if (whitelist) "add" else "remove"
+        val r2 = runFixedProcess(listOf("cmd", "netpolicy", wlAction, "restrict-background-whitelist", uid.toString()), 8)
+        if (r2.first != 0) ok = false
+        return ok
+    }
+
+    fun getBatteryWhitelist(packageName: String): Boolean {
+        if (!RevSecurityGuards.isValidPackageName(packageName)) return false
+        val (code, out) = runFixedProcess(listOf("dumpsys", "deviceidle", "whitelist"), 8)
+        if (code != 0) return false
+        return out.lineSequence().any { line ->
+            val parts = line.split(',')
+            parts.size >= 2 && parts[1].trim() == packageName
+        }
+    }
+
+    fun setBatteryWhitelist(packageName: String, whitelisted: Boolean): Boolean {
+        if (!RevSecurityGuards.isValidPackageName(packageName)) return false
+        val arg = if (whitelisted) "+$packageName" else "-$packageName"
+        val (code, _) = runFixedProcess(listOf("dumpsys", "deviceidle", "whitelist", arg), 8)
+        return code == 0
+    }
+
+    fun getNotificationPolicy(packageName: String): JSONObject {
+        if (!RevSecurityGuards.isValidPackageName(packageName)) return JSONObject().put("ok", false)
+        val (code, out) = runFixedProcess(listOf("appops", "get", packageName, "POST_NOTIFICATION"), 8)
+        val allowed = !out.contains("ignore", ignoreCase = true) && !out.contains("deny", ignoreCase = true)
+        return JSONObject().put("ok", code == 0).put("allowed", allowed).put("raw", out)
+    }
+
+    fun setNotificationPolicy(packageName: String, allowed: Boolean): Boolean {
+        if (!RevSecurityGuards.isValidPackageName(packageName)) return false
+        val mode = if (allowed) "allow" else "ignore"
+        val (code, _) = runFixedProcess(listOf("appops", "set", packageName, "POST_NOTIFICATION", mode), 8)
+        return code == 0
+    }
+
+    fun getSystemSetting(namespace: String, key: String): JSONObject {
+        if (!RevSecurityGuards.isValidSettingNamespace(namespace) || !RevSecurityGuards.isValidSettingKey(key)) {
+            return JSONObject().put("ok", false).put("value", "")
+        }
+        val (code, out) = runFixedProcess(listOf("settings", "get", namespace, key), 6)
+        return JSONObject().put("ok", code == 0).put("value", out)
+    }
+
+    fun listSystemSettings(namespace: String): JSONObject {
+        if (!RevSecurityGuards.isValidSettingNamespace(namespace)) {
+            return JSONObject().put("ok", false).put("output", "")
+        }
+        val (code, out) = runFixedProcess(listOf("settings", "list", namespace), 10)
+        return JSONObject().put("ok", code == 0).put("output", out)
+    }
+
+    fun putSystemSetting(namespace: String, key: String, value: String): Boolean {
+        if (!RevSecurityGuards.isValidSettingNamespace(namespace) || !RevSecurityGuards.isValidSettingKey(key)) {
+            return false
+        }
+        if (value.length > 1024 || value.indexOf('\u0000') >= 0) return false
+        val (code, _) = runFixedProcess(listOf("settings", "put", namespace, key, value), 6)
+        return code == 0
+    }
+
+    fun deleteSystemSetting(namespace: String, key: String): Boolean {
+        if (!RevSecurityGuards.isValidSettingNamespace(namespace) || !RevSecurityGuards.isValidSettingKey(key)) {
+            return false
+        }
+        val (code, _) = runFixedProcess(listOf("settings", "delete", namespace, key), 6)
+        return code == 0
+    }
+
+    fun backupSystemPhoneData(
+        category: String,
+        outArchivePath: String,
+        passphrase: String,
+        callback: IRevProgressCallback?
+    ): JSONObject {
+        if (category !in ALLOWED_PHONE_CATEGORIES) {
+            return JSONObject().put("ok", false).put("code", "ERR_INVALID_CATEGORY").put("message", "Unsupported category: $category")
+        }
+        if (!RevSecurityGuards.isAllowedWritePath(outArchivePath)) {
+            return JSONObject().put("ok", false).put("code", "ERR_PATH_REJECTED").put("message", "Invalid output archive path")
+        }
+        val srcDir = resolvePhoneCategoryDir(category)
+            ?: return JSONObject().put("ok", false).put("code", "ERR_NOT_FOUND").put("message", "Source directory not found for $category")
+        return runCatching {
+            val stats = RevArchiveEngine.packTreesToArchive(
+                sources = listOf(RevArchiveEngine.TreeSource(srcDir, category, excludeCache = true)),
+                outArchiveFile = File(outArchivePath),
+                passphrase = passphrase,
+                onProgress = { pct, item, done, total ->
+                    runCatching { callback?.onProgress(pct, "packing-$category", item, done, total) }
+                }
+            )
+            JSONObject()
+                .put("ok", true)
+                .put("entries", stats.entriesProcessed)
+                .put("bytes", stats.bytesProcessed)
+                .put("source_dir", srcDir.absolutePath)
+        }.getOrElse { err ->
+            JSONObject().put("ok", false).put("code", "ERR_PACK").put("message", err.message ?: "Pack failed")
+        }
+    }
+
+    fun restoreSystemPhoneData(
+        category: String,
+        archivePath: String,
+        passphrase: String,
+        callback: IRevProgressCallback?
+    ): JSONObject {
+        if (category !in ALLOWED_PHONE_CATEGORIES) {
+            return JSONObject().put("ok", false).put("code", "ERR_INVALID_CATEGORY").put("message", "Unsupported category: $category")
+        }
+        if (!RevSecurityGuards.isAllowedReadPath(archivePath)) {
+            return JSONObject().put("ok", false).put("code", "ERR_PATH_REJECTED").put("message", "Invalid archive path")
+        }
+        val targetDir = resolvePhoneCategoryDir(category, forRestore = true)
+            ?: return JSONObject().put("ok", false).put("code", "ERR_NOT_FOUND").put("message", "Target directory not found for $category")
+        return runCatching {
+            val stats = RevArchiveEngine.unpackArchiveToTargets(
+                archiveFile = File(archivePath),
+                targets = listOf(
+                    RevArchiveEngine.RestoreTarget(
+                        archivePrefix = category,
+                        targetDir = targetDir,
+                        restoreSelinux = true,
+                        requireExplicitOwnership = false
+                    )
+                ),
+                passphrase = passphrase,
+                cleanRestore = false,
+                onProgress = { pct, item, done, total ->
+                    runCatching { callback?.onProgress(pct, "restoring-$category", item, done, total) }
+                }
+            )
+            RevPosixFs.restoreconRecursive(targetDir)
+            JSONObject()
+                .put("ok", true)
+                .put("entries", stats.entriesProcessed)
+                .put("bytes", stats.bytesProcessed)
+        }.getOrElse { err ->
+            JSONObject().put("ok", false).put("code", "ERR_UNPACK").put("message", err.message ?: "Restore failed")
+        }
+    }
+
+    private fun resolvePhoneCategoryDir(category: String, forRestore: Boolean = false): File? = when (category) {
+        "wifi" -> listOf(
+            File("/data/misc/apexdata/com.android.wifi"),
+            File("/data/misc/wifi")
+        ).firstOrNull { it.exists() && it.isDirectory }
+        "bluetooth" -> File("/data/misc/bluedroid").takeIf { it.exists() || forRestore }
+        "rcs" -> File("/data/user/0/com.google.android.apps.messaging/databases").takeIf { it.exists() || forRestore }
+        else -> null
+    }
+
+    fun listSysMountEntries(): JSONObject {
+        val ksuProbe = runFixedProcess(listOf("uname", "-r"), 5)
+        val isKsu = ksuProbe.second.contains("KSU", ignoreCase = true) || File("/data/adb/ksu").exists()
+        val entries = JSONArray()
+        for (sub in listOf("app", "priv-app")) {
+            val dir = File("$SYSMOUNT_MODULE_DIR/system/$sub")
+            dir.listFiles()?.filter { it.isDirectory }?.forEach { child ->
+                entries.put(
+                    JSONObject()
+                        .put("package", child.name)
+                        .put("privApp", sub == "priv-app")
+                        .put("path", child.absolutePath)
+                )
+            }
+        }
+        return JSONObject()
+            .put("ok", true)
+            .put("ksu", isKsu)
+            .put("entries", entries)
+    }
+
+    fun mountSystemApp(packageName: String, apkPath: String, splitPaths: List<String>, privApp: Boolean): JSONObject {
+        if (!RevSecurityGuards.isValidPackageName(packageName)) {
+            return JSONObject().put("ok", false).put("message", "Invalid package name")
+        }
+        if (!RevSecurityGuards.isAllowedReadPath(apkPath)) {
+            return JSONObject().put("ok", false).put("message", "Invalid APK path")
+        }
+        val sub = if (privApp) "priv-app" else "app"
+        val modRoot = File(SYSMOUNT_MODULE_DIR)
+        val targetDir = File(modRoot, "system/$sub/$packageName")
+        return runCatching {
+            targetDir.mkdirs()
+            val moduleProp = File(modRoot, "module.prop")
+            if (!moduleProp.exists()) {
+                moduleProp.writeText(
+                    "id=revbackup_sysmount\nname=RevBackup SysMount\nversion=v1\nversionCode=1\nauthor=RevBackup\ndescription=System app mount entries managed by RevBackup\n"
+                )
+            }
+            File(apkPath).copyTo(File(targetDir, "base.apk"), overwrite = true)
+            for (split in splitPaths) {
+                if (RevSecurityGuards.isAllowedReadPath(split)) {
+                    val f = File(split)
+                    if (f.exists() && f.isFile) {
+                        f.copyTo(File(targetDir, f.name), overwrite = true)
+                    }
+                }
+            }
+            RevPosixFs.restoreconRecursive(targetDir)
+            JSONObject().put("ok", true).put("message", "Mounted $packageName under system/$sub")
+        }.getOrElse { err ->
+            JSONObject().put("ok", false).put("message", err.message ?: "Mount failed")
+        }
+    }
+
+    fun unmountSystemApp(packageName: String): Boolean {
+        if (!RevSecurityGuards.isValidPackageName(packageName)) return false
+        var deleted = false
+        for (sub in listOf("app", "priv-app")) {
+            val dir = File("$SYSMOUNT_MODULE_DIR/system/$sub/$packageName")
+            if (dir.exists()) {
+                if (RevPosixFs.deleteRecursivelyNoFollow(dir)) deleted = true
+            }
+        }
+        return deleted
+    }
+
+    fun runSysMountMaintenance(): JSONObject {
+        val modRoot = File(SYSMOUNT_MODULE_DIR)
+        if (!modRoot.exists()) {
+            return JSONObject().put("ok", true).put("message", "SysMount module not present")
+        }
+        val ok = RevPosixFs.restoreconRecursive(modRoot)
+        return JSONObject().put("ok", ok).put("message", if (ok) "SELinux labels refreshed" else "restorecon returned non-zero")
+    }
+
+    fun runRclone(configPath: String, args: List<String>, timeoutSec: Int): JSONObject {
+        if (args.isEmpty() || args.first() !in RCLONE_SUBCOMMANDS) {
+            return JSONObject().put("exitCode", -1).put("output", "ERR_RCLONE_ARG: Unsupported rclone subcommand")
+        }
+        if (configPath.isNotBlank() && !RevSecurityGuards.isAllowedReadPath(configPath)) {
+            return JSONObject().put("exitCode", -1).put("output", "ERR_PATH_REJECTED: Unsafe rclone config path")
+        }
+        if (args.any { it.indexOf('\u0000') >= 0 }) {
+            return JSONObject().put("exitCode", -1).put("output", "ERR_RCLONE_ARG: Invalid null byte in argument")
+        }
+        val bin = listOf(
+            "/data/adb/revbackup/bin/rclone",
+            "/data/adb/modules/rclone/system/bin/rclone",
+            "/system/bin/rclone",
+            "/system/xbin/rclone"
+        ).firstOrNull { File(it).canExecute() } ?: "rclone"
+
+        val argv = buildList {
+            add(bin)
+            if (configPath.isNotBlank()) {
+                add("--config")
+                add(configPath)
+            }
+            addAll(args)
+        }
+        val (code, out) = runFixedProcess(argv, timeoutSec.coerceIn(5, 600))
+        return JSONObject().put("exitCode", code).put("output", out)
+    }
+}

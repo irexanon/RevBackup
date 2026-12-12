@@ -99,8 +99,20 @@ sealed class RevError(
             return when {
                 t is kotlinx.coroutines.CancellationException -> Cancelled(raw)
                 t is IllegalArgumentException || raw.contains("ERR_INVALID", true) -> InvalidInput(raw)
+                t is javax.crypto.AEADBadTagException ||
+                    raw.contains("ERR_WRONG_PASSWORD", true) ||
+                    raw.contains("ERR_CRYPTO", true) ||
+                    raw.contains("ERR_DECRYPT", true) ||
+                    raw.contains("ERR_PASSPHRASE", true) ||
+                    raw.contains("passphrase", true) -> CryptoError(
+                        message = if (t is javax.crypto.AEADBadTagException || raw.contains("ERR_WRONG_PASSWORD", true)) {
+                            "Wrong password or corrupted encrypted archive"
+                        } else raw,
+                        code = if (t is javax.crypto.AEADBadTagException || raw.contains("ERR_WRONG_PASSWORD", true)) {
+                            "ERR_WRONG_PASSWORD"
+                        } else "ERR_CRYPTO"
+                    )
                 t is SecurityException || (raw.contains("root", true) && raw.contains("require", true)) -> PrivilegeRequired(raw)
-                raw.contains("ERR_CRYPTO", true) || raw.contains("ERR_DECRYPT", true) || raw.contains("passphrase", true) -> CryptoError(raw)
                 t is java.io.FileNotFoundException || raw.contains("not found", true) -> NotFound(raw)
                 t is java.net.UnknownHostException || t is java.net.SocketTimeoutException || raw.contains("HTTP ", true) -> NetworkError(raw)
                 t is java.io.IOException -> IoError(raw)

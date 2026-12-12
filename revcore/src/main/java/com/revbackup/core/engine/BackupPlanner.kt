@@ -6,6 +6,7 @@ import com.revbackup.core.model.BackupRecord
 import com.revbackup.core.privilege.Capability
 import com.revbackup.core.privilege.PrivilegeProvider
 import com.revbackup.core.privilege.SecurityValidators
+import com.revbackup.core.security.RevSecurityGuards
 
 /**
  * Capability-driven backup & restore planner.
@@ -51,6 +52,15 @@ object BackupPlanner {
                 blockReason = "Invalid package name."
             )
         }
+        val skipPkgReason = RevSecurityGuards.skipReasonForPackage(app.packageName, provider.mode)
+        if (skipPkgReason != null) {
+            return BackupPlan(
+                packageName = app.packageName,
+                allowed = false,
+                blockReason = skipPkgReason,
+                parts = requestedItems.map { PlannedPart(it, PlanPartStatus.UNAVAILABLE_MODE, skipPkgReason) }
+            )
+        }
         if (!app.isInstalled) {
             return BackupPlan(
                 packageName = app.packageName,
@@ -89,6 +99,15 @@ object BackupPlanner {
                 packageName = record.packageName,
                 allowed = false,
                 blockReason = "Invalid package name in backup record."
+            )
+        }
+        val skipPkgReason = RevSecurityGuards.skipReasonForPackage(record.packageName, provider.mode)
+        if (skipPkgReason != null) {
+            return BackupPlan(
+                packageName = record.packageName,
+                allowed = false,
+                blockReason = skipPkgReason,
+                parts = requestedItems.map { PlannedPart(it, PlanPartStatus.UNAVAILABLE_MODE, skipPkgReason) }
             )
         }
         val parts = requestedItems.map { item ->

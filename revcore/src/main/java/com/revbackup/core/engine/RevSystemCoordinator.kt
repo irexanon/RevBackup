@@ -85,13 +85,13 @@ internal class RevSystemCoordinator(
         }
         tracker.scope.launch {
             val targetInstaller = if (mode.equals("play", true)) "com.android.vending" else "com.android.shell"
-            val res = RevDaemonClient.execArgs(
+            val res = RevDaemonClient.setInstallSource(
                 store.context,
                 RevDaemonClient.Backend.ROOT,
-                listOf("pm", "set-installer", packageName, targetInstaller),
-                timeoutSec = 10
+                packageName,
+                targetInstaller
             )
-            if (res.optInt("exitCode", -1) == 0) {
+            if (res.optBoolean("ok", false)) {
                 tracker.emitMessage("Updated install source for $packageName -> $targetInstaller")
             } else {
                 tracker.emitMessage("Install source update failed: ${res.optString("output")}")

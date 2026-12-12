@@ -10,7 +10,10 @@ import android.os.Build
 import android.os.Environment
 import com.revbackup.core.api.RevFormatters
 import com.revbackup.core.archive.ArchiveCodecEngine
+import com.revbackup.core.crypto.RevVaultCrypto
 import com.revbackup.core.daemon.RevDaemonClient
+import com.revbackup.core.security.RevSecurityGuards
+import javax.crypto.AEADBadTagException
 import com.revbackup.core.installer.LocalPackageInstaller
 import com.revbackup.core.system.RevSystemManager
 import com.revbackup.core.model.*
@@ -160,31 +163,48 @@ class RevAppBackupEngine(
             val effectivePass = request.passphrase.ifBlank { resolvePassphrase(app.packageName) }
             val shouldEncrypt = (request.encryptApk || request.encryptData) && effectivePass.isNotBlank()
 
-            val rawApkArchive = File(backupDir, "apk.zip")
-            onProgress(15, "archiving", "apk")
-            ZipOutputStream(BufferedOutputStream(FileOutputStream(rawApkArchive))).use { zos ->
-                if (request.compression == CompressionCodec.NONE) {
-                    zos.setLevel(0)
-                }
-                sourceFiles.forEachIndexed { index, (entryName, srcFile) ->
-                    zos.putNextEntry(ZipEntry(entryName))
-                    BufferedInputStream(FileInputStream(srcFile)).use { bis ->
-                        bis.copyTo(zos, 64 * 1024)
-                    }
-                    zos.closeEntry()
-                    val pct = 15 + (((index + 1) * 35) / sourceFiles.size)
-                    onProgress(pct, "archiving", entryName)
-                }
-            }
-
             val finalApkArchive = if (shouldEncrypt) {
-                onProgress(55, "encrypting", "apk")
-                val encFile = File(backupDir, "apk.zip.rvb2")
-                encryptFileAesGcm(rawApkArchive, encFile, effectivePass)
-                rawApkArchive.delete()
-                File(backupDir, "RECOVERY.md").writeText(RevSystemManager.readRecoveryGuide())
-                encFile
-            } else rawApkArchive
+                File(backupDir, "apk.zip.rvb2")
+            } else {
+                File(backupDir, "apk.zip")
+            }
+            val apkTmp = File(context.cacheDir, ".rev_apk_${System.currentTimeMillis()}_${app.packageName}.tmp")
+            var apkOk = false
+            onProgress(15, if (shouldEncrypt) "archiving+encrypting" else "archiving", "apk")
+            try {
+                FileOutputStream(apkTmp).use { rawFos ->
+                    val baseOut = if (shouldEncrypt) {
+                        RevVaultCrypto.openEncryptingStream(rawFos, effectivePass, RevVaultCrypto.ROLE_APP_ARCHIVE)
+                    } else {
+                        BufferedOutputStream(rawFos, 256 * 1024)
+                    }
+                    ZipOutputStream(baseOut).use { zos ->
+                        if (request.compression == CompressionCodec.NONE) {
+                            zos.setLevel(0)
+                        }
+                        sourceFiles.forEachIndexed { index, (entryName, srcFile) ->
+                            zos.putNextEntry(ZipEntry(entryName))
+                            BufferedInputStream(FileInputStream(srcFile), 256 * 1024).use { bis ->
+                                bis.copyTo(zos, 256 * 1024)
+                            }
+                            zos.closeEntry()
+                            val pct = 15 + (((index + 1) * 40) / sourceFiles.size)
+                            onProgress(pct, "archiving", entryName)
+                        }
+                    }
+                }
+                if (finalApkArchive.exists()) finalApkArchive.delete()
+                if (!apkTmp.renameTo(finalApkArchive)) {
+                    apkTmp.copyTo(finalApkArchive, overwrite = true)
+                    apkTmp.delete()
+                }
+                if (shouldEncrypt) {
+                    File(backupDir, "RECOVERY.md").writeText(RevSystemManager.readRecoveryGuide())
+                }
+                apkOk = true
+            } finally {
+                if (!apkOk) apkTmp.delete()
+            }
 
             val itemsMeta = JSONArray()
             val apkSha = sha256OfFile(finalApkArchive)
@@ -198,25 +218,49 @@ class RevAppBackupEngine(
 
             // Archive readable shared media/obb/external folders if requested & accessible
             readableExtras.entries.forEachIndexed { idx, (itemType, srcDir) ->
-                val partRaw = File(backupDir, "${itemType.apiKey}.zip")
+                val finalPart = if (shouldEncrypt) {
+                    File(backupDir, "${itemType.apiKey}.zip.rvb2")
+                } else {
+                    File(backupDir, "${itemType.apiKey}.zip")
+                }
+                val partTmp = File(context.cacheDir, ".rev_part_${System.currentTimeMillis()}_${itemType.apiKey}.tmp")
                 val basePct = 60 + (idx * 8)
                 onProgress(basePct, "archiving", itemType.apiKey)
-                val files = srcDir.walkTopDown().filter { it.isFile && it.canRead() }.toList()
-                if (files.isNotEmpty()) {
-                    ZipOutputStream(BufferedOutputStream(FileOutputStream(partRaw))).use { zos ->
-                        files.forEach { file ->
-                            val rel = file.relativeTo(srcDir).path
-                            zos.putNextEntry(ZipEntry(rel))
-                            BufferedInputStream(FileInputStream(file)).use { it.copyTo(zos, 64 * 1024) }
-                            zos.closeEntry()
+                var partEntries = 0
+                var partOk = false
+                try {
+                    FileOutputStream(partTmp).use { rawFos ->
+                        val baseOut = if (shouldEncrypt) {
+                            RevVaultCrypto.openEncryptingStream(rawFos, effectivePass, RevVaultCrypto.ROLE_APP_ARCHIVE)
+                        } else {
+                            BufferedOutputStream(rawFos, 256 * 1024)
+                        }
+                        ZipOutputStream(baseOut).use { zos ->
+                            srcDir.walkTopDown().filter { it.isFile && it.canRead() }.forEach { file ->
+                                val rel = file.relativeTo(srcDir).path.replace('\\', '/')
+                                if (request.excludeGlobs.any { RevSecurityGuards.matchesGlob(rel, it) }) return@forEach
+                                if (request.includeGlobs.isNotEmpty() &&
+                                    request.includeGlobs.none { RevSecurityGuards.matchesGlob(rel, it) }
+                                ) return@forEach
+                                zos.putNextEntry(ZipEntry(rel))
+                                BufferedInputStream(FileInputStream(file), 256 * 1024).use { it.copyTo(zos, 256 * 1024) }
+                                zos.closeEntry()
+                                partEntries++
+                            }
                         }
                     }
-                    val finalPart = if (shouldEncrypt) {
-                        val enc = File(backupDir, "${itemType.apiKey}.zip.rvb2")
-                        encryptFileAesGcm(partRaw, enc, effectivePass)
-                        partRaw.delete()
-                        enc
-                    } else partRaw
+                    if (partEntries > 0) {
+                        if (finalPart.exists()) finalPart.delete()
+                        if (!partTmp.renameTo(finalPart)) {
+                            partTmp.copyTo(finalPart, overwrite = true)
+                            partTmp.delete()
+                        }
+                        partOk = true
+                    }
+                } finally {
+                    if (!partOk) partTmp.delete()
+                }
+                if (partOk && finalPart.exists()) {
                     totalArchiveSize += finalPart.length()
                     itemsMeta.put(JSONObject().apply {
                         put("type", itemType.apiKey)
@@ -239,6 +283,9 @@ class RevAppBackupEngine(
                 put("label", app.label)
                 put("versionName", app.versionName)
                 put("versionCode", app.versionCode)
+                put("installer_package", app.installerPackage.orEmpty())
+                put("apk_last_modified", File(app.sourceDir).takeIf { it.exists() }?.lastModified() ?: 0L)
+                put("apk_size_bytes", app.apkSizeBytes)
                 put("created_at", createdIso)
                 put("mode", request.mode.apiKey)
                 put("compression", request.compression.apiKey)
@@ -326,6 +373,7 @@ class RevAppBackupEngine(
                     for (i in 0 until itemsMetaArr.length()) {
                         val io = itemsMetaArr.getJSONObject(i)
                         val type = io.optString("type")
+                        if (io.optString("daemon") == "revcore") continue
                         if (type == "apk" || type !in wantedKeys) continue
                         val arcFile = File(dir, io.optString("archive"))
                         val expectedSha = io.optString("sha256", "")
@@ -335,14 +383,16 @@ class RevAppBackupEngine(
                         if (expectedSha.isNotBlank() && sha256OfFile(arcFile) != expectedSha) {
                             error("ERR_VERIFY: Checksum mismatch for $type")
                         }
-                        val zipFile = if (encrypted) {
-                            File(stageDir, "${type}_dec.zip").also { decryptFileAesGcm(arcFile, it, effectivePass) }
-                        } else arcFile
+                        val partStream = if (encrypted || RevVaultCrypto.isEncryptedContainer(arcFile)) {
+                            RevVaultCrypto.openDecryptingStream(arcFile, effectivePass)
+                        } else {
+                            BufferedInputStream(FileInputStream(arcFile), 256 * 1024)
+                        }
                         val targetDir = File(targetPath).apply { mkdirs() }
                         val canonicalTarget = targetDir.canonicalPath + File.separator
                         var restoredFiles = 0
                         runCatching {
-                            ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zis ->
+                            ZipInputStream(partStream).use { zis ->
                                 var entry = zis.nextEntry
                                 while (entry != null) {
                                     if (!entry.isDirectory && !entry.name.contains("..") && !entry.name.startsWith("/")) {
@@ -374,36 +424,47 @@ class RevAppBackupEngine(
                         error("ERR_VERIFY: APK archive SHA-256 mismatch")
                     }
 
-                    val apkZip = if (encrypted) {
-                        onProgress(45, "decrypting", "aes-256-gcm")
-                        File(stageDir, "apk_dec.zip").also { decryptFileAesGcm(archiveFile, it, effectivePass) }
-                    } else archiveFile
+                    val apkStream = try {
+                        if (encrypted || RevVaultCrypto.isEncryptedContainer(archiveFile)) {
+                            onProgress(45, "decrypting", "aes-256-gcm")
+                            RevVaultCrypto.openDecryptingStream(archiveFile, effectivePass)
+                        } else {
+                            BufferedInputStream(FileInputStream(archiveFile), 256 * 1024)
+                        }
+                    } catch (_: AEADBadTagException) {
+                        error("ERR_WRONG_PASSWORD: Wrong password or corrupted archive")
+                    }
 
                     onProgress(55, "extracting", "apk")
                     val apkStage = File(stageDir, "apks").apply { mkdirs() }
                     val canonicalRoot = apkStage.canonicalPath + File.separator
                     val extractedApks = mutableListOf<File>()
-                    ZipInputStream(BufferedInputStream(FileInputStream(apkZip))).use { zis ->
-                        var entry = zis.nextEntry
-                        while (entry != null) {
-                            val name = entry.name
-                            if (name.startsWith("/") || name.contains("..")) {
-                                error("ERR_UNSAFE_ARCHIVE: Unsafe entry '$name'")
+                    try {
+                        ZipInputStream(apkStream).use { zis ->
+                            var entry = zis.nextEntry
+                            while (entry != null) {
+                                val name = entry.name
+                                if (name.startsWith("/") || name.contains("..")) {
+                                    error("ERR_UNSAFE_ARCHIVE: Unsafe entry '$name'")
+                                }
+                                val out = File(apkStage, name)
+                                if (!out.canonicalPath.startsWith(canonicalRoot)) {
+                                    error("ERR_UNSAFE_ARCHIVE: Entry escapes staging root")
+                                }
+                                if (!entry.isDirectory) {
+                                    out.parentFile?.mkdirs()
+                                    FileOutputStream(out).use { zis.copyTo(it, 256 * 1024) }
+                                    if (out.name.endsWith(".apk", ignoreCase = true)) extractedApks.add(out)
+                                }
+                                zis.closeEntry()
+                                entry = zis.nextEntry
                             }
-                            val out = File(apkStage, name)
-                            if (!out.canonicalPath.startsWith(canonicalRoot)) {
-                                error("ERR_UNSAFE_ARCHIVE: Entry escapes staging root")
-                            }
-                            if (!entry.isDirectory) {
-                                out.parentFile?.mkdirs()
-                                FileOutputStream(out).use { zis.copyTo(it) }
-                                if (out.name.endsWith(".apk", ignoreCase = true)) extractedApks.add(out)
-                            }
-                            zis.closeEntry()
-                            entry = zis.nextEntry
                         }
+                    } catch (_: AEADBadTagException) {
+                        error("ERR_WRONG_PASSWORD: Wrong password or corrupted archive")
                     }
 
+                    val effectiveInstaller = installerPackage.ifBlank { manifest.optString("installer_package", "") }
                     val daemonInstallMsg = if (silentBackend != null && extractedApks.isNotEmpty()) {
                         onProgress(75, "installing", pkg)
                         val dRes = RevDaemonClient.installApks(
@@ -411,7 +472,7 @@ class RevAppBackupEngine(
                             backend = silentBackend,
                             packageName = pkg,
                             apkPaths = extractedApks.map { it.absolutePath },
-                            installerPackage = installerPackage
+                            installerPackage = effectiveInstaller
                         )
                         if (dRes.optBoolean("ok", false)) "Installed $pkg silently via RevCore" else null
                     } else null

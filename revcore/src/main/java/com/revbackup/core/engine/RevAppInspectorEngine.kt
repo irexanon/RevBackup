@@ -7,7 +7,10 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
 import com.revbackup.core.model.*
+import com.revbackup.core.archive.RevArchiveEngine
+import com.revbackup.core.crypto.RevVaultCrypto
 import com.revbackup.core.privilege.RootShell
+import javax.crypto.AEADBadTagException
 import com.revbackup.core.privilege.SecurityValidators
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -208,63 +211,85 @@ class RevAppInspectorEngine(
             val manifestFile = File(dir, "manifest.json")
             if (!manifestFile.exists()) error("ERR_BAD_REF: manifest.json missing")
             val manifest = JSONObject(manifestFile.readText())
+            val pkg = manifest.optString("package", dir.parentFile?.name.orEmpty())
             val archiveName = manifest.optString("archive_file", "apk.zip")
             val expectedSha = manifest.optString("sha256", "")
             val encrypted = manifest.optBoolean("encrypted", false)
             val archiveFile = File(dir, archiveName)
             if (!archiveFile.exists()) error("ERR_MISSING_ARCHIVE: $archiveName not found")
 
-            onProgress(30, "verifying", "sha256")
-            if (expectedSha.isNotBlank()) {
-                val actualSha = sha256OfFile(archiveFile)
-                if (actualSha != expectedSha) {
-                    error("ERR_VERIFY: SHA-256 mismatch (archive may be corrupted)")
-                }
+            onProgress(25, "verifying", "sha256")
+            if (expectedSha.isNotBlank() && sha256OfFile(archiveFile) != expectedSha) {
+                error("ERR_VERIFY: SHA-256 mismatch (archive may be corrupted)")
             }
 
-            val stagingDir = File(context.cacheDir, "vdb_test_${System.currentTimeMillis()}").apply { mkdirs() }
-            try {
-                val effectivePass = passphrase.ifBlank { resolvePassphrase(manifest.optString("package", "")) }
-                val zipToInspect = if (encrypted) {
-                    if (effectivePass.isBlank()) error("ERR_PASSPHRASE_REQUIRED: Enter passphrase to decrypt & test archive")
-                    onProgress(55, "decrypting", "aes-256-gcm")
-                    val decrypted = File(stagingDir, "decrypted.zip")
-                    decryptFileAesGcm(archiveFile, decrypted, effectivePass)
-                    decrypted
-                } else {
-                    archiveFile
-                }
+            val effectivePass = passphrase.ifBlank { resolvePassphrase(pkg) }
+            val archiveIsEncrypted = encrypted || RevVaultCrypto.isEncryptedContainer(archiveFile)
+            if (archiveIsEncrypted && effectivePass.isBlank()) {
+                error("ERR_PASSPHRASE_REQUIRED: Enter passphrase to decrypt & verify archive")
+            }
 
-                onProgress(80, "testing-extract", archiveName)
-                var extractedCount = 0
-                val canonicalRoot = stagingDir.canonicalPath + File.separator
-                ZipInputStream(BufferedInputStream(FileInputStream(zipToInspect))).use { zis ->
-                    var entry = zis.nextEntry
-                    while (entry != null) {
-                        val name = entry.name
-                        if (name.startsWith("/") || name.contains("..")) {
-                            error("ERR_UNSAFE_ARCHIVE: Path traversal detected in member '$name'")
+            onProgress(55, "verifying", archiveName)
+            var verifiedMembers = 0
+            try {
+                if (archiveName.endsWith(".tar.zst") || archiveName.endsWith(".rvb2")) {
+                    val stats = RevArchiveEngine.verifyArchive(archiveFile, if (archiveIsEncrypted) effectivePass else "")
+                    verifiedMembers += stats.entriesProcessed
+                } else {
+                    val rawStream = if (archiveIsEncrypted) {
+                        RevVaultCrypto.openDecryptingStream(archiveFile, effectivePass)
+                    } else {
+                        BufferedInputStream(FileInputStream(archiveFile), 256 * 1024)
+                    }
+                    val buf = ByteArray(256 * 1024)
+                    ZipInputStream(rawStream).use { zis ->
+                        var entry = zis.nextEntry
+                        while (entry != null) {
+                            val name = entry.name
+                            if (name.startsWith("/") || name.contains("..")) {
+                                error("ERR_UNSAFE_ARCHIVE: Path traversal detected in member '$name'")
+                            }
+                            if (!entry.isDirectory) {
+                                while (zis.read(buf) > 0) { /* stream-verify CRC without writing plaintext */ }
+                                verifiedMembers++
+                            }
+                            zis.closeEntry()
+                            entry = zis.nextEntry
                         }
-                        val out = File(stagingDir, name)
-                        if (!out.canonicalPath.startsWith(canonicalRoot)) {
-                            error("ERR_UNSAFE_ARCHIVE: Entry escapes staging root")
-                        }
-                        if (!entry.isDirectory) {
-                            out.parentFile?.mkdirs()
-                            FileOutputStream(out).use { fos -> zis.copyTo(fos) }
-                            extractedCount++
-                        }
-                        zis.closeEntry()
-                        entry = zis.nextEntry
                     }
                 }
-                onProgress(100, "verified", "test-ok")
-                appendAudit("restore-test", manifest.optString("package", dir.name), "ok", "Verified SHA-256 & extracted $extractedCount member(s) safely", "ERR_NONE")
-                "Verified SHA-256 integrity and safely extracted $extractedCount file(s)."
-            } finally {
-                stagingDir.deleteRecursively()
+
+                // Also verify additional items_meta archives (data.rvb2, external, obb, media)
+                val itemsMeta = manifest.optJSONArray("items_meta")
+                val checkedArchives = mutableSetOf(archiveName)
+                if (itemsMeta != null) {
+                    for (i in 0 until itemsMeta.length()) {
+                        val io = itemsMeta.getJSONObject(i)
+                        val itemArcName = io.optString("archive")
+                        if (itemArcName.isBlank() || !checkedArchives.add(itemArcName)) continue
+                        val itemFile = File(dir, itemArcName)
+                        if (!itemFile.exists()) error("ERR_MISSING_ARCHIVE: $itemArcName not found")
+                        val itemSha = io.optString("sha256", "")
+                        if (itemSha.isNotBlank() && sha256OfFile(itemFile) != itemSha) {
+                            error("ERR_VERIFY: Checksum mismatch for $itemArcName")
+                        }
+                        val itemEnc = RevVaultCrypto.isEncryptedContainer(itemFile)
+                        if (itemEnc && effectivePass.isBlank()) {
+                            error("ERR_PASSPHRASE_REQUIRED: Passphrase required to verify $itemArcName")
+                        }
+                        if (itemArcName.endsWith(".rvb2") || itemArcName.endsWith(".tar.zst")) {
+                            val stats = RevArchiveEngine.verifyArchive(itemFile, if (itemEnc) effectivePass else "")
+                            verifiedMembers += stats.entriesProcessed
+                        }
+                    }
+                }
+            } catch (e: AEADBadTagException) {
+                error("ERR_WRONG_PASSWORD: Wrong password or corrupted encrypted archive")
             }
+
+            onProgress(100, "verified", "test-ok")
+            appendAudit("restore-test", pkg.ifBlank { dir.name }, "ok", "Verified SHA-256 & streamed $verifiedMembers member(s) cleanly", "ERR_NONE")
+            "Verified SHA-256 integrity and authenticated $verifiedMembers member(s) cleanly."
         }
     }
-
 }

@@ -32,12 +32,7 @@ class RevSystemManager(
     private val sysmountModuleDir = "/data/adb/modules/revbackup_sysmount"
 
     suspend fun listUsers(): List<AndroidUser> = withContext(Dispatchers.IO) {
-        val outJson = RevDaemonClient.execArgs(
-            context,
-            RevDaemonClient.Backend.ROOT,
-            listOf("pm", "list", "users"),
-            timeoutSec = 8
-        )
+        val outJson = RevDaemonClient.listUsers(context, RevDaemonClient.Backend.ROOT)
         val output = outJson.optString("output", "")
         val parsed = Regex("UserInfo\\{(\\d+):([^:]+):").findAll(output).map { m ->
             val id = m.groupValues[1].toIntOrNull() ?: 0
@@ -51,7 +46,7 @@ class RevSystemManager(
 
     suspend fun captureAppOps(packageName: String, backend: RevDaemonClient.Backend): JSONArray = withContext(Dispatchers.IO) {
         if (!RevSecurityGuards.isValidPackageName(packageName)) return@withContext JSONArray()
-        val res = RevDaemonClient.execArgs(context, backend, listOf("appops", "get", packageName), timeoutSec = 8)
+        val res = RevDaemonClient.getAppOps(context, backend, packageName)
         if (res.optInt("exitCode", -1) != 0) return@withContext JSONArray()
         parseAppOpsOutput(res.optString("output"))
     }
@@ -73,86 +68,58 @@ class RevSystemManager(
         }
 
     suspend fun capturePackageSsaid(packageName: String, userId: Int): String? = withContext(Dispatchers.IO) {
-        if (!RevSecurityGuards.isValidPackageName(packageName)) return@withContext null
-        val ssaidPath = "/data/system/users/$userId/settings_ssaid.xml"
-        val res = RevDaemonClient.execArgs(
-            context,
-            RevDaemonClient.Backend.ROOT,
-            listOf("sh", "-c", "abx2xml \"$ssaidPath\" - 2>/dev/null || cat \"$ssaidPath\" 2>/dev/null"),
-            timeoutSec = 8
-        )
-        if (res.optInt("exitCode", -1) != 0) return@withContext null
-        extractSsaidFromXml(res.optString("output"), packageName)
+        val res = RevDaemonClient.readPackageSsaid(context, RevDaemonClient.Backend.ROOT, packageName, userId)
+        res.optString("ssaid", "").takeIf { res.optBoolean("ok", false) && it.isNotBlank() }
     }
 
     suspend fun restorePackageSsaid(packageName: String, userId: Int, ssaidValue: String): Boolean =
         withContext(Dispatchers.IO) {
-            if (!RevSecurityGuards.isValidPackageName(packageName) || !ssaidValue.matches(Regex("^[0-9a-fA-F]{8,64}$"))) {
-                return@withContext false
-            }
-            val ssaidPath = "/data/system/users/$userId/settings_ssaid.xml"
-            val readRes = RevDaemonClient.execArgs(
-                context,
-                RevDaemonClient.Backend.ROOT,
-                listOf("sh", "-c", "abx2xml \"$ssaidPath\" - 2>/dev/null || cat \"$ssaidPath\" 2>/dev/null"),
-                timeoutSec = 8
-            )
-            val xml = readRes.optString("output")
-            val patched = patchSsaidInXml(xml, packageName, ssaidValue) ?: return@withContext false
-            val tmpXml = File(context.cacheDir, "ssaid_${userId}_${System.currentTimeMillis()}.xml")
-            return@withContext try {
-                tmpXml.writeText(patched)
-                val probeAbx = RevDaemonClient.execArgs(
-                    context,
-                    RevDaemonClient.Backend.ROOT,
-                    listOf("sh", "-c", "cp -f \"$ssaidPath\" \"$ssaidPath.revbak\" && if head -c 3 \"$ssaidPath\" | grep -q ABX; then xml2abx \"${tmpXml.absolutePath}\" \"$ssaidPath\"; else cp -f \"${tmpXml.absolutePath}\" \"$ssaidPath\"; fi && chmod 600 \"$ssaidPath\" && restorecon \"$ssaidPath\""),
-                    timeoutSec = 10
-                )
-                probeAbx.optInt("exitCode", -1) == 0
-            } finally {
-                tmpXml.delete()
-            }
+            if (ssaidValue.isBlank()) return@withContext false
+            RevDaemonClient.writePackageSsaid(context, RevDaemonClient.Backend.ROOT, packageName, userId, ssaidValue)
         }
 
     suspend fun captureNetpolicy(uid: Int): JSONObject? = withContext(Dispatchers.IO) {
         if (uid <= 0) return@withContext null
-        val res = RevDaemonClient.execArgs(
-            context,
-            RevDaemonClient.Backend.ROOT,
-            listOf("cmd", "netpolicy", "list", "restrict-background-blacklist"),
-            timeoutSec = 8
-        )
-        val wlRes = RevDaemonClient.execArgs(
-            context,
-            RevDaemonClient.Backend.ROOT,
-            listOf("cmd", "netpolicy", "list", "restrict-background-whitelist"),
-            timeoutSec = 8
-        )
-        parseNetpolicyOutput(uid, res.optString("output"), wlRes.optString("output"))
+        val res = RevDaemonClient.getNetpolicy(context, RevDaemonClient.Backend.ROOT, uid)
+        if (res.optBoolean("ok", false)) res else null
     }
 
     suspend fun restoreNetpolicy(uid: Int, policy: JSONObject?): Boolean = withContext(Dispatchers.IO) {
         if (uid <= 0 || policy == null) return@withContext false
-        var applied = false
-        if (policy.optBoolean("restrict_background_blacklist", false)) {
-            val r = RevDaemonClient.execArgs(
-                context,
-                RevDaemonClient.Backend.ROOT,
-                listOf("cmd", "netpolicy", "add", "restrict-background-blacklist", uid.toString()),
-                timeoutSec = 8
-            )
-            applied = applied || r.optInt("exitCode", -1) == 0
+        RevDaemonClient.setNetpolicy(
+            context,
+            RevDaemonClient.Backend.ROOT,
+            uid,
+            policy.optBoolean("restrict_background", false),
+            policy.optBoolean("whitelist", false)
+        )
+    }
+
+    suspend fun captureBatteryWhitelist(packageName: String, backend: RevDaemonClient.Backend): Boolean =
+        withContext(Dispatchers.IO) {
+            RevDaemonClient.getBatteryWhitelist(context, backend, packageName)
         }
-        if (policy.optBoolean("restrict_background_whitelist", false)) {
-            val r = RevDaemonClient.execArgs(
-                context,
-                RevDaemonClient.Backend.ROOT,
-                listOf("cmd", "netpolicy", "add", "restrict-background-whitelist", uid.toString()),
-                timeoutSec = 8
-            )
-            applied = applied || r.optInt("exitCode", -1) == 0
+
+    suspend fun restoreBatteryWhitelist(
+        packageName: String,
+        whitelisted: Boolean,
+        backend: RevDaemonClient.Backend
+    ): Boolean = withContext(Dispatchers.IO) {
+        RevDaemonClient.setBatteryWhitelist(context, backend, packageName, whitelisted)
+    }
+
+    suspend fun captureNotificationPolicy(packageName: String, backend: RevDaemonClient.Backend): JSONObject? =
+        withContext(Dispatchers.IO) {
+            val res = RevDaemonClient.getNotificationPolicy(context, backend, packageName)
+            if (res.optBoolean("ok", false)) res else null
         }
-        applied
+
+    suspend fun restoreNotificationPolicy(
+        packageName: String,
+        allowed: Boolean,
+        backend: RevDaemonClient.Backend
+    ): Boolean = withContext(Dispatchers.IO) {
+        RevDaemonClient.setNotificationPolicy(context, backend, packageName, allowed)
     }
 
     // ---- Root Phone Data (Wi-Fi / Bluetooth / RCS / Private DNS / System Settings) ----
@@ -330,23 +297,16 @@ class RevSystemManager(
     // ---- SysMount, Install Source, Verifier & Maintenance ----
 
     suspend fun loadSysMountInfo(): Pair<SysMountStatus, List<SysMountEntry>> = withContext(Dispatchers.IO) {
-        val ksuProbe = RevDaemonClient.execArgs(
-            context,
-            RevDaemonClient.Backend.ROOT,
-            listOf("sh", "-c", "[ -d /data/adb/ksu ] && echo KSU || echo OTHER"),
-            timeoutSec = 4
-        )
-        val isKsu = ksuProbe.optString("output").contains("KSU")
+        val res = RevDaemonClient.listSysMountEntries(context, RevDaemonClient.Backend.ROOT)
+        val isKsu = res.optBoolean("ksu", false)
         val status = SysMountStatus(nomount = false, ksu = isKsu, liveCapable = isKsu)
-
         val entries = mutableListOf<SysMountEntry>()
-        for (sub in listOf("app", "priv-app")) {
-            val res = RevDaemonClient.listDir(context, RevDaemonClient.Backend.ROOT, "$sysmountModuleDir/system/$sub")
-            val arr = res.optJSONArray("entries") ?: continue
+        val arr = res.optJSONArray("entries")
+        if (arr != null) {
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
-                if (!o.optBoolean("isDir", false)) continue
-                val pkg = o.optString("name")
+                val pkg = o.optString("package")
+                val sub = if (o.optBoolean("privApp", false)) "priv-app" else "app"
                 val label = runCatching {
                     val ai = context.packageManager.getApplicationInfo(pkg, 0)
                     context.packageManager.getApplicationLabel(ai).toString()
@@ -378,56 +338,25 @@ class RevSystemManager(
         privApp: Boolean,
         packageName: String
     ): String = withContext(Dispatchers.IO) {
-        val sub = if (privApp) "priv-app" else "app"
-        val targetDir = "$sysmountModuleDir/system/$sub/$packageName"
-        RevDaemonClient.mkdirs(context, RevDaemonClient.Backend.ROOT, targetDir)
-        RevDaemonClient.writeTextFile(
-            context,
-            RevDaemonClient.Backend.ROOT,
-            "$sysmountModuleDir/module.prop",
-            "id=revbackup_sysmount\nname=RevBackup System Mounts\nversion=v1.0\nversionCode=1\nauthor=RevBackup\ndescription=Systemless app mounts managed by RevCore\n"
+        val res = RevDaemonClient.mountSystemApp(
+            context, RevDaemonClient.Backend.ROOT, packageName, apkPath, splits, privApp
         )
-        val cpRes = RevDaemonClient.execArgs(
-            context,
-            RevDaemonClient.Backend.ROOT,
-            listOf("cp", "-f", apkPath, "$targetDir/base.apk"),
-            timeoutSec = 20
-        )
-        if (cpRes.optInt("exitCode", -1) != 0) {
-            return@withContext "Failed to stage APK into $targetDir"
+        if (res.optBoolean("ok", false)) {
+            res.optString("message", "Staged $packageName (reboot to activate system mount)")
+        } else {
+            res.optString("message", "Failed to mount $packageName")
         }
-        splits.forEachIndexed { idx, split ->
-            RevDaemonClient.execArgs(
-                context,
-                RevDaemonClient.Backend.ROOT,
-                listOf("cp", "-f", split, "$targetDir/split_$idx.apk"),
-                timeoutSec = 20
-            )
-        }
-        RevDaemonClient.execArgs(
-            context,
-            RevDaemonClient.Backend.ROOT,
-            listOf("restorecon", "-RF", sysmountModuleDir),
-            timeoutSec = 8
-        )
-        "Staged $packageName under $targetDir (reboot to activate system mount)"
     }
 
     suspend fun unmountSystemApp(packageName: String): String = withContext(Dispatchers.IO) {
-        val a = RevDaemonClient.deletePath(context, RevDaemonClient.Backend.ROOT, "$sysmountModuleDir/system/app/$packageName")
-        val b = RevDaemonClient.deletePath(context, RevDaemonClient.Backend.ROOT, "$sysmountModuleDir/system/priv-app/$packageName")
-        if (a || b) "Removed system mount for $packageName (reboot to finalize)"
+        val removed = RevDaemonClient.unmountSystemApp(context, RevDaemonClient.Backend.ROOT, packageName)
+        if (removed) "Removed system mount for $packageName (reboot to finalize)"
         else "No system mount found for $packageName"
     }
 
     suspend fun runSysMountMaintenance(): String = withContext(Dispatchers.IO) {
-        RevDaemonClient.execArgs(
-            context,
-            RevDaemonClient.Backend.ROOT,
-            listOf("restorecon", "-RF", sysmountModuleDir),
-            timeoutSec = 10
-        )
-        "Verified SELinux labels on $sysmountModuleDir"
+        val res = RevDaemonClient.runSysMountMaintenance(context, RevDaemonClient.Backend.ROOT)
+        res.optString("message", "Verified SELinux labels on $sysmountModuleDir")
     }
 
     fun getInstallSourceStatus(packageName: String): InstallSourceInfo {
@@ -462,13 +391,8 @@ class RevSystemManager(
 
     suspend fun checkVerifierHealth(): VerifierHealth = withContext(Dispatchers.IO) {
         suspend fun readGlobal(key: String): String {
-            val res = RevDaemonClient.execArgs(
-                context,
-                RevDaemonClient.Backend.ROOT,
-                listOf("settings", "get", "global", key),
-                timeoutSec = 4
-            )
-            return res.optString("output").trim().ifBlank { "null" }
+            val res = RevDaemonClient.getSystemSetting(context, RevDaemonClient.Backend.ROOT, "global", key)
+            return res.optString("value").trim().ifBlank { "null" }
         }
         val verifier = readGlobal("package_verifier_enable")
         val consent = readGlobal("package_verifier_user_consent")
@@ -482,18 +406,8 @@ class RevSystemManager(
     }
 
     suspend fun cleanVerifierHealth(): String = withContext(Dispatchers.IO) {
-        RevDaemonClient.execArgs(
-            context,
-            RevDaemonClient.Backend.ROOT,
-            listOf("settings", "delete", "global", "package_verifier_enable"),
-            timeoutSec = 4
-        )
-        RevDaemonClient.execArgs(
-            context,
-            RevDaemonClient.Backend.ROOT,
-            listOf("settings", "delete", "global", "verifier_verify_adb_installs"),
-            timeoutSec = 4
-        )
+        RevDaemonClient.deleteSystemSetting(context, RevDaemonClient.Backend.ROOT, "global", "package_verifier_enable")
+        RevDaemonClient.deleteSystemSetting(context, RevDaemonClient.Backend.ROOT, "global", "verifier_verify_adb_installs")
         "Reset package verifier flags to Android defaults."
     }
 

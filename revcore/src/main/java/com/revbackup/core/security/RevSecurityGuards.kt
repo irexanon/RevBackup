@@ -1,46 +1,116 @@
 package com.revbackup.core.security
 
+import com.revbackup.core.privilege.PrivilegeMode
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.security.MessageDigest
 
 /**
- * Input validation, path containment, and archive extraction safety guards for RevCore.
+ * Security guards for RevCore:
+ * - Path traversal & symlink-escape rejection
+ * - Strict daemon allowlisted read/write roots (no /data/adb, /data/system, /data/misc writes)
+ * - Skip rules for RevBackup itself, root managers, and Shizuku when active
+ * - Safe package/setting/glob validation
  */
 object RevSecurityGuards {
-    private val PACKAGE_NAME_REGEX = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$")
-    private val FORBIDDEN_REL_SEGMENTS = setOf("", ".", "..")
-    private val ALLOWED_ROOT_PREFIXES = listOf(
-        "/data/user/",
-        "/data/user_de/",
-        "/data/data/",
-        "/data/adb/",
-        "/data/misc/",
-        "/data/system/",
-        "/sdcard/",
-        "/storage/"
+    const val SELF_PACKAGE = "com.revbackup.app"
+    const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
+
+    val ROOT_MANAGER_PACKAGES: Set<String> = setOf(
+        "com.topjohnwu.magisk",
+        "io.github.huskydg.magisk",
+        "me.weishu.kernelsu",
+        "com.rifsxd.ksunext",
+        "me.bmax.apatch",
+        "com.sukisu.ultra",
+        "com.shirkneko.sukisu"
     )
 
-    fun isValidPackageName(packageName: String): Boolean =
-        packageName.length in 3..255 && PACKAGE_NAME_REGEX.matches(packageName)
+    private val PACKAGE_NAME_REGEX = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$")
+    private val FORBIDDEN_REL_SEGMENTS = setOf("", ".")
+    private val SETTING_KEY_REGEX = Regex("^[A-Za-z0-9_.-]{1,128}$")
+    private val ALLOWED_SETTING_NAMESPACES = setOf("global", "system", "secure")
+    private const val HASH_BUFFER_SIZE = 256 * 1024
 
-    fun requireValidPackageName(packageName: String): String {
-        require(isValidPackageName(packageName)) {
-            "ERR_INVALID_PACKAGE: Invalid package name '$packageName'"
+    val ALLOWED_READ_ROOTS: List<String> = listOf(
+        "/data/user",
+        "/data/user_de",
+        "/data/data",
+        "/data/app",
+        "/data/media",
+        "/data/adb",
+        "/data/misc/apexdata/com.android.wifi",
+        "/data/misc/wifi",
+        "/data/misc/bluedroid",
+        "/storage",
+        "/sdcard",
+        "/mnt/media_rw"
+    )
+
+    /**
+     * Strictly narrowed writable/deletable roots for generic daemon file operations.
+     * /data/adb, /data/system, and /data/misc are intentionally EXCLUDED.
+     */
+    val ALLOWED_WRITE_ROOTS: List<String> = listOf(
+        "/data/user",
+        "/data/user_de",
+        "/data/data",
+        "/data/media",
+        "/storage",
+        "/sdcard",
+        "/mnt/media_rw"
+    )
+
+    fun isValidPackageName(pkg: String): Boolean =
+        pkg.length in 3..255 && PACKAGE_NAME_REGEX.matches(pkg)
+
+    fun isValidSettingNamespace(ns: String): Boolean = ns in ALLOWED_SETTING_NAMESPACES
+
+    fun isValidSettingKey(key: String): Boolean = SETTING_KEY_REGEX.matches(key)
+
+    /**
+     * Returns a non-null human reason if [packageName] must be skipped during backup or restore:
+     * 1. RevBackup itself (backing up or restoring self corrupts active state/process)
+     * 2. Active root managers (Magisk, KernelSU, KSU-Next, APatch, SukiSU)
+     * 3. Shizuku manager when Shizuku is the active privilege mode
+     */
+    fun skipReasonForPackage(
+        packageName: String,
+        activeMode: PrivilegeMode,
+        selfPackage: String = SELF_PACKAGE
+    ): String? {
+        val pkg = packageName.trim()
+        if (pkg == selfPackage || pkg == SELF_PACKAGE) {
+            return "Skipped RevBackup ($pkg) to avoid self-corruption during backup/restore."
         }
-        return packageName
+        if (pkg in ROOT_MANAGER_PACKAGES) {
+            return "Skipped root manager ($pkg) to protect root access."
+        }
+        if (activeMode == PrivilegeMode.SHIZUKU && pkg == SHIZUKU_PACKAGE) {
+            return "Skipped Shizuku ($pkg) while Shizuku is the active privilege backend."
+        }
+        return null
     }
 
-    fun isPathUnderAllowedRoot(
-        rawPath: String,
-        allowedRoots: List<String> = ALLOWED_ROOT_PREFIXES
-    ): Boolean {
+    fun shouldSkipPackage(
+        packageName: String,
+        activeMode: PrivilegeMode,
+        selfPackage: String = SELF_PACKAGE
+    ): Boolean = skipReasonForPackage(packageName, activeMode, selfPackage) != null
+
+    fun isAllowedReadPath(rawPath: String): Boolean = isUnderAllowedRoots(rawPath, ALLOWED_READ_ROOTS)
+
+    fun isAllowedWritePath(rawPath: String): Boolean = isUnderAllowedRoots(rawPath, ALLOWED_WRITE_ROOTS)
+
+    fun isUnderAllowedRoots(rawPath: String, allowedRoots: List<String>): Boolean {
         if (rawPath.isBlank() || rawPath.indexOf('\u0000') >= 0) return false
-        val canonical = runCatching { File(rawPath).canonicalPath }.getOrNull() ?: return false
+        val rawFile = File(rawPath)
+        if (!rawFile.isAbsolute) return false
+        val canonical = runCatching { rawFile.canonicalPath }.getOrNull() ?: return false
         return allowedRoots.any { root ->
-            val normalizedRoot = if (root.endsWith('/')) root else "$root/"
             val rootExact = root.trimEnd('/')
+            val normalizedRoot = "$rootExact/"
             canonical == rootExact || canonical.startsWith(normalizedRoot)
         }
     }
@@ -48,10 +118,11 @@ object RevSecurityGuards {
     fun requirePathUnderTarget(targetDir: File, relativeEntry: String): File {
         val safe = sanitizeArchiveEntry(relativeEntry)
             ?: throw SecurityException("ERR_UNSAFE_ARCHIVE: Rejected archive entry '$relativeEntry'")
-        val canonicalRoot = targetDir.canonicalPath + File.separator
+        val canonicalTarget = targetDir.canonicalPath
+        val canonicalRoot = if (canonicalTarget.endsWith(File.separator)) canonicalTarget else canonicalTarget + File.separator
         val outFile = File(targetDir, safe)
         val outCanonical = outFile.canonicalPath
-        if (outCanonical != targetDir.canonicalPath && !outCanonical.startsWith(canonicalRoot)) {
+        if (outCanonical != canonicalTarget && !outCanonical.startsWith(canonicalRoot)) {
             throw SecurityException("ERR_UNSAFE_ARCHIVE: Path traversal detected for '$relativeEntry'")
         }
         return outFile
@@ -78,10 +149,45 @@ object RevSecurityGuards {
         return resolved == canonicalRoot || resolved.startsWith("$canonicalRoot${File.separator}")
     }
 
+    /**
+     * Glob matcher supporting `*`, `**`, and `?` for per-app include/exclude path rules.
+     */
+    fun matchesGlob(relativePath: String, pattern: String): Boolean {
+        val normPath = relativePath.replace('\\', '/').trimStart('/')
+        val normPat = pattern.trim().replace('\\', '/').trimStart('/')
+        if (normPat.isEmpty()) return false
+        val regex = buildString {
+            append('^')
+            var i = 0
+            while (i < normPat.length) {
+                when (val c = normPat[i]) {
+                    '*' -> {
+                        if (i + 1 < normPat.length && normPat[i + 1] == '*') {
+                            append(".*")
+                            i += 2
+                            if (i < normPat.length && normPat[i] == '/') i++
+                            continue
+                        } else {
+                            append("[^/]*")
+                        }
+                    }
+                    '?' -> append("[^/]")
+                    '.', '+', '(', ')', '[', ']', '{', '}', '^', '$', '|', '\\' -> {
+                        append('\\').append(c)
+                    }
+                    else -> append(c)
+                }
+                i++
+            }
+            append('$')
+        }
+        return Regex(regex).matches(normPath)
+    }
+
     fun computeSha256(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
-        val buf = ByteArray(64 * 1024)
-        BufferedInputStream(FileInputStream(file)).use { input ->
+        val buf = ByteArray(HASH_BUFFER_SIZE)
+        BufferedInputStream(FileInputStream(file), HASH_BUFFER_SIZE).use { input ->
             while (true) {
                 val read = input.read(buf)
                 if (read <= 0) break

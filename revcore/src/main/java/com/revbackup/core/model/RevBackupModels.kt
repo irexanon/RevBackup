@@ -149,7 +149,10 @@ data class BackupRequest(
     val includeSsaid: Boolean = false,
     val includeNetpolicy: Boolean = false,
     val manual: Boolean = true,
-    val note: String = ""
+    val note: String = "",
+    val skipIfUnchanged: Boolean = false,
+    val includeGlobs: List<String> = emptyList(),
+    val excludeGlobs: List<String> = emptyList()
 )
 
 data class RestoreRequest(
@@ -163,7 +166,8 @@ data class RestoreRequest(
     val spoofInstaller: Boolean = true,
     val deepSpoof: Boolean = false,
     val asSystem: Boolean = false,
-    val dataOnly: Boolean = false
+    val dataOnly: Boolean = false,
+    val cleanRestore: Boolean = false
 )
 
 data class OperationProgress(
@@ -404,6 +408,9 @@ data class AppEngineConfig(
     val hasAgeKeypair: Boolean = false,
     val agePublicKey: String = "",
     val excludedPackages: Set<String> = emptySet(),
+    val favoritePackages: Set<String> = emptySet(),
+    val appIncludeGlobs: Map<String, List<String>> = emptyMap(),
+    val appExcludeGlobs: Map<String, List<String>> = emptyMap(),
     val backupsDir: String = "/sdcard/RevBackup"
 )
 
