@@ -30,6 +30,11 @@ android {
         if (m2Dir.exists()) {
           it.systemProperty("robolectric.offline", "true")
           it.systemProperty("robolectric.dependency.dir", m2Dir.absolutePath)
+        } else {
+          it.systemProperty(
+            "robolectric.dependency.repo.url",
+            "https://maven-central.storage-download.googleapis.com/maven2"
+          )
         }
       }
     }

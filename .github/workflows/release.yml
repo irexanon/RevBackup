@@ -56,7 +56,7 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.STORE_PASSWORD || secrets.KEYSTORE_PASSWORD || 'revbackup_ci_pass' }}
         run: |
           chmod +x ./gradlew
-          ./gradlew :revcore:testDebugUnitTest assembleRelease --no-daemon
+          ./gradlew :revcore:testDebugUnitTest assembleRelease --no-daemon --no-configuration-cache
 
       - name: Package release artifact & checksum
         id: pkg
