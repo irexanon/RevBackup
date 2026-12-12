@@ -413,7 +413,7 @@ fun UpdatesAboutScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("RevBackup", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                            Text("GNU AGPL-3.0", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                            Text("RevCore 1.0", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                         }
                         Text(
                             text = "Simple, fast, and private backups for your Android phone, apps, messages, and root setup.",
@@ -526,7 +526,7 @@ fun UpdatesAboutScreen(
     if (showLicenseDialog) {
         AlertDialog(
             onDismissRequest = { showLicenseDialog = false },
-            title = { Text("GNU AGPL-3.0-or-later") },
+            title = { Text("RevBackup & Open-Source Licenses") },
             text = { LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) { item { Text(licenseText.take(4000), style = MaterialTheme.typography.bodySmall) } } },
             confirmButton = { TextButton(onClick = { showLicenseDialog = false }) { Text("Close") } }
         )

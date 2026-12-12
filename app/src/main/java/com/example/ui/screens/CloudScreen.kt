@@ -1036,7 +1036,7 @@ private fun CloudEnginesCard(
                     )
                     Text(
                         text = if (needsFetch) "Download rclone & restic to unlock 70+ clouds & encrypted snapshots"
-                        else "All VD-Backup cloud transfer engines are ready",
+                        else "All RevCore cloud transfer engines are ready",
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant
                     )
@@ -1556,7 +1556,7 @@ private fun RcloneProviderSetupSheet(
                                 color = vault.onWarningContainer
                             )
                             Text(
-                                text = "VD-Backup needs the rclone binary to sign in and upload to ${option.title}.",
+                                text = "RevBackup needs the rclone binary to sign in and upload to ${option.title}.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = vault.onWarningContainer.copy(alpha = 0.85f)
                             )

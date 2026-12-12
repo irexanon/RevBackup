@@ -3,8 +3,6 @@ package com.example.service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import com.example.data.engine.RootShell
-import com.example.data.model.RootBackend
 import com.example.data.repository.BackupRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -16,7 +14,6 @@ import kotlinx.coroutines.launch
  * so auto-backup-on-install runs via installed-package diffing in [ScheduleWorker].
  */
 class BootSweepReceiver : BroadcastReceiver() {
-
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent?.action != Intent.ACTION_BOOT_COMPLETED) return
         val pending = goAsync()
@@ -24,17 +21,10 @@ class BootSweepReceiver : BroadcastReceiver() {
             try {
                 ScheduleWorker.enqueuePeriodicHeartbeat(context)
                 val repo = BackupRepository(context)
-                if (RootShell.probeRootBackend() != RootBackend.NONE) {
-                    repo.rootBridge.callJsonVerb("boot-sweep")
-                    repo.rootBridge.callJsonVerb("sysrestore-sweep")
-                    repo.rootBridge.callJsonVerb("sysmount-gc")
-                    repo.rootBridge.callJsonVerb("sysmount-migrate")
-                    repo.rootBridge.callJsonVerb("log-prune")
-                }
+                repo.systemManager.bootSweep()
             } finally {
                 pending.finish()
             }
         }
     }
 }
-

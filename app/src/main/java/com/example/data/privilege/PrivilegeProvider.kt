@@ -6,6 +6,7 @@ import com.example.data.engine.RootShell
 import com.example.data.engine.ShizukuBridge
 import com.example.data.model.RootBackend
 import com.example.data.model.ShizukuStatus
+import com.revbackup.core.daemon.RevDaemonClient
 
 /**
  * Three-tier privilege model for RevBackup:
@@ -80,7 +81,9 @@ class StandardPrivilegeProvider : PrivilegeProvider {
         PrivilegeResult.failure("ERR_MODE_UNSUPPORTED", Capability.FORCE_STOP.unavailableReason)
 }
 
-class ShizukuPrivilegeProvider : PrivilegeProvider {
+class ShizukuPrivilegeProvider(
+    private val context: Context? = null
+) : PrivilegeProvider {
     override val mode: PrivilegeMode = PrivilegeMode.SHIZUKU
 
     override fun capabilities(): Set<Capability> = setOf(
@@ -103,14 +106,25 @@ class ShizukuPrivilegeProvider : PrivilegeProvider {
         if (!SecurityValidators.isValidPackageName(packageName)) {
             return PrivilegeResult.failure("ERR_INVALID_PACKAGE", "Invalid package name")
         }
-        return PrivilegeResult.failure(
-            "ERR_SHIZUKU_USERSERVICE_PENDING",
-            "Force-stop via Shizuku requires binding the Shizuku UserService."
+        val ctx = context ?: return PrivilegeResult.failure(
+            "ERR_CONTEXT_REQUIRED",
+            "Shizuku daemon binding requires an Android Context."
         )
+        val res = RevDaemonClient.forceStop(ctx, RevDaemonClient.Backend.SHIZUKU, packageName)
+        return if (res.isSuccess) {
+            PrivilegeResult.success(Unit)
+        } else {
+            PrivilegeResult.failure(
+                "ERR_SHIZUKU_FORCE_STOP",
+                res.exceptionOrNull()?.message ?: "Shizuku force-stop failed"
+            )
+        }
     }
 }
 
-class RootPrivilegeProvider : PrivilegeProvider {
+class RootPrivilegeProvider(
+    private val context: Context? = null
+) : PrivilegeProvider {
     override val mode: PrivilegeMode = PrivilegeMode.ROOT
 
     override fun capabilities(): Set<Capability> = Capability.entries.toSet()
@@ -118,6 +132,12 @@ class RootPrivilegeProvider : PrivilegeProvider {
     override suspend fun forceStop(packageName: String): PrivilegeResult<Unit> {
         if (!SecurityValidators.isValidPackageName(packageName)) {
             return PrivilegeResult.failure("ERR_INVALID_PACKAGE", "Invalid package name")
+        }
+        if (context != null) {
+            val daemonRes = RevDaemonClient.forceStop(context, RevDaemonClient.Backend.ROOT, packageName)
+            if (daemonRes.isSuccess) {
+                return PrivilegeResult.success(Unit)
+            }
         }
         val res = RootShell.execRootArgs(
             "am force-stop \"\$1\"",
@@ -157,7 +177,7 @@ object PrivilegeResolver {
         val rootBackend = RootShell.probeRootBackend()
         if (rootBackend != RootBackend.NONE) {
             return ResolvedPrivilege(
-                provider = RootPrivilegeProvider(),
+                provider = RootPrivilegeProvider(context),
                 rootBackend = rootBackend,
                 shizukuStatus = shizukuStatus,
                 forcedStandard = false
@@ -167,9 +187,9 @@ object PrivilegeResolver {
         // Per architecture rules: Shizuku started by root (uid 0) counts as Mode C.
         if (shizukuStatus.running && shizukuStatus.permissionGranted) {
             val provider: PrivilegeProvider = if (shizukuStatus.privilegeMode == "Root") {
-                RootPrivilegeProvider()
+                RootPrivilegeProvider(context)
             } else {
-                ShizukuPrivilegeProvider()
+                ShizukuPrivilegeProvider(context)
             }
             return ResolvedPrivilege(
                 provider = provider,

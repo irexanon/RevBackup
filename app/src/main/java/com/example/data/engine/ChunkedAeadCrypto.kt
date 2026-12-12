@@ -1,5 +1,7 @@
 package com.example.data.engine
 
+import com.revbackup.core.crypto.RevVaultCrypto
+
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.DataInputStream

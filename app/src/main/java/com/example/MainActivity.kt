@@ -356,7 +356,7 @@ private fun VdBackupAppShell(vm: VdBackupViewModel) {
         )
     }
 
-    val licenseText = remember { vm.repo.extractor.readBundledLicense() }
+    val licenseText = remember { com.example.data.engine.RevSystemManager.readLicenseText() }
     val latestBackupAt = remember(appsState.backups, automateState.auditLogs) {
         appsState.backups.maxByOrNull { it.createdAt }?.createdAt
             ?: automateState.auditLogs.firstOrNull { it.status == "ok" }?.timestamp

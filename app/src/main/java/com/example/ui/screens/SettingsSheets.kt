@@ -63,7 +63,7 @@ fun AppBackupRulesSheet(
                 }
             }
 
-            // Default Backup Mode (VD-Backup parity)
+            // Default Backup Mode (RevCore parity)
             item {
                 VaultCard(contentPadding = PaddingValues(16.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -105,7 +105,7 @@ fun AppBackupRulesSheet(
                 }
             }
 
-            // Named Backup Presets (VD-Backup parity)
+            // Named Backup Presets (RevCore parity)
             item {
                 VaultCard(contentPadding = PaddingValues(16.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -496,7 +496,7 @@ fun ManageSpaceSheet(
                 }
             }
 
-            // VD-Backup SUSFS stealth path recommendation
+            // RevCore SUSFS stealth path recommendation
             if (overview.isRooted && !susfsHintDismissed) {
                 FriendlyInfoBanner(
                     icon = Icons.Rounded.VisibilityOff,

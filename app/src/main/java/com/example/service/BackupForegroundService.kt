@@ -60,9 +60,9 @@ class BackupForegroundService : Service() {
     }
 
     companion object {
-        const val CHANNEL_ID = "vdbackup_ops_channel"
-        const val DONE_CHANNEL_SOUND_ID = "vdbackup_done_channel_sound"
-        const val DONE_CHANNEL_SILENT_ID = "vdbackup_done_channel_silent"
+        const val CHANNEL_ID = "revbackup_ops_channel"
+        const val DONE_CHANNEL_SOUND_ID = "revbackup_done_channel_sound"
+        const val DONE_CHANNEL_SILENT_ID = "revbackup_done_channel_silent"
         const val NOTIFICATION_ID = 17101
         const val COMPLETION_NOTIFICATION_ID = 17102
         const val ACTION_START = "com.example.action.START_BACKUP_SERVICE"

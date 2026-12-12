@@ -104,6 +104,7 @@ dependencies {
   implementation(libs.androidx.lifecycle.viewmodel.compose)
   implementation(libs.androidx.navigation.compose)
   implementation(libs.androidx.work.runtime.ktx)
+  implementation(project(":revcore"))
   implementation("com.github.luben:zstd-jni:1.5.6-8@aar")
   implementation(libs.shizuku.api)
   implementation(libs.shizuku.provider)

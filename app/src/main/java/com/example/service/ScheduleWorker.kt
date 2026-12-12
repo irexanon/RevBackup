@@ -333,7 +333,7 @@ class ScheduleWorker(
     }
 
     companion object {
-        private const val WORK_NAME = "vdbackup_scheduler_heartbeat"
+        private const val WORK_NAME = "revbackup_scheduler_heartbeat"
         private const val PREFS_PKG_SNAPSHOT = "revbackup_pkg_snapshot"
         private const val KEY_INITIALIZED = "initialized"
 
