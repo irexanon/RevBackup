@@ -499,7 +499,8 @@ data class ShizukuStatus(
     val running: Boolean = false,
     val permissionGranted: Boolean = false,
     val apiVersion: Int = 0,
-    val privilegeMode: String = "" // "ADB" or "Root" or ""
+    val privilegeMode: String = "", // "ADB" or "Root" or ""
+    val uid: Int = -1
 )
 
 data class MessagePreviewItem(

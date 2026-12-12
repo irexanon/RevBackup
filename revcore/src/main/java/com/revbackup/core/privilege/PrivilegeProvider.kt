@@ -62,7 +62,9 @@ interface PrivilegeProvider {
     suspend fun forceStop(packageName: String): PrivilegeResult<Unit>
 }
 
-class StandardPrivilegeProvider : PrivilegeProvider {
+class StandardPrivilegeProvider(
+    private val sdkInt: Int = Build.VERSION.SDK_INT
+) : PrivilegeProvider {
     override val mode: PrivilegeMode = PrivilegeMode.STANDARD
 
     override fun capabilities(): Set<Capability> = buildSet {
@@ -71,7 +73,7 @@ class StandardPrivilegeProvider : PrivilegeProvider {
         add(Capability.READ_MEDIA_STORAGE)
         add(Capability.READ_PHONE_DATA)
         add(Capability.RESTORE_SMS_DEFAULT_APP)
-        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) {
+        if (sdkInt <= Build.VERSION_CODES.Q) {
             add(Capability.READ_EXT_DATA)
             add(Capability.WRITE_EXT_DATA)
         }
@@ -160,21 +162,21 @@ data class ResolvedPrivilege(
 )
 
 object PrivilegeResolver {
-    suspend fun resolve(
-        context: Context,
-        forceStandard: Boolean = false
+    fun resolveFromProbe(
+        rootBackend: RootBackend,
+        shizukuStatus: ShizukuStatus,
+        forceStandard: Boolean = false,
+        context: Context? = null,
+        sdkInt: Int = Build.VERSION.SDK_INT
     ): ResolvedPrivilege {
-        val shizukuStatus = ShizukuBridge.probeStatus(context)
         if (forceStandard) {
             return ResolvedPrivilege(
-                provider = StandardPrivilegeProvider(),
+                provider = StandardPrivilegeProvider(sdkInt),
                 rootBackend = RootBackend.NONE,
                 shizukuStatus = shizukuStatus,
                 forcedStandard = true
             )
         }
-
-        val rootBackend = RootShell.probeRootBackend()
         if (rootBackend != RootBackend.NONE) {
             return ResolvedPrivilege(
                 provider = RootPrivilegeProvider(context),
@@ -183,10 +185,11 @@ object PrivilegeResolver {
                 forcedStandard = false
             )
         }
-
-        // Per architecture rules: Shizuku started by root (uid 0) counts as Mode C.
+        // Shizuku started by root (uid 0) is promoted to full ROOT mode.
         if (shizukuStatus.running && shizukuStatus.permissionGranted) {
-            val provider: PrivilegeProvider = if (shizukuStatus.privilegeMode == "Root") {
+            val isShizukuRoot = shizukuStatus.uid == 0 ||
+                shizukuStatus.privilegeMode.equals("Root", ignoreCase = true)
+            val provider: PrivilegeProvider = if (isShizukuRoot) {
                 RootPrivilegeProvider(context)
             } else {
                 ShizukuPrivilegeProvider(context)
@@ -198,12 +201,25 @@ object PrivilegeResolver {
                 forcedStandard = false
             )
         }
-
         return ResolvedPrivilege(
-            provider = StandardPrivilegeProvider(),
+            provider = StandardPrivilegeProvider(sdkInt),
             rootBackend = RootBackend.NONE,
             shizukuStatus = shizukuStatus,
             forcedStandard = false
+        )
+    }
+
+    suspend fun resolve(
+        context: Context,
+        forceStandard: Boolean = false
+    ): ResolvedPrivilege {
+        val shizukuStatus = ShizukuBridge.probeStatus(context)
+        val rootBackend = if (forceStandard) RootBackend.NONE else RootShell.probeRootBackend()
+        return resolveFromProbe(
+            rootBackend = rootBackend,
+            shizukuStatus = shizukuStatus,
+            forceStandard = forceStandard,
+            context = context
         )
     }
 }

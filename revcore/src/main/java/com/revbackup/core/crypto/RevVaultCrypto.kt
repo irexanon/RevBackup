@@ -66,6 +66,18 @@ object RevVaultCrypto {
     const val ROLE_CLOUD_BUNDLE: Byte = 3
     const val ROLE_PATH_ARCHIVE: Byte = 4
 
+    enum class KdfAlgorithm(val label: String) {
+        ARGON2ID("Argon2id"),
+        PBKDF2_HMAC_SHA256_600K("PBKDF2-HMAC-SHA256 (600,000 iterations)")
+    }
+
+    /** Optional external Argon2id KDF hook if a native Argon2id provider is registered at runtime. */
+    @Volatile
+    var argon2idDeriver: ((passphrase: CharArray, salt: ByteArray) -> ByteArray)? = null
+
+    fun activeKdfAlgorithm(): KdfAlgorithm =
+        if (argon2idDeriver != null) KdfAlgorithm.ARGON2ID else KdfAlgorithm.PBKDF2_HMAC_SHA256_600K
+
     private val secureRandom = SecureRandom()
 
     fun isEncryptedVaultFile(file: File): Boolean = isEncryptedContainer(file)

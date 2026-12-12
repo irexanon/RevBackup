@@ -1,71 +1,54 @@
-# `:revcore` — Standalone RevBackup Engine Module
+# `:revcore` — Standalone Backup & Restore Engine
 
-`:revcore` contains **all** backup, restore, verification, planning, privilege, archive/crypto, phone-data, cloud-sync, installer, system-tools, retention, audit-log, and scheduling logic for RevBackup.
+`:revcore` is the UI-free Android library module containing **all** RevBackup engine logic: planning, backup, restore, verification, schedules, privilege providers, package installation, phone-data export/restore, SSAID/AppOps/permissions/battery/notification/netpolicy management, retention, cloud transports, and audit logging.
 
-It has **zero** dependency on `:app`, Jetpack Compose, ViewModels, Android UI classes, or Android app resources (`:app -> :revcore` only).
-
----
+`:revcore` has **zero** dependency on `:app`, Jetpack Compose, ViewModels, or Android UI resources. Dependency direction is strictly `:app -> :revcore`.
 
 ## Public API
 
-Create an engine instance via `RevEngineFactory.create(environment: EngineEnvironment)`:
+Create an engine instance by passing an `EngineEnvironment` from the host app:
 
 ```kotlin
 val engine: RevEngine = RevEngineFactory.create(environment)
 ```
 
-All suspend operations return a sealed `RevResult<T>` (`RevResult.Ok<T>` / `RevResult.Err(error: RevError)`) — no unchecked exceptions cross the API boundary.
+Primary entry points on `RevEngine`:
+- `listApps(userId, includeSystem)` -> `RevResult<List<AppEntry>>`
+- `plan(app, requestedItems)` / `planRestore(record, requestedItems)` -> `RevResult<BackupPlan>`
+- `startBackup(app, request, ...)` / `startBatchBackup(...)` -> `RevResult<String>`
+- `startRestore(request)` / `startBatchRestore(...)` -> `RevResult<String>`
+- `verify(ref, passphrase)` / `startVerifyAll()` -> `RevResult<String>`
+- `cancel(operationId)` -> `RevResult<Boolean>`
+- `observeProgress(): StateFlow<List<OperationProgress>>`
+- `capabilities(): CapabilitiesSnapshot`
+- Facades: `vault`, `cloud`, `system`, `schedules` (including `loadScheduleRuns`)
 
-### Core `RevEngine` Methods
-| Method / Property | Purpose |
-|---|---|
-| `listApps(userId: Int)` | Lists installed and backed-up apps (`Pair<List<AppEntry>, List<BackupRecord>>`). |
-| `plan(request: BackupPlanRequest)` | Computes a capability-gated `BackupPlan` (APK/data/external/permissions/SSAID). |
-| `startBackup(request: EngineBackupRequest)` | Starts a single-app, batch-app, phone-data, local-path, SAF-tree, or `/data/adb` backup. |
-| `startRestore(request: EngineRestoreRequest)` | Starts a single-app, batch-app, phone-data, local-path, SAF-tree, `/data/adb`, or Swift Backup import restore. |
-| `verify(packageName: String?)` | Verifies all local backups or test-restores the latest backup of a package. |
-| `cancel(opId: String?)` | Cancels one active operation or all running operations. |
-| `observeProgress(): StateFlow<List<OperationProgress>>` | Streams real-time progress for every active/completed operation. |
-| `capabilities(): RevResult<EngineCapabilities>` | Reports active privilege mode (`ROOT`, `SHIZUKU`, `STANDARD`), root backend, and capability flags. |
-| `probeEnvironment(reattachOps: Boolean)` | Probes root/Shizuku, CLI tools, storage stats, users, and vault totals. |
+Core use-cases under `com.revbackup.core.usecase` (all running behind `PrivilegeProvider`):
+- `PlanBackupUseCase`
+- `RunBackupUseCase`
+- `RunRestoreUseCase`
+- `VerifyBackupUseCase`
 
-### Domain Sub-Facades on `RevEngine`
-- `engine.vault: RevVaultFacade` — local backup inspection, notes/pinning, deletion, retention pruning, size estimation, passphrases, health scan, phone-data previews, directory browsing, APK bundle installation.
-- `engine.cloud: RevCloudFacade` — destinations, WebDAV/SAF/rclone/Google Drive/Telegram Bot API cloud sync, Swift Backup importer.
-- `engine.system: RevSystemFacade` — Shizuku probe, `/data/adb` tree, SysMount, install-source spoofing, config export/import, audit log, verifier health, maintenance verbs, boot sweep.
-- `engine.schedules: RevScheduleFacade` — schedule CRUD, manual trigger, and `runScheduledTick(...)` called by the host's WorkManager trigger.
+All synchronous/suspending methods return `RevResult<T>` (`RevResult.Ok` / `RevResult.Err(RevError)`) so exceptions never cross the module boundary.
 
-### Sealed Error Type (`RevError`)
-`PrivilegeRequired`, `NotFound`, `CryptoError`, `NetworkError`, `IoError`, `InvalidInput`, `Cancelled`, `OperationFailed`.
+## Engine Guarantees
 
----
+- **Zero plaintext temp files**: `RevArchiveEngine` streams `TAR -> multi-threaded Zstd (2–4 workers) -> Chunked AES-256-GCM (RVB2)` directly on pack and `RVB2/VDB2/VDB1 -> Zstd/GZIP -> TAR` directly on unpack using 256 KiB I/O buffers. Partial outputs are deleted on failure or cancellation.
+- **Strong encryption**: Chunked AES-256-GCM with 600,000-iteration PBKDF2-HMAC-SHA256 (and pluggable Argon2id hook), backward compatible with `RVB2`, `VDB2`, and legacy `VDB1`.
+- **Safe archive handling**: Path traversal guards, symlink-escape rejection, and clean warning-only skipping of sockets, FIFOs, devices, and hardlinks on both pack and unpack.
+- **Strict restore ownership & policy**: Verifies the target package is installed (cross-checking elevated `pm list packages -U --user N` for hidden packages), resolves the app's CURRENT UID/GID (failing with `ERR_UID_NOT_FOUND` rather than falling back to `-1` or archive UID), restores via merge-over staging by default or optional `cleanRestore = true`, and runs `chown` + `restorecon`.
+- **Locked-down privileged daemon**: `IRevDaemon` exposes only fixed, parameterized operations (no generic `execArgs`), enforces `Binder.getCallingUid()` against the host app UID on every call, and excludes `/data/adb`, `/data/system`, and `/data/misc` from generic writable/deletable roots.
+- **Backup modes**: `FULL` (streaming `.tar.zst`/`.rvb2`), `SNAPSHOT` (`RevSnapshotEngine` content-addressed chunk deduplication + retention & GC prune), and `MIRROR` (`RevMirrorEngine` 1:1 incremental delta sync), with per-app include/exclude globs and dry-run support.
+- **Optional legacy adapter**: `VdLegacyScriptAdapter` is opt-in only; the native Kotlin engine is primary.
 
-## What `:revcore` Needs from the Host App (`EngineEnvironment`)
+## What `:revcore` Needs From the Host App (`EngineEnvironment`)
 
-`:revcore` never accesses global Android state, Notifications, Services, or WorkManager directly. The host passes everything explicitly via `EngineEnvironment`:
+- Application `Context`, `PackageManager`, `ContentResolver`, `cacheDir`, and default vault directory
+- `HostPreferencesProvider` (to read/write host settings & app tags)
+- `ForegroundHostBridge` (to start/stop the host's `dataSync` foreground service notification)
+- `InstallResultReceiver` & `ScheduleWorker` / `ExactScheduleAlarmScheduler` / `BootSweepReceiver` thin wrappers
 
-| Field | Required / Optional | Description |
-|---|---|---|
-| `appContext: Context` | Required | Application `Context` for `ContentResolver`, storage dirs, and daemon binding. |
-| `packageManager: PackageManager` | Defaulted | Used to inspect installed APKs, splits, versions, and icons. |
-| `stateDir: File` | Defaulted | Directory for vault metadata (`config.json`, `dests.json`, `schedules.json`, audit log). |
-| `defaultBackupRoot: File?` | Optional | Override root directory for backup snapshots. |
-| `installResultReceiverClass: Class<*>?` | Optional | Host `BroadcastReceiver` class that forwards `PackageInstaller` callbacks to `InstallResultBus.post(...)`. |
-| `installResultActionPrefix: String` | Defaulted | Broadcast action prefix for package installer session intents. |
-| `isDefaultSmsApp: () -> Boolean` | Optional | Host check for whether the app holds `RoleManager.ROLE_SMS` (required for non-root SMS restore). |
-| `foregroundBridge: ForegroundOperationBridge` | Optional | Callbacks (`onOperationStarted`, `onOperationProgress`, `onOperationFinished`, `onOperationsIdle`) so the host can manage its Foreground Service & notifications. |
-| `readHostPrefs: suspend () -> PhoneDataEnginePrefs` | Optional | Reads host preferences (SMS/call-log/folder options, auto-cloud toggle, app tags, notification sound flag). |
-
-### Host Manifest & Background Wrappers
-The host app is responsible for:
-1. Declaring permissions in `AndroidManifest.xml` (`INTERNET`, `REQUEST_INSTALL_PACKAGES`, contacts/SMS/call-log/calendar/wallpaper permissions, Shizuku provider).
-2. Hosting a `BroadcastReceiver` that forwards `PackageInstaller` intents to `com.revbackup.core.installer.InstallResultBus.post(...)`.
-3. Hosting any Foreground Service / Notification UI wired through `ForegroundOperationBridge`.
-4. Hosting a thin WorkManager `CoroutineWorker` that reads device battery/charging/Wi-Fi state and calls `engine.schedules.runScheduledTick(...)`.
-
----
-
-## Running Engine Tests Without UI
+## Running Engine Tests (UI-free)
 
 ```bash
 ./gradlew :revcore:testDebugUnitTest
