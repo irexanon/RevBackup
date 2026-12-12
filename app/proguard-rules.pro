@@ -15,11 +15,14 @@
 }
 
 # Android manifest components
--keep class com.example.service.** { *; }
+-keep class com.revbackup.app.service.** { *; }
+
+# RevCore daemon, AIDL IPC, & crypto models
+-keep class com.revbackup.core.** { *; }
 
 # Data models & preferences serialization
--keep class com.example.data.model.** { *; }
--keep class com.example.data.privilege.** { *; }
+-keep class com.revbackup.app.data.model.** { *; }
+-keep class com.revbackup.app.data.privilege.** { *; }
 
 # Ignore missing optional javax/annotation refs from transitive deps
 -dontwarn org.jetbrains.annotations.**

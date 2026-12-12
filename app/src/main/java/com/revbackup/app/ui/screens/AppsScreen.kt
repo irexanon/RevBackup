@@ -1,0 +1,1828 @@
+package com.revbackup.app.ui.screens
+
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Label
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAddCheck
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import com.revbackup.app.data.engine.LocalNativeEngine
+import com.revbackup.app.data.model.*
+import com.revbackup.app.ui.components.*
+import com.revbackup.app.ui.theme.LocalVaultColors
+import com.revbackup.app.ui.theme.MonoFontFamily
+import com.revbackup.app.ui.viewmodel.AppFilter
+import com.revbackup.app.ui.viewmodel.AppSortOrder
+import com.revbackup.app.ui.viewmodel.AppsScreenMode
+import com.revbackup.app.ui.viewmodel.AppsUiState
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun AppsScreen(
+    state: AppsUiState,
+    users: List<AndroidUser>,
+    destinations: List<DestinationConfig>,
+    isRooted: Boolean,
+    engineConfig: AppEngineConfig = AppEngineConfig(),
+    presets: List<BackupPreset> = emptyList(),
+    appTags: Map<String, List<String>> = emptyMap(),
+    getCachedAppIcon: (String) -> Bitmap?,
+    loadAppIconAsync: suspend (String) -> Bitmap?,
+    onBackFromMode: () -> Unit,
+    onWorkModeTabChange: (Int) -> Unit = {},
+    onSearchChange: (String) -> Unit,
+    onSearchBarToggle: (Boolean) -> Unit,
+    onFilterChange: (AppFilter) -> Unit,
+    onSortChange: (AppSortOrder) -> Unit,
+    onUserSelect: (Int) -> Unit,
+    onRefresh: () -> Unit,
+    onToggleSelect: (String) -> Unit,
+    onSelectAll: () -> Unit,
+    onSelectUnbacked: () -> Unit,
+    onClearSelection: () -> Unit,
+    onInspectApp: (AppEntry?) -> Unit,
+    onStartBatchBackup: (BackupRequest) -> Unit,
+    onStartBatchRestore: (
+        passphrase: String,
+        spoofInstaller: Boolean,
+        includeSsaid: Boolean,
+        ssaidPackages: List<String>,
+        includeNetpolicy: Boolean,
+        dataOnly: Boolean
+    ) -> Unit,
+    onToggleExclude: (String) -> Unit,
+    onApplyInstallSource: (String, String) -> Unit,
+    onMountApp: (String, Boolean) -> Unit,
+    onSetAppTags: (String, String) -> Unit = { _, _ -> },
+    onSelectAppsByTag: (String) -> Unit = {},
+    onInstallApkBundle: (Uri) -> Unit = {}
+) {
+    val vault = LocalVaultColors.current
+    val scope = rememberCoroutineScope()
+    var isRefreshing by remember { mutableStateOf(false) }
+    var showBatchBackupSheet by remember { mutableStateOf(false) }
+    var showBatchRestoreDialog by remember { mutableStateOf(false) }
+    var overflowExpanded by remember { mutableStateOf(false) }
+    var showFilterSheet by remember { mutableStateOf(false) }
+    var editingTagsForApp by remember { mutableStateOf<AppEntry?>(null) }
+    var explicitSelectMode by remember(state.screenMode) { mutableStateOf(false) }
+
+    val apkBundlePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) onInstallApkBundle(uri)
+    }
+
+    val primaryFilters = remember {
+        listOf(AppFilter.USER, AppFilter.BACKED_UP, AppFilter.NOT_BACKED_UP, AppFilter.SYSTEM)
+    }
+    val hasAdvancedFilter = state.filter !in primaryFilters || state.sortOrder != AppSortOrder.NAME || users.size > 1
+
+    val allTags = remember(appTags) {
+        appTags.values.flatten().distinct().sorted()
+    }
+
+    val inSelectionMode = state.screenMode != AppsScreenMode.LOCAL_APPS || state.selectedPackages.isNotEmpty() || explicitSelectMode
+    val filtered = remember(state.apps, state.backups, state.filter, state.searchQuery, state.sortOrder, appTags) {
+        state.filteredAppsWithTags(appTags)
+    }
+    val encryptedPackages = remember(state.backups) {
+        state.backups.filter { it.encrypted }.map { it.packageName }.toSet()
+    }
+    val selectedEstimatedBytes = remember(state.selectedPackages, state.apps) {
+        state.apps.filter { state.selectedPackages.contains(it.packageName) }.sumOf { it.apkSizeBytes }
+    }
+
+    BackHandler {
+        when {
+            state.searchBarOpen && state.searchQuery.isNotEmpty() -> onSearchChange("")
+            (state.selectedPackages.isNotEmpty() || explicitSelectMode) && state.screenMode == AppsScreenMode.LOCAL_APPS -> {
+                explicitSelectMode = false
+                onClearSelection()
+            }
+            else -> onBackFromMode()
+        }
+    }
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+    ) { pad ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(pad)
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                val cs = MaterialTheme.colorScheme
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(cs.surface)
+                        .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            CircularIconButton(
+                                icon = if (state.screenMode == AppsScreenMode.LOCAL_APPS && inSelectionMode) {
+                                    Icons.Rounded.Close
+                                } else {
+                                    Icons.AutoMirrored.Rounded.ArrowBack
+                                },
+                                contentDescription = if (state.screenMode == AppsScreenMode.LOCAL_APPS && inSelectionMode) "Exit selection" else "Back",
+                                onClick = {
+                                    if (state.screenMode == AppsScreenMode.LOCAL_APPS && inSelectionMode) {
+                                        explicitSelectMode = false
+                                        onClearSelection()
+                                    } else {
+                                        onBackFromMode()
+                                    }
+                                },
+                                containerColor = cs.surfaceContainerHigh,
+                                contentColor = cs.onSurface,
+                                size = 44.dp
+                            )
+
+                            val isRestoreMode = state.screenMode == AppsScreenMode.RESTORE_ALL_APPS
+                            val headerTitle = when (state.screenMode) {
+                                AppsScreenMode.BACKUP_ALL_APPS -> "BACKUP ALL APPS"
+                                AppsScreenMode.RESTORE_ALL_APPS -> "RESTORE ALL APPS"
+                                AppsScreenMode.LOCAL_APPS -> "LOCAL APPS"
+                            }
+                            val headerSub = when {
+                                inSelectionMode || state.selectedPackages.isNotEmpty() ->
+                                    "${state.selectedPackages.size}/${filtered.size} selected"
+                                isRestoreMode -> "${filtered.size} saved backup${if (filtered.size == 1) "" else "s"}"
+                                else -> "${filtered.size} apps"
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(enabled = state.screenMode == AppsScreenMode.LOCAL_APPS) {
+                                        showFilterSheet = true
+                                    }
+                                    .padding(vertical = 2.dp),
+                                verticalArrangement = Arrangement.spacedBy(1.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = headerTitle,
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = cs.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (state.screenMode == AppsScreenMode.LOCAL_APPS) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ArrowDropDown,
+                                            contentDescription = "Choose filter",
+                                            tint = cs.primary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = headerSub,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                    color = if (inSelectionMode || state.selectedPackages.isNotEmpty()) cs.primary
+                                    else cs.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            CircularIconButton(
+                                icon = Icons.Rounded.Search,
+                                contentDescription = if (state.searchBarOpen) "Hide search" else "Search apps",
+                                onClick = {
+                                    if (state.searchBarOpen && state.searchQuery.isEmpty()) {
+                                        onSearchBarToggle(false)
+                                    } else if (state.searchBarOpen) {
+                                        onSearchChange("")
+                                        onSearchBarToggle(false)
+                                    } else {
+                                        onSearchBarToggle(true)
+                                    }
+                                },
+                                containerColor = if (state.searchBarOpen) cs.primary else cs.surfaceContainerHigh,
+                                contentColor = if (state.searchBarOpen) cs.onPrimary else cs.onSurface,
+                                size = 40.dp,
+                                modifier = Modifier.testTag("apps_toggle_search_button")
+                            )
+
+                            CircularIconButton(
+                                icon = Icons.Rounded.FilterList,
+                                contentDescription = "Filter and sort apps",
+                                onClick = { showFilterSheet = true },
+                                containerColor = if (hasAdvancedFilter) cs.primary else cs.surfaceContainerHigh,
+                                contentColor = if (hasAdvancedFilter) cs.onPrimary else cs.onSurface,
+                                size = 40.dp,
+                                modifier = Modifier.testTag("apps_filter_sheet_button")
+                            )
+
+                            val allSelected = state.selectedPackages.size >= filtered.size && filtered.isNotEmpty()
+                            CircularIconButton(
+                                icon = when {
+                                    !inSelectionMode -> Icons.AutoMirrored.Rounded.PlaylistAddCheck
+                                    allSelected -> Icons.Rounded.CheckBox
+                                    else -> Icons.Rounded.CheckBoxOutlineBlank
+                                },
+                                contentDescription = when {
+                                    !inSelectionMode -> "Select multiple apps"
+                                    allSelected -> "Deselect all"
+                                    else -> "Select all"
+                                },
+                                onClick = {
+                                    if (!inSelectionMode) {
+                                        explicitSelectMode = true
+                                    } else if (allSelected) {
+                                        onClearSelection()
+                                    } else {
+                                        onSelectAll()
+                                    }
+                                },
+                                containerColor = if (inSelectionMode) cs.primary else cs.surfaceContainerHigh,
+                                contentColor = if (inSelectionMode) cs.onPrimary else cs.onSurface,
+                                size = 40.dp,
+                                modifier = Modifier.testTag("apps_select_all_toggle")
+                            )
+
+                            Box {
+                                CircularIconButton(
+                                    icon = Icons.Rounded.MoreVert,
+                                    contentDescription = "Sort and options",
+                                    onClick = { overflowExpanded = true },
+                                    containerColor = cs.surfaceContainerHigh,
+                                    contentColor = cs.onSurface,
+                                    size = 40.dp,
+                                    modifier = Modifier.testTag("apps_sort_button")
+                                )
+                                DropdownMenu(expanded = overflowExpanded, onDismissRequest = { overflowExpanded = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text("Install APK / Bundle (.apks/.xapk)") },
+                                        leadingIcon = { Icon(Icons.Rounded.InstallMobile, contentDescription = null) },
+                                        onClick = {
+                                            overflowExpanded = false
+                                            apkBundlePicker.launch(arrayOf("application/vnd.android.package-archive", "application/zip", "application/octet-stream", "*/*"))
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                if (state.screenMode == AppsScreenMode.RESTORE_ALL_APPS) "Show installed apps"
+                                                else "Show restore list (${state.backedUpAppsCount})"
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                if (state.screenMode == AppsScreenMode.RESTORE_ALL_APPS) Icons.Rounded.Apps else Icons.Rounded.Restore,
+                                                contentDescription = null
+                                            )
+                                        },
+                                        onClick = {
+                                            overflowExpanded = false
+                                            explicitSelectMode = false
+                                            onWorkModeTabChange(if (state.screenMode == AppsScreenMode.RESTORE_ALL_APPS) 0 else 1)
+                                        }
+                                    )
+                                    HorizontalDivider()
+                                    if (!inSelectionMode && filtered.isNotEmpty()) {
+                                        DropdownMenuItem(
+                                            text = { Text("Select multiple apps") },
+                                            leadingIcon = { Icon(Icons.Rounded.Checklist, contentDescription = null) },
+                                            onClick = { overflowExpanded = false; explicitSelectMode = true }
+                                        )
+                                    }
+                                    DropdownMenuItem(
+                                        text = { Text("Select all visible") },
+                                        leadingIcon = { Icon(Icons.Rounded.CheckBox, contentDescription = null) },
+                                        onClick = { overflowExpanded = false; onSelectAll() }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Select not backed up") },
+                                        leadingIcon = { Icon(Icons.Rounded.SelectAll, contentDescription = null) },
+                                        onClick = { overflowExpanded = false; onSelectUnbacked() }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Filter & sort…") },
+                                        leadingIcon = { Icon(Icons.Rounded.Tune, contentDescription = null) },
+                                        onClick = { overflowExpanded = false; showFilterSheet = true }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Refresh app list") },
+                                        leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null) },
+                                        onClick = { overflowExpanded = false; onRefresh() }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Expandable Search Pill (clean Swift-style header)
+                    AnimatedVisibility(visible = state.searchBarOpen || state.searchQuery.isNotEmpty()) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp)
+                                .height(44.dp)
+                                .testTag("apps_search_input"),
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(start = 16.dp, end = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Search,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                    if (state.searchQuery.isEmpty()) {
+                                        Text(
+                                            text = "Search apps, package or #tag",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = state.searchQuery,
+                                        onValueChange = { onSearchChange(it) },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        ),
+                                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        onSearchChange("")
+                                        onSearchBarToggle(false)
+                                    },
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Icon(Icons.Rounded.Clear, contentDescription = "Close search", modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
+
+                    // Clean Horizontal Filter Chips (Contextual for Back up vs Restore)
+                    if (state.screenMode == AppsScreenMode.RESTORE_ALL_APPS) {
+                        val restoreFilters = remember {
+                            listOf(AppFilter.BACKED_UP, AppFilter.NOT_INSTALLED)
+                        }
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp)
+                        ) {
+                            items(restoreFilters, key = { it.name }) { f ->
+                                val selected = state.filter == f
+                                val labelText = when (f) {
+                                    AppFilter.BACKED_UP -> if (state.backedUpAppsCount > 0) "All saved (${state.backedUpAppsCount})" else "All saved"
+                                    AppFilter.NOT_INSTALLED -> if (state.notInstalledBackedUpCount > 0) "Not installed (${state.notInstalledBackedUpCount})" else "Not installed"
+                                    else -> f.label
+                                }
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { onFilterChange(f) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    leadingIcon = if (selected) {
+                                        { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                    } else null,
+                                    label = {
+                                        Text(
+                                            text = labelText,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("apps_restore_filter_${f.name.lowercase()}")
+                                )
+                            }
+                        }
+                    } else if (state.screenMode == AppsScreenMode.LOCAL_APPS) {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp)
+                        ) {
+                            items(primaryFilters, key = { it.name }) { f ->
+                                val selected = state.filter == f
+                                val suffix = when (f) {
+                                    AppFilter.USER -> if (state.userAppsCount > 0) " (${state.userAppsCount})" else ""
+                                    AppFilter.BACKED_UP -> if (state.backedUpAppsCount > 0) " (${state.backedUpAppsCount})" else ""
+                                    AppFilter.NOT_BACKED_UP -> if (state.unbackedUserAppsCount > 0) " (${state.unbackedUserAppsCount})" else ""
+                                    else -> ""
+                                }
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { onFilterChange(f) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    leadingIcon = if (selected) {
+                                        { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                    } else null,
+                                    label = {
+                                        Text(
+                                            text = "${f.label}$suffix",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("apps_filter_${f.name.lowercase()}")
+                                )
+                            }
+                        }
+
+                        if (state.filter !in primaryFilters) {
+                            val activeCount = when (state.filter) {
+                                AppFilter.UPDATED -> " (${state.updatedSinceBackupPackages.size})"
+                                AppFilter.NOT_INSTALLED -> " (${state.notInstalledBackedUpCount})"
+                                else -> ""
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                InputChip(
+                                    selected = true,
+                                    onClick = { showFilterSheet = true },
+                                    shape = CircleShape,
+                                    leadingIcon = {
+                                        Icon(Icons.Rounded.FilterList, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    },
+                                    label = {
+                                        Text("Filter: ${state.filter.label}$activeCount")
+                                    },
+                                    trailingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Reset filter",
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .clickable { onFilterChange(AppFilter.USER) }
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                )
+
+                PullToRefreshBox(
+                    isRefreshing = isRefreshing,
+                    onRefresh = {
+                        scope.launch {
+                            isRefreshing = true
+                            onRefresh()
+                            delay(450)
+                            isRefreshing = false
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    if (state.isLoading) {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(7) {
+                                AppRowSkeleton()
+                            }
+                        }
+                    } else if (filtered.isEmpty()) {
+                        val emptyTitle = when (state.filter) {
+                            AppFilter.BACKED_UP -> "No saved backups yet"
+                            AppFilter.NOT_BACKED_UP -> "Every user app is backed up"
+                            AppFilter.UPDATED -> "All apps are up to date"
+                            AppFilter.NOT_INSTALLED -> "No uninstalled app backups"
+                            AppFilter.EXCLUDED -> "No skipped apps"
+                            AppFilter.SPLIT -> "No split APK apps found"
+                            else -> "No matching apps"
+                        }
+                        val emptySubtitle = when (state.filter) {
+                            AppFilter.BACKED_UP -> "Select any app from User apps to create your first backup."
+                            AppFilter.NOT_BACKED_UP -> "Nice! All your user apps already have a saved backup."
+                            AppFilter.UPDATED -> "None of your backed-up apps have newer versions waiting."
+                            AppFilter.NOT_INSTALLED -> "Apps you backed up and later uninstalled will appear here for 1-tap restore."
+                            AppFilter.EXCLUDED -> "Apps you choose to skip from auto-backups appear here."
+                            else -> "Try clearing the search query or switching filter."
+                        }
+                        val emptyCta = when (state.filter) {
+                            AppFilter.BACKED_UP, AppFilter.UPDATED, AppFilter.NOT_INSTALLED, AppFilter.EXCLUDED -> "Show User Apps"
+                            AppFilter.NOT_BACKED_UP -> "View Saved Backups"
+                            else -> "Show All Apps"
+                        }
+                        EmptyVaultState(
+                            icon = if (state.filter == AppFilter.NOT_BACKED_UP || state.filter == AppFilter.UPDATED) Icons.Rounded.Verified else Icons.Rounded.Apps,
+                            title = emptyTitle,
+                            subtitle = emptySubtitle,
+                            actionLabel = emptyCta,
+                            onAction = {
+                                onSearchChange("")
+                                onFilterChange(
+                                    when (state.filter) {
+                                        AppFilter.BACKED_UP, AppFilter.UPDATED, AppFilter.NOT_INSTALLED, AppFilter.EXCLUDED -> AppFilter.USER
+                                        AppFilter.NOT_BACKED_UP -> AppFilter.BACKED_UP
+                                        else -> AppFilter.ALL
+                                    }
+                                )
+                            }
+                        )
+                    } else {
+                        val cs = MaterialTheme.colorScheme
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("apps_lazy_list"),
+                            contentPadding = PaddingValues(
+                                start = 16.dp,
+                                end = 16.dp,
+                                top = 6.dp,
+                                bottom = 104.dp
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            itemsIndexed(
+                                items = filtered,
+                                key = { _, it -> "${it.userId}:${it.packageName}" },
+                                contentType = { _, _ -> "stitch_app_row" }
+                            ) { index, app ->
+                                val isSelected = state.selectedPackages.contains(app.packageName)
+                                val isEncrypted = encryptedPackages.contains(app.packageName)
+                                val iconBmp by produceState(
+                                    initialValue = getCachedAppIcon(app.packageName),
+                                    key1 = app.packageName
+                                ) {
+                                    if (value == null) value = loadAppIconAsync(app.packageName)
+                                }
+                                var itemMenuOpen by remember { mutableStateOf(false) }
+
+                                val segShape = connectedGroupShape(groupPositionFor(index, filtered.size))
+                                val rowBg by animateColorAsState(
+                                    targetValue = if (isSelected) cs.secondaryContainer.copy(alpha = 0.72f) else cs.surfaceContainer,
+                                    animationSpec = tween(durationMillis = 140),
+                                    label = "app_row_bg"
+                                )
+                                val metaColor = if (isSelected) cs.onSecondaryContainer else cs.onSurfaceVariant
+
+                                Surface(
+                                    shape = segShape,
+                                    color = rowBg,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(segShape)
+                                        .combinedClickable(
+                                            onClick = {
+                                                if (inSelectionMode) {
+                                                    onToggleSelect(app.packageName)
+                                                } else {
+                                                    onInspectApp(app)
+                                                }
+                                            },
+                                            onLongClick = {
+                                                explicitSelectMode = true
+                                                onToggleSelect(app.packageName)
+                                            }
+                                        )
+                                        .testTag("app_card_${app.packageName}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(16.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(16.dp))
+                                                .clickable {
+                                                    explicitSelectMode = true
+                                                    onToggleSelect(app.packageName)
+                                                }
+                                        ) {
+                                            AppIconBadge(bitmap = iconBmp, label = app.label, size = 48.dp)
+                                        }
+
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            val metaStatus = when {
+                                                app.excluded -> "Disabled"
+                                                !app.isInstalled -> "Uninstalled"
+                                                state.updatedSinceBackupPackages.contains(app.packageName) -> "Updated"
+                                                else -> null
+                                            }
+                                            Text(
+                                                text = buildAnnotatedString {
+                                                    if (metaStatus != null) {
+                                                        withStyle(SpanStyle(color = cs.tertiary, fontWeight = FontWeight.Medium)) {
+                                                            append(metaStatus)
+                                                        }
+                                                        append(" • ")
+                                                    }
+                                                    append(app.packageName)
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = metaColor,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = app.label,
+                                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = cs.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                if (isEncrypted) {
+                                                    Icon(
+                                                        Icons.Rounded.Lock,
+                                                        contentDescription = "Encrypted",
+                                                        tint = vault.verified,
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                }
+                                            }
+
+                                            val friendlyDate = formatFriendlyTimestamp(app.latestBackupAt)
+                                            val backupLine = when {
+                                                app.backupCount > 0 && friendlyDate.isNotBlank() -> "Last backup: $friendlyDate"
+                                                app.backupCount > 0 -> "Last backup: ${app.backupCount} saved"
+                                                else -> "No backup on device"
+                                            }
+                                            Text(
+                                                text = backupLine,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (app.backupCount > 0) vault.verified else metaColor,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+
+                                            val tagsForApp = appTags[app.packageName].orEmpty()
+                                            if (tagsForApp.isNotEmpty() || app.isSplitApk) {
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    if (app.isSplitApk) {
+                                                        Surface(
+                                                            shape = CircleShape,
+                                                            color = cs.surfaceContainerHigh
+                                                        ) {
+                                                            Text(
+                                                                text = "Split APK",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = cs.onSurfaceVariant,
+                                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                    tagsForApp.take(2).forEach { tag ->
+                                                        Surface(
+                                                            shape = CircleShape,
+                                                            color = cs.primaryContainer.copy(alpha = 0.65f)
+                                                        ) {
+                                                            Text(
+                                                                text = "#$tag",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = cs.onPrimaryContainer,
+                                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            if (state.screenMode == AppsScreenMode.RESTORE_ALL_APPS) {
+                                                IconButton(
+                                                    onClick = { onInspectApp(app) },
+                                                    modifier = Modifier
+                                                        .minimumInteractiveComponentSize()
+                                                        .testTag("app_versions_${app.packageName}")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.History,
+                                                        contentDescription = "Choose backup version or options",
+                                                        tint = cs.onSurfaceVariant,
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                }
+                                            }
+                                            if (inSelectionMode) {
+                                                Icon(
+                                                    imageVector = if (isSelected) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
+                                                    contentDescription = if (isSelected) "Selected" else "Not selected",
+                                                    tint = if (isSelected) cs.primary else cs.onSurfaceVariant,
+                                                    modifier = Modifier.size(24.dp)
+                                                )
+                                            } else if (state.screenMode == AppsScreenMode.LOCAL_APPS) {
+                                                Box {
+                                                    IconButton(
+                                                        onClick = { itemMenuOpen = true },
+                                                        modifier = Modifier.minimumInteractiveComponentSize()
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Rounded.MoreVert,
+                                                            contentDescription = "App actions",
+                                                            tint = cs.onSurfaceVariant,
+                                                            modifier = Modifier.size(20.dp)
+                                                        )
+                                                    }
+                                                    DropdownMenu(
+                                                        expanded = itemMenuOpen,
+                                                        onDismissRequest = { itemMenuOpen = false }
+                                                    ) {
+                                                        DropdownMenuItem(
+                                                            text = { Text("Open app backups") },
+                                                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null) },
+                                                            onClick = { itemMenuOpen = false; onInspectApp(app) }
+                                                        )
+                                                        DropdownMenuItem(
+                                                            text = { Text(if (isSelected) "Deselect" else "Select for batch") },
+                                                            leadingIcon = { Icon(Icons.Rounded.CheckCircleOutline, contentDescription = null) },
+                                                            onClick = { itemMenuOpen = false; onToggleSelect(app.packageName) }
+                                                        )
+                                                        DropdownMenuItem(
+                                                            text = { Text("Edit app tags") },
+                                                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Label, contentDescription = null) },
+                                                            onClick = { itemMenuOpen = false; editingTagsForApp = app }
+                                                        )
+                                                        DropdownMenuItem(
+                                                            text = { Text(if (app.excluded) "Include in auto backup" else "Skip in auto backup") },
+                                                            leadingIcon = { Icon(Icons.Rounded.Block, contentDescription = null) },
+                                                            onClick = { itemMenuOpen = false; onToggleExclude(app.packageName) }
+                                                        )
+                                                        if (isRooted && app.isInstalled) {
+                                                            HorizontalDivider()
+                                                            DropdownMenuItem(
+                                                                text = { Text("Fix Play Store link") },
+                                                                leadingIcon = { Icon(Icons.Rounded.Shop, contentDescription = null) },
+                                                                onClick = { itemMenuOpen = false; onApplyInstallSource(app.packageName, "store") }
+                                                            )
+                                                            DropdownMenuItem(
+                                                                text = { Text("Make System App") },
+                                                                leadingIcon = { Icon(Icons.Rounded.Layers, contentDescription = null) },
+                                                                onClick = { itemMenuOpen = false; onMountApp(app.packageName, false) }
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Stitch Floating M3 Expressive Extended FAB / Batch Action Dock
+            val csDock = MaterialTheme.colorScheme
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(end = 16.dp, bottom = 20.dp)
+            ) {
+                if (state.selectedPackages.isEmpty()) {
+                    if (state.screenMode == AppsScreenMode.LOCAL_APPS && filtered.isNotEmpty()) {
+                        ExtendedFloatingActionButton(
+                            onClick = { explicitSelectMode = true },
+                            shape = RoundedCornerShape(24.dp),
+                            containerColor = csDock.primary,
+                            contentColor = csDock.onPrimary,
+                            elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 8.dp),
+                            icon = {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.PlaylistAddCheck,
+                                    contentDescription = null
+                                )
+                            },
+                            text = {
+                                Text("Batch actions", fontWeight = FontWeight.SemiBold)
+                            }
+                        )
+                    }
+                } else {
+                    val count = state.selectedPackages.size
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SmallFloatingActionButton(
+                            onClick = {
+                                explicitSelectMode = false
+                                onClearSelection()
+                            },
+                            shape = CircleShape,
+                            containerColor = csDock.surfaceContainerHighest,
+                            contentColor = csDock.onSurface,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("apps_dock_clear")
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Clear selection")
+                        }
+                        if (state.screenMode == AppsScreenMode.LOCAL_APPS) {
+                            SmallFloatingActionButton(
+                                onClick = { showBatchRestoreDialog = true },
+                                shape = CircleShape,
+                                containerColor = csDock.secondaryContainer,
+                                contentColor = csDock.onSecondaryContainer,
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(Icons.Rounded.Restore, contentDescription = "Restore $count selected apps")
+                            }
+                        }
+                        ExtendedFloatingActionButton(
+                            onClick = {
+                                if (state.screenMode == AppsScreenMode.RESTORE_ALL_APPS) {
+                                    showBatchRestoreDialog = true
+                                } else {
+                                    showBatchBackupSheet = true
+                                }
+                            },
+                            shape = RoundedCornerShape(24.dp),
+                            containerColor = csDock.primary,
+                            contentColor = csDock.onPrimary,
+                            elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 8.dp),
+                            modifier = Modifier.testTag("batch_backup_button"),
+                            icon = {
+                                Icon(
+                                    imageVector = if (state.screenMode == AppsScreenMode.RESTORE_ALL_APPS) Icons.Rounded.Restore else Icons.Rounded.Edit,
+                                    contentDescription = null
+                                )
+                            },
+                            text = {
+                                Text(
+                                    text = if (state.screenMode == AppsScreenMode.RESTORE_ALL_APPS) "Restore options" else "Backup options",
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showFilterSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showFilterSheet = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Filter & Sort",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                    )
+                    TextButton(
+                        onClick = {
+                            onFilterChange(AppFilter.USER)
+                            onSortChange(AppSortOrder.NAME)
+                            showFilterSheet = false
+                        }
+                    ) {
+                        Text("Reset")
+                    }
+                }
+
+                if (state.screenMode == AppsScreenMode.LOCAL_APPS) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "More views",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        val secondaryFilters = listOf(
+                            AppFilter.ALL,
+                            AppFilter.UPDATED,
+                            AppFilter.NOT_INSTALLED,
+                            AppFilter.SPLIT,
+                            AppFilter.EXCLUDED
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            secondaryFilters.forEach { f ->
+                                val selected = state.filter == f
+                                val suffix = when (f) {
+                                    AppFilter.UPDATED -> if (state.updatedSinceBackupPackages.isNotEmpty()) " (${state.updatedSinceBackupPackages.size})" else ""
+                                    AppFilter.NOT_INSTALLED -> if (state.notInstalledBackedUpCount > 0) " (${state.notInstalledBackedUpCount})" else ""
+                                    else -> ""
+                                }
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        onFilterChange(f)
+                                        showFilterSheet = false
+                                    },
+                                    shape = CircleShape,
+                                    leadingIcon = if (selected) {
+                                        { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                    } else null,
+                                    label = { Text("${f.label}$suffix") }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Sort by",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AppSortOrder.entries.forEach { order ->
+                            val selected = state.sortOrder == order
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    onSortChange(order)
+                                    showFilterSheet = false
+                                },
+                                shape = CircleShape,
+                                leadingIcon = if (selected) {
+                                    { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                } else null,
+                                label = { Text(order.label) }
+                            )
+                        }
+                    }
+                }
+
+                if (allTags.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Select by tag",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            allTags.forEach { tag ->
+                                AssistChip(
+                                    onClick = {
+                                        onSelectAppsByTag(tag)
+                                        showFilterSheet = false
+                                    },
+                                    shape = CircleShape,
+                                    leadingIcon = {
+                                        Icon(Icons.AutoMirrored.Rounded.Label, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    },
+                                    label = { Text("#$tag") }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (users.size > 1) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Phone user profile",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            users.forEach { u ->
+                                val selected = u.id == state.selectedUserId
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        onUserSelect(u.id)
+                                        showFilterSheet = false
+                                    },
+                                    shape = CircleShape,
+                                    leadingIcon = if (selected) {
+                                        { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                    } else null,
+                                    label = { Text("${u.name} (${u.id})") }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showBatchBackupSheet) {
+        BatchBackupOptionsSheet(
+            count = state.selectedPackages.size,
+            estimatedSizeBytes = selectedEstimatedBytes,
+            destinations = destinations,
+            isRooted = isRooted,
+            engineConfig = engineConfig,
+            presets = presets,
+            onConfirm = { template ->
+                showBatchBackupSheet = false
+                onStartBatchBackup(template)
+            },
+            onDismiss = { showBatchBackupSheet = false }
+        )
+    }
+
+    editingTagsForApp?.let { targetApp ->
+        var rawTags by remember(targetApp.packageName) {
+            mutableStateOf(appTags[targetApp.packageName].orEmpty().joinToString(", "))
+        }
+        AlertDialog(
+            onDismissRequest = { editingTagsForApp = null },
+            title = { Text("Tags for ${targetApp.label}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Separate tags with commas to group apps for quick batch selection and global search.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = rawTags,
+                        onValueChange = { rawTags = it },
+                        label = { Text("Tags") },
+                        placeholder = { Text("e.g. games, banking, daily") },
+                        shape = RoundedCornerShape(14.dp),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    shape = CircleShape,
+                    onClick = {
+                        onSetAppTags(targetApp.packageName, rawTags)
+                        editingTagsForApp = null
+                    }
+                ) { Text("Save tags") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingTagsForApp = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showBatchRestoreDialog) {
+        var passphrase by remember { mutableStateOf("") }
+        var spoofPlayStore by remember { mutableStateOf(engineConfig.spoofInstallerDefault) }
+        var dataOnly by remember { mutableStateOf(false) }
+        var includeNetpolicy by remember { mutableStateOf(false) }
+        var includeSsaid by remember { mutableStateOf(false) }
+        var ssaidAllSelected by remember { mutableStateOf(true) }
+        var ssaidPackages by remember(state.selectedPackages) { mutableStateOf(state.selectedPackages) }
+        val selectedAppList = remember(state.selectedPackages, state.apps) {
+            state.apps.filter { state.selectedPackages.contains(it.packageName) }.sortedBy { it.label.lowercase() }
+        }
+        AlertDialog(
+            onDismissRequest = { showBatchRestoreDialog = false },
+            title = { Text("Restore ${state.selectedPackages.size} apps") },
+            text = {
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 380.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    item {
+                        Text(
+                            "Restores the newest saved backup for each selected app.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    item {
+                        SecretTextField(
+                            value = passphrase,
+                            onValueChange = { passphrase = it },
+                            label = "Password (if encrypted)"
+                        )
+                    }
+                    if (isRooted) {
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Set Play Store as installer", style = MaterialTheme.typography.bodyMedium)
+                                    Switch(
+                                        checked = spoofPlayStore,
+                                        onCheckedChange = { spoofPlayStore = it },
+                                        modifier = Modifier.testTag("batch_restore_spoof_switch")
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Data-only (keep current APK)", style = MaterialTheme.typography.bodyMedium)
+                                    Switch(
+                                        checked = dataOnly,
+                                        onCheckedChange = { dataOnly = it },
+                                        modifier = Modifier.testTag("batch_restore_data_only_switch")
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Restore Network Policy", style = MaterialTheme.typography.bodyMedium)
+                                    Switch(
+                                        checked = includeNetpolicy,
+                                        onCheckedChange = { includeNetpolicy = it },
+                                        modifier = Modifier.testTag("batch_restore_netpolicy_switch")
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Restore App Device ID (SSAID)", style = MaterialTheme.typography.bodyMedium)
+                                        Text(
+                                            "Requires reboot after restore",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Switch(
+                                        checked = includeSsaid,
+                                        onCheckedChange = { includeSsaid = it },
+                                        modifier = Modifier.testTag("batch_restore_ssaid_switch")
+                                    )
+                                }
+                            }
+                        }
+                        if (includeSsaid) {
+                            item {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("Apply SSAID to all selected", style = MaterialTheme.typography.bodySmall)
+                                        Checkbox(
+                                            checked = ssaidAllSelected,
+                                            onCheckedChange = { ssaidAllSelected = it }
+                                        )
+                                    }
+                                    if (!ssaidAllSelected) {
+                                        selectedAppList.forEach { appItem ->
+                                            val checked = ssaidPackages.contains(appItem.packageName)
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable {
+                                                        ssaidPackages = if (checked) ssaidPackages - appItem.packageName else ssaidPackages + appItem.packageName
+                                                    },
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    appItem.label,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Checkbox(
+                                                    checked = checked,
+                                                    onCheckedChange = {
+                                                        ssaidPackages = if (checked) ssaidPackages - appItem.packageName else ssaidPackages + appItem.packageName
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        item {
+                            Text(
+                                "Installs saved APK/Split APKs via Android Installer and restores accessible Media/OBB files.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    shape = CircleShape,
+                    onClick = {
+                        showBatchRestoreDialog = false
+                        val ssaidList = if (!isRooted || !includeSsaid || ssaidAllSelected) emptyList() else ssaidPackages.toList()
+                        onStartBatchRestore(
+                            passphrase,
+                            isRooted && spoofPlayStore,
+                            isRooted && includeSsaid,
+                            ssaidList,
+                            isRooted && includeNetpolicy,
+                            isRooted && dataOnly
+                        )
+                    }
+                ) { Text("Restore Now", fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = { TextButton(onClick = { showBatchRestoreDialog = false }) { Text("Cancel") } }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BatchBackupOptionsSheet(
+    count: Int,
+    estimatedSizeBytes: Long,
+    destinations: List<DestinationConfig>,
+    isRooted: Boolean,
+    engineConfig: AppEngineConfig = AppEngineConfig(),
+    presets: List<BackupPreset> = emptyList(),
+    onConfirm: (BackupRequest) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var selectedMode by remember {
+        mutableStateOf(
+            BackupMode.entries.firstOrNull { it.apiKey == engineConfig.defaultBackupMode } ?: BackupMode.FULL
+        )
+    }
+    var selectedCodec by remember {
+        mutableStateOf(
+            if (!isRooted) CompressionCodec.GZIP
+            else CompressionCodec.entries.firstOrNull { it.apiKey == engineConfig.compression } ?: CompressionCodec.ZSTD
+        )
+    }
+    var selectedItems by remember {
+        mutableStateOf(
+            if (isRooted) setOf(BackupItemType.APK, BackupItemType.DATA, BackupItemType.PERMISSIONS)
+            else setOf(BackupItemType.APK, BackupItemType.MEDIA)
+        )
+    }
+    var encryptData by remember { mutableStateOf(engineConfig.encryptDataDefault) }
+    var encryptApk by remember { mutableStateOf(engineConfig.encryptApkDefault) }
+    var passphrase by remember { mutableStateOf("") }
+    var dryRun by remember { mutableStateOf(false) }
+    var includeSsaid by remember { mutableStateOf(isRooted && engineConfig.includeSsaidDefault) }
+    var confirmSsaid by remember { mutableStateOf(false) }
+    var includeNetpolicy by remember { mutableStateOf(isRooted && engineConfig.includeNetpolicyDefault) }
+    var manualBackup by remember { mutableStateOf(true) }
+    var destId by remember { mutableStateOf(destinations.firstOrNull()?.id ?: "local") }
+    var showAdvanced by remember { mutableStateOf(false) }
+
+    val availableCodecs = if (isRooted) CompressionCodec.entries else listOf(CompressionCodec.GZIP, CompressionCodec.NONE)
+
+    var showHelp by remember { mutableStateOf(false) }
+    val cs = MaterialTheme.colorScheme
+    val availableParts = remember(isRooted) {
+        if (isRooted) listOf(
+            BackupItemType.APK to "APKs",
+            BackupItemType.DATA to "Data",
+            BackupItemType.EXTERNAL to "Ext. data",
+            BackupItemType.OBB to "Expansion",
+            BackupItemType.MEDIA to "Media",
+            BackupItemType.PERMISSIONS to "Permissions",
+            BackupItemType.DATA_DE to "Protected",
+            BackupItemType.PROFILES to "Profiles"
+        ) else listOf(
+            BackupItemType.APK to "APKs",
+            BackupItemType.EXTERNAL to "Ext. data",
+            BackupItemType.OBB to "Expansion",
+            BackupItemType.MEDIA to "Media"
+        )
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = cs.surfaceContainerHigh,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(top = 12.dp, bottom = 4.dp)
+                    .width(40.dp)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(cs.outline)
+            )
+        }
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp),
+            contentPadding = PaddingValues(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            // Section 1: User app parts (Stitch revbackup_backup_options)
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "User app parts",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = cs.onSurface
+                            )
+                            Text(
+                                text = "$count apps · ~${LocalNativeEngine.formatBytes(estimatedSizeBytes)}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                color = cs.primary
+                            )
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularIconButton(
+                                icon = Icons.Rounded.HelpOutline,
+                                contentDescription = "Help about user app parts",
+                                onClick = { showHelp = !showHelp },
+                                containerColor = cs.surfaceContainerHighest,
+                                contentColor = cs.onSurfaceVariant,
+                                size = 34.dp
+                            )
+                            val allSafe = availableParts.map { it.first }.toSet()
+                            val allSelected = selectedItems.containsAll(allSafe)
+                            CircularIconButton(
+                                icon = Icons.Rounded.Check,
+                                contentDescription = if (allSelected) "Select APKs only" else "Select all parts",
+                                onClick = {
+                                    selectedItems = if (allSelected) setOf(BackupItemType.APK) else allSafe
+                                },
+                                containerColor = if (allSelected) cs.primary else cs.surfaceContainerHighest,
+                                contentColor = if (allSelected) cs.onPrimary else cs.onSurfaceVariant,
+                                size = 34.dp
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(visible = showHelp) {
+                        Text(
+                            text = if (isRooted) {
+                                "APKs saves installers, Data keeps logins & databases, and Ext. data/Expansion/Media save external files."
+                            } else {
+                                "Non-root mode saves installers, media, OBB game files, and public Android/data storage."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant
+                        )
+                    }
+
+                    if (presets.isNotEmpty()) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(presets, key = { it.id }) { preset ->
+                                val allowedNonRoot = setOf(BackupItemType.APK, BackupItemType.MEDIA, BackupItemType.OBB, BackupItemType.EXTERNAL)
+                                val mapped = preset.items.mapNotNull { key ->
+                                    BackupItemType.entries.firstOrNull { it.apiKey == key }
+                                }.filter { isRooted || allowedNonRoot.contains(it) }.toSet().ifEmpty { setOf(BackupItemType.APK) }
+                                val active = selectedItems == mapped
+                                Surface(
+                                    onClick = { selectedItems = mapped },
+                                    shape = CircleShape,
+                                    color = if (active) cs.primary else cs.surfaceContainer,
+                                    contentColor = if (active) cs.onPrimary else cs.onSurfaceVariant
+                                ) {
+                                    Text(
+                                        text = preset.name,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // 2-Column Pill Toggle Grid matching Stitch
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        availableParts.chunked(2).forEach { pair ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                pair.forEach { (part, label) ->
+                                    val checked = selectedItems.contains(part)
+                                    Surface(
+                                        onClick = {
+                                            selectedItems = if (checked) selectedItems - part else selectedItems + part
+                                        },
+                                        shape = CircleShape,
+                                        color = if (checked) cs.secondaryContainer else cs.surfaceContainer,
+                                        contentColor = if (checked) cs.onSecondaryContainer else cs.onSurfaceVariant,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (checked) Icons.Rounded.Check else Icons.Rounded.Add,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                                if (pair.size == 1) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Section 2: Select backup locations (2-Col Device / Cloud Pills)
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "Select backup locations",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = cs.onSurface
+                    )
+
+                    val remoteDests = remember(destinations) { destinations.filter { it.id != "local" } }
+                    val locationOptions = if (remoteDests.isEmpty()) {
+                        listOf(Triple("local", "Device", true))
+                    } else {
+                        listOf(Triple("local", "Device", true)) + remoteDests.map {
+                            Triple(it.id, if (remoteDests.size == 1) "Cloud" else it.name, true)
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val rows = if (remoteDests.isEmpty()) {
+                            listOf(listOf(Triple("local", "Device", true), Triple("__no_cloud__", "Cloud", false)))
+                        } else {
+                            locationOptions.chunked(2)
+                        }
+                        rows.forEach { rowItems ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                rowItems.forEach { (id, label, enabled) ->
+                                    val selected = destId == id
+                                    Surface(
+                                        onClick = { if (enabled) destId = id },
+                                        shape = CircleShape,
+                                        color = if (selected) cs.secondaryContainer else cs.surfaceContainer,
+                                        contentColor = if (selected) cs.onSecondaryContainer else cs.onSurfaceVariant,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = when {
+                                                    selected -> Icons.Rounded.Check
+                                                    id == "local" -> Icons.Rounded.Smartphone
+                                                    else -> Icons.Rounded.CloudQueue
+                                                },
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = if (!enabled) "Cloud (unlinked)" else label,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                                if (rowItems.size == 1) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Collapsible Encryption & Engine Options
+            item {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = cs.surfaceContainer
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        val isEncrypting = encryptData || encryptApk
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Lock with password", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                Text("Protects backups with AES-256", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                            }
+                            RevBackupSwitch(
+                                checked = isEncrypting,
+                                onCheckedChange = { enable ->
+                                    if (isRooted) {
+                                        encryptData = enable
+                                        encryptApk = enable
+                                    } else {
+                                        encryptApk = enable
+                                        encryptData = false
+                                    }
+                                }
+                            )
+                        }
+
+                        if (isEncrypting) {
+                            SecretTextField(
+                                value = passphrase,
+                                onValueChange = { passphrase = it },
+                                label = "Backup Password",
+                                supportingText = "Leave blank only if a global/app password is saved"
+                            )
+                        }
+
+                        TextButton(
+                            onClick = { showAdvanced = !showAdvanced },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(
+                                if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (showAdvanced) "Hide advanced options" else "Advanced options")
+                        }
+
+                        AnimatedVisibility(visible = showAdvanced) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            val idx = availableCodecs.indexOf(selectedCodec)
+                                            selectedCodec = availableCodecs[(idx + 1) % availableCodecs.size]
+                                        },
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column {
+                                        Text("Compression", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                                        Text("Tap to switch speed vs size", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                                    }
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = cs.surfaceContainerHigh
+                                    ) {
+                                        Text(
+                                            text = selectedCodec.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = cs.primary,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                }
+                                if (isRooted) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        BackupMode.entries.forEach { m ->
+                                            FilterChip(selected = selectedMode == m, onClick = { selectedMode = m }, label = { Text(m.label) })
+                                        }
+                                    }
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Include Network Policy", style = MaterialTheme.typography.bodySmall)
+                                        Switch(
+                                            checked = includeNetpolicy,
+                                            onCheckedChange = { includeNetpolicy = it },
+                                            modifier = Modifier.testTag("batch_backup_netpolicy_switch")
+                                        )
+                                    }
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Include App Device ID (SSAID)", style = MaterialTheme.typography.bodySmall)
+                                        Switch(
+                                            checked = includeSsaid,
+                                            onCheckedChange = { want ->
+                                                if (want) confirmSsaid = true else includeSsaid = false
+                                            },
+                                            modifier = Modifier.testTag("batch_backup_ssaid_switch")
+                                        )
+                                    }
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Tag as manual backup", style = MaterialTheme.typography.bodySmall)
+                                        Switch(checked = manualBackup, onCheckedChange = { manualBackup = it })
+                                    }
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Check size only (no backup saved)", style = MaterialTheme.typography.bodySmall)
+                                    Switch(checked = dryRun, onCheckedChange = { dryRun = it })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Primary CTA (+ BACKUP)
+            item {
+                Button(
+                    onClick = {
+                        onConfirm(
+                            BackupRequest(
+                                packageName = "",
+                                mode = selectedMode,
+                                compression = selectedCodec,
+                                items = selectedItems.ifEmpty { setOf(BackupItemType.APK) },
+                                encryptData = encryptData,
+                                encryptApk = encryptApk,
+                                passphrase = passphrase,
+                                destId = destId,
+                                verify = engineConfig.verifyByDefault,
+                                dryRun = dryRun,
+                                includeSsaid = isRooted && includeSsaid,
+                                includeNetpolicy = isRooted && includeNetpolicy,
+                                manual = manualBackup
+                            )
+                        )
+                    },
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (dryRun) "ESTIMATE SIZE ($count)" else "BACKUP",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+
+    if (confirmSsaid) {
+        DestructiveConfirmDialog(
+            title = "Include Device SSAID?",
+            message = "Restoring SSAID changes per-app Android IDs and requires a reboot. Include it in batch backup?",
+            confirmLabel = "Enable SSAID",
+            onConfirm = { includeSsaid = true; confirmSsaid = false },
+            onDismiss = { confirmSsaid = false }
+        )
+    }
+}

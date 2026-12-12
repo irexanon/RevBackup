@@ -19,5 +19,5 @@ Native Kotlin + Jetpack Compose Android backup & restore vault powered by the se
 ## Testing
 
 ```bash
-./gradlew :revcore:testDebugUnitTest :app:testDebugUnitTest --tests "com.example.SecurityAndCryptoTest" --tests "com.example.RevPhase3Test"
+./gradlew :revcore:testDebugUnitTest :app:testDebugUnitTest --tests "com.revbackup.app.SecurityAndCryptoTest" --tests "com.revbackup.app.RevPhase3Test"
 ```

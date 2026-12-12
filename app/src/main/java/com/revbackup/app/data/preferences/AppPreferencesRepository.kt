@@ -1,0 +1,338 @@
+package com.revbackup.app.data.preferences
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.revbackup.app.data.model.BackupPreset
+import com.revbackup.app.ui.theme.AppThemeStyle
+import com.revbackup.app.ui.theme.ThemePreference
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
+
+private val Context.revBackupDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "rev_backup_ui_prefs"
+)
+
+data class UiPreferences(
+    val theme: ThemePreference = ThemePreference.DARK,
+    val themeStyle: AppThemeStyle = AppThemeStyle.OBSIDIAN_MINT,
+    val dynamicColor: Boolean = false,
+    val amoledBlack: Boolean = false,
+    val notificationSounds: Boolean = true,
+    val onboardingCompleted: Boolean = false,
+    val preferredAccessMode: String = "root", // "root" | "standard"
+    val showSystemAppsByDefault: Boolean = false,
+    val customSafTreeUri: String = "",
+    val susfsHintDismissed: Boolean = false,
+    val backupPresets: List<BackupPreset> = defaultBackupPresets(),
+    val appTags: Map<String, List<String>> = emptyMap(),
+    // Per-category backup settings (Messages, Call logs, Folders)
+    val messagesIncludeMms: Boolean = true,
+    val messagesIncludeRcs: Boolean = true,
+    val messagesPortableJson: Boolean = true,
+    val messagesMaxCount: Int = 0, // 0 = all
+    val messagesEncrypt: Boolean = false,
+    val callLogsMaxCount: Int = 0, // 0 = all
+    val callLogsIncludeBlocked: Boolean = true,
+    val callLogsEncrypt: Boolean = false,
+    val foldersIncludeHidden: Boolean = false,
+    val foldersSkipCache: Boolean = true,
+    val foldersPreserveTimestamps: Boolean = true,
+    val foldersEncrypt: Boolean = false,
+    val autoCloudUpload: Boolean = false,
+    val autoCloudWifiOnly: Boolean = true,
+    val folderBookmarks: List<com.revbackup.app.data.model.FolderBookmark> = emptyList(),
+    val loaded: Boolean = false
+)
+
+fun defaultBackupPresets(): List<BackupPreset> = listOf(
+    BackupPreset(
+        id = "preset_full",
+        name = "Full App + Data",
+        items = listOf("apk", "data", "data_de", "permissions")
+    ),
+    BackupPreset(
+        id = "preset_game",
+        name = "Game (APK + Data + OBB)",
+        items = listOf("apk", "data", "external", "obb", "media", "permissions")
+    ),
+    BackupPreset(
+        id = "preset_apk",
+        name = "APK Installer Only",
+        items = listOf("apk")
+    )
+)
+
+class AppPreferencesRepository(private val context: Context) {
+
+    private object Keys {
+        val THEME = stringPreferencesKey("theme_preference")
+        val THEME_STYLE = stringPreferencesKey("theme_style")
+        val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
+        val AMOLED_BLACK = booleanPreferencesKey("amoled_black")
+        val NOTIFICATION_SOUNDS = booleanPreferencesKey("notification_sounds")
+        val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
+        val PREFERRED_ACCESS_MODE = stringPreferencesKey("preferred_access_mode")
+        val SHOW_SYSTEM_APPS = booleanPreferencesKey("show_system_apps")
+        val SAF_TREE_URI = stringPreferencesKey("saf_tree_uri")
+        val SUSFS_HINT_DISMISSED = booleanPreferencesKey("susfs_hint_dismissed")
+        val BACKUP_PRESETS_JSON = stringPreferencesKey("backup_presets_json")
+        val APP_TAGS_JSON = stringPreferencesKey("app_tags_json")
+        val MSG_INCLUDE_MMS = booleanPreferencesKey("msg_include_mms")
+        val MSG_INCLUDE_RCS = booleanPreferencesKey("msg_include_rcs")
+        val MSG_PORTABLE_JSON = booleanPreferencesKey("msg_portable_json")
+        val MSG_MAX_COUNT = intPreferencesKey("msg_max_count")
+        val MSG_ENCRYPT = booleanPreferencesKey("msg_encrypt")
+        val CALL_MAX_COUNT = intPreferencesKey("call_max_count")
+        val CALL_INCLUDE_BLOCKED = booleanPreferencesKey("call_include_blocked")
+        val CALL_ENCRYPT = booleanPreferencesKey("call_encrypt")
+        val FOLDER_INCLUDE_HIDDEN = booleanPreferencesKey("folder_include_hidden")
+        val FOLDER_SKIP_CACHE = booleanPreferencesKey("folder_skip_cache")
+        val FOLDER_PRESERVE_TS = booleanPreferencesKey("folder_preserve_ts")
+        val FOLDER_ENCRYPT = booleanPreferencesKey("folder_encrypt")
+        val AUTO_CLOUD_UPLOAD = booleanPreferencesKey("auto_cloud_upload")
+        val AUTO_CLOUD_WIFI_ONLY = booleanPreferencesKey("auto_cloud_wifi_only")
+        val FOLDER_BOOKMARKS_JSON = stringPreferencesKey("folder_bookmarks_json")
+    }
+
+    val preferencesFlow: Flow<UiPreferences> = context.revBackupDataStore.data.map { prefs ->
+        val themeName = prefs[Keys.THEME] ?: ThemePreference.DARK.name
+        val styleName = prefs[Keys.THEME_STYLE] ?: AppThemeStyle.OBSIDIAN_MINT.name
+        val presets = prefs[Keys.BACKUP_PRESETS_JSON]?.let(::decodePresets) ?: defaultBackupPresets()
+        val tags = prefs[Keys.APP_TAGS_JSON]?.let(::decodeAppTags) ?: emptyMap()
+        val bookmarks = prefs[Keys.FOLDER_BOOKMARKS_JSON]?.let(::decodeFolderBookmarks) ?: emptyList()
+        UiPreferences(
+            theme = runCatching { ThemePreference.valueOf(themeName) }.getOrDefault(ThemePreference.DARK),
+            themeStyle = runCatching { AppThemeStyle.valueOf(styleName) }.getOrDefault(AppThemeStyle.OBSIDIAN_MINT),
+            dynamicColor = prefs[Keys.DYNAMIC_COLOR] ?: false,
+            amoledBlack = prefs[Keys.AMOLED_BLACK] ?: false,
+            notificationSounds = prefs[Keys.NOTIFICATION_SOUNDS] ?: true,
+            onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
+            preferredAccessMode = prefs[Keys.PREFERRED_ACCESS_MODE] ?: "root",
+            showSystemAppsByDefault = prefs[Keys.SHOW_SYSTEM_APPS] ?: false,
+            customSafTreeUri = prefs[Keys.SAF_TREE_URI] ?: "",
+            susfsHintDismissed = prefs[Keys.SUSFS_HINT_DISMISSED] ?: false,
+            backupPresets = presets,
+            appTags = tags,
+            messagesIncludeMms = prefs[Keys.MSG_INCLUDE_MMS] ?: true,
+            messagesIncludeRcs = prefs[Keys.MSG_INCLUDE_RCS] ?: true,
+            messagesPortableJson = prefs[Keys.MSG_PORTABLE_JSON] ?: true,
+            messagesMaxCount = prefs[Keys.MSG_MAX_COUNT] ?: 0,
+            messagesEncrypt = prefs[Keys.MSG_ENCRYPT] ?: false,
+            callLogsMaxCount = prefs[Keys.CALL_MAX_COUNT] ?: 0,
+            callLogsIncludeBlocked = prefs[Keys.CALL_INCLUDE_BLOCKED] ?: true,
+            callLogsEncrypt = prefs[Keys.CALL_ENCRYPT] ?: false,
+            foldersIncludeHidden = prefs[Keys.FOLDER_INCLUDE_HIDDEN] ?: false,
+            foldersSkipCache = prefs[Keys.FOLDER_SKIP_CACHE] ?: true,
+            foldersPreserveTimestamps = prefs[Keys.FOLDER_PRESERVE_TS] ?: true,
+            foldersEncrypt = prefs[Keys.FOLDER_ENCRYPT] ?: false,
+            autoCloudUpload = prefs[Keys.AUTO_CLOUD_UPLOAD] ?: false,
+            autoCloudWifiOnly = prefs[Keys.AUTO_CLOUD_WIFI_ONLY] ?: true,
+            folderBookmarks = bookmarks,
+            loaded = true
+        )
+    }
+
+    suspend fun setTheme(theme: ThemePreference) {
+        context.revBackupDataStore.edit { it[Keys.THEME] = theme.name }
+    }
+
+    suspend fun setThemeStyle(style: AppThemeStyle) {
+        context.revBackupDataStore.edit {
+            it[Keys.THEME_STYLE] = style.name
+            it[Keys.DYNAMIC_COLOR] = false
+        }
+    }
+
+    suspend fun setDynamicColor(enabled: Boolean) {
+        context.revBackupDataStore.edit { it[Keys.DYNAMIC_COLOR] = enabled }
+    }
+
+    suspend fun setAmoledBlack(enabled: Boolean) {
+        context.revBackupDataStore.edit { it[Keys.AMOLED_BLACK] = enabled }
+    }
+
+    suspend fun setNotificationSounds(enabled: Boolean) {
+        context.revBackupDataStore.edit { it[Keys.NOTIFICATION_SOUNDS] = enabled }
+    }
+
+    suspend fun completeOnboarding(accessMode: String) {
+        context.revBackupDataStore.edit {
+            it[Keys.ONBOARDING_COMPLETED] = true
+            it[Keys.PREFERRED_ACCESS_MODE] = accessMode
+        }
+    }
+
+    suspend fun setSusfsHintDismissed(dismissed: Boolean) {
+        context.revBackupDataStore.edit { it[Keys.SUSFS_HINT_DISMISSED] = dismissed }
+    }
+
+    suspend fun saveBackupPresets(presets: List<BackupPreset>) {
+        context.revBackupDataStore.edit { it[Keys.BACKUP_PRESETS_JSON] = encodePresets(presets) }
+    }
+
+    suspend fun saveAppTags(tags: Map<String, List<String>>) {
+        context.revBackupDataStore.edit { it[Keys.APP_TAGS_JSON] = encodeAppTags(tags) }
+    }
+
+    suspend fun setSafTreeUri(uri: String) {
+        context.revBackupDataStore.edit { it[Keys.SAF_TREE_URI] = uri }
+    }
+
+    suspend fun setAutoCloudUpload(enabled: Boolean) {
+        context.revBackupDataStore.edit { it[Keys.AUTO_CLOUD_UPLOAD] = enabled }
+    }
+
+    suspend fun setAutoCloudWifiOnly(enabled: Boolean) {
+        context.revBackupDataStore.edit { it[Keys.AUTO_CLOUD_WIFI_ONLY] = enabled }
+    }
+
+    suspend fun saveFolderBookmarks(bookmarks: List<com.revbackup.app.data.model.FolderBookmark>) {
+        context.revBackupDataStore.edit { it[Keys.FOLDER_BOOKMARKS_JSON] = encodeFolderBookmarks(bookmarks) }
+    }
+
+    suspend fun updateMessagesBackupSettings(
+        includeMms: Boolean,
+        includeRcs: Boolean,
+        portableJson: Boolean,
+        maxCount: Int,
+        encrypt: Boolean
+    ) {
+        context.revBackupDataStore.edit {
+            it[Keys.MSG_INCLUDE_MMS] = includeMms
+            it[Keys.MSG_INCLUDE_RCS] = includeRcs
+            it[Keys.MSG_PORTABLE_JSON] = portableJson
+            it[Keys.MSG_MAX_COUNT] = maxCount
+            it[Keys.MSG_ENCRYPT] = encrypt
+        }
+    }
+
+    suspend fun updateCallLogsBackupSettings(
+        maxCount: Int,
+        includeBlocked: Boolean,
+        encrypt: Boolean
+    ) {
+        context.revBackupDataStore.edit {
+            it[Keys.CALL_MAX_COUNT] = maxCount
+            it[Keys.CALL_INCLUDE_BLOCKED] = includeBlocked
+            it[Keys.CALL_ENCRYPT] = encrypt
+        }
+    }
+
+    suspend fun updateFolderBackupSettings(
+        includeHidden: Boolean,
+        skipCache: Boolean,
+        preserveTimestamps: Boolean,
+        encrypt: Boolean
+    ) {
+        context.revBackupDataStore.edit {
+            it[Keys.FOLDER_INCLUDE_HIDDEN] = includeHidden
+            it[Keys.FOLDER_SKIP_CACHE] = skipCache
+            it[Keys.FOLDER_PRESERVE_TS] = preserveTimestamps
+            it[Keys.FOLDER_ENCRYPT] = encrypt
+        }
+    }
+
+    private fun encodePresets(presets: List<BackupPreset>): String {
+        val arr = JSONArray()
+        presets.forEach { p ->
+            arr.put(
+                JSONObject()
+                    .put("id", p.id)
+                    .put("name", p.name)
+                    .put("items", JSONArray(p.items))
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun decodePresets(raw: String): List<BackupPreset> {
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val name = o.optString("name").trim()
+                if (name.isBlank()) return@mapNotNull null
+                val items = mutableListOf<String>()
+                o.optJSONArray("items")?.let { a ->
+                    for (j in 0 until a.length()) {
+                        val s = a.optString(j).trim()
+                        if (s.isNotBlank()) items.add(s)
+                    }
+                }
+                BackupPreset(
+                    id = o.optString("id", "preset_$i"),
+                    name = name,
+                    items = items.ifEmpty { listOf("apk", "data") }
+                )
+            }
+        }.getOrDefault(defaultBackupPresets())
+    }
+
+    private fun encodeAppTags(tags: Map<String, List<String>>): String {
+        val obj = JSONObject()
+        tags.forEach { (pkg, list) ->
+            if (list.isNotEmpty()) obj.put(pkg, JSONArray(list))
+        }
+        return obj.toString()
+    }
+
+    private fun decodeAppTags(raw: String): Map<String, List<String>> {
+        return runCatching {
+            val obj = JSONObject(raw)
+            val map = mutableMapOf<String, List<String>>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val pkg = keys.next()
+                val arr = obj.optJSONArray(pkg) ?: continue
+                val list = mutableListOf<String>()
+                for (i in 0 until arr.length()) {
+                    val t = arr.optString(i).trim()
+                    if (t.isNotBlank()) list.add(t)
+                }
+                if (list.isNotEmpty()) map[pkg] = list
+            }
+            map.toMap()
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun encodeFolderBookmarks(bookmarks: List<com.revbackup.app.data.model.FolderBookmark>): String {
+        val arr = JSONArray()
+        bookmarks.forEach { b ->
+            arr.put(
+                JSONObject()
+                    .put("id", b.id)
+                    .put("name", b.name)
+                    .put("uriOrPath", b.uriOrPath)
+                    .put("isSafUri", b.isSafUri)
+                    .put("addedAt", b.addedAt)
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun decodeFolderBookmarks(raw: String): List<com.revbackup.app.data.model.FolderBookmark> {
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val uriOrPath = o.optString("uriOrPath").trim()
+                if (uriOrPath.isBlank()) return@mapNotNull null
+                com.revbackup.app.data.model.FolderBookmark(
+                    id = o.optString("id", "fb_$i"),
+                    name = o.optString("name").ifBlank { uriOrPath.substringAfterLast('/') },
+                    uriOrPath = uriOrPath,
+                    isSafUri = o.optBoolean("isSafUri", false),
+                    addedAt = o.optString("addedAt", "")
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+}
