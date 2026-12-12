@@ -19,7 +19,6 @@ object SecurityValidators {
         "/data/user/",
         "/data/user_de/",
         "/data/data/",
-        "/data/adb/",
         "/sdcard/",
         "/storage/"
     )

@@ -13,7 +13,7 @@ import rikka.shizuku.Shizuku
  */
 object ShizukuBridge {
 
-    private const val SHIZUKU_MANAGER_PKG = "moe.shizuku.manager"
+    private const val SHIZUKU_MANAGER_PKG = com.revbackup.core.security.RevSecurityGuards.SHIZUKU_PACKAGE
     const val DEFAULT_PERMISSION_REQUEST_CODE = 5107
 
     fun isShizukuManagerInstalled(context: Context): Boolean = runCatching {
