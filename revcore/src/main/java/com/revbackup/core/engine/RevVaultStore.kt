@@ -185,6 +185,13 @@ class RevVaultStore(val env: EngineEnvironment) {
             put("has_age_keypair", cfg.hasAgeKeypair)
             put("age_public_key", cfg.agePublicKey)
             put("excluded_packages", JSONArray(cfg.excludedPackages.toList()))
+            put("favorite_packages", JSONArray(cfg.favoritePackages.toList()))
+            put("app_include_globs", JSONObject().apply {
+                cfg.appIncludeGlobs.forEach { (k, v) -> put(k, JSONArray(v)) }
+            })
+            put("app_exclude_globs", JSONObject().apply {
+                cfg.appExcludeGlobs.forEach { (k, v) -> put(k, JSONArray(v)) }
+            })
             put("backups_dir", cfg.backupsDir)
         }
         configFile.writeText(obj.toString(2))
@@ -441,6 +448,55 @@ class RevVaultStore(val env: EngineEnvironment) {
                 auditFile.appendText(obj.toString() + "\n")
             }
         }
+
+    private val scheduleRunsFile: File get() = File(stateDir, "schedule_runs.jsonl")
+
+    suspend fun appendScheduleRun(record: ScheduleRunRecord) = withContext(Dispatchers.IO) {
+        val line = JSONObject().apply {
+            put("id", record.id)
+            put("schedule_id", record.scheduleId)
+            put("schedule_name", record.scheduleName)
+            put("timestamp", record.timestamp)
+            put("status", record.status)
+            put("attempts", record.attempts)
+            put("succeeded", record.succeededCount)
+            put("failed", record.failedCount)
+            put("duration_ms", record.durationMs)
+            put("summary", record.summary)
+        }.toString()
+        scheduleRunsFile.appendText(line + "\n")
+        runCatching {
+            val lines = scheduleRunsFile.readLines().filter { it.isNotBlank() }
+            if (lines.size > 100) {
+                scheduleRunsFile.writeText(lines.takeLast(100).joinToString("\n") + "\n")
+            }
+        }
+    }
+
+    suspend fun readScheduleRuns(limit: Int = 50): List<ScheduleRunRecord> = withContext(Dispatchers.IO) {
+        if (!scheduleRunsFile.exists()) return@withContext emptyList()
+        scheduleRunsFile.readLines()
+            .filter { it.isNotBlank() }
+            .takeLast(limit)
+            .reversed()
+            .mapNotNull { line ->
+                runCatching {
+                    val o = JSONObject(line)
+                    ScheduleRunRecord(
+                        id = o.optString("id"),
+                        scheduleId = o.optString("schedule_id"),
+                        scheduleName = o.optString("schedule_name"),
+                        timestamp = o.optString("timestamp"),
+                        status = o.optString("status", "ok"),
+                        attempts = o.optInt("attempts", 1),
+                        succeededCount = o.optInt("succeeded", 0),
+                        failedCount = o.optInt("failed", 0),
+                        durationMs = o.optLong("duration_ms", 0L),
+                        summary = o.optString("summary", "")
+                    )
+                }.getOrNull()
+            }
+    }
 
     suspend fun readAuditLog(limit: Int = 200): List<AuditLogEntry> = withContext(Dispatchers.IO) {
         if (!auditFile.exists()) return@withContext emptyList()

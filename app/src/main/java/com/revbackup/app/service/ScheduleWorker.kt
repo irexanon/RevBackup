@@ -8,6 +8,8 @@ import android.net.NetworkCapabilities
 import android.os.BatteryManager
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -32,6 +34,7 @@ class ScheduleWorker(
         val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
         val tempTenths = batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 300) ?: 300
         if (tempTenths >= 440) {
+            runCatching { ExactScheduleAlarmScheduler.syncNextExactAlarm(applicationContext) }
             return Result.success()
         }
 
@@ -48,17 +51,28 @@ class ScheduleWorker(
             trigger = "worker"
         )
         engine.awaitRunningOperations(timeoutMs = 180_000L)
+        runCatching { ExactScheduleAlarmScheduler.syncNextExactAlarm(applicationContext) }
         return Result.success()
     }
 
     companion object {
         private const val WORK_NAME = "revbackup_scheduler_heartbeat"
+        private const val IMMEDIATE_WORK_NAME = "revbackup_scheduler_exact_tick"
 
         fun enqueuePeriodicHeartbeat(context: Context) {
             val req = PeriodicWorkRequestBuilder<ScheduleWorker>(30, TimeUnit.MINUTES).build()
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(
                 WORK_NAME,
                 ExistingPeriodicWorkPolicy.KEEP,
+                req
+            )
+        }
+
+        fun enqueueImmediateTick(context: Context) {
+            val req = OneTimeWorkRequestBuilder<ScheduleWorker>().build()
+            WorkManager.getInstance(context).enqueueUniqueWork(
+                IMMEDIATE_WORK_NAME,
+                ExistingWorkPolicy.REPLACE,
                 req
             )
         }

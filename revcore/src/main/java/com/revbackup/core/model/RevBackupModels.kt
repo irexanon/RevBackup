@@ -545,3 +545,25 @@ data class BackupHealthReport(
     val issues: List<BackupHealthIssue> = emptyList()
 )
 
+
+
+data class ScheduleRunRecord(
+    val id: String,
+    val scheduleId: String,
+    val scheduleName: String,
+    val timestamp: String,
+    val status: String, // ok | partial | failed | skipped
+    val attempts: Int = 1,
+    val succeededCount: Int = 0,
+    val failedCount: Int = 0,
+    val durationMs: Long = 0L,
+    val summary: String = ""
+)
+
+data class AppFilterCriteria(
+    val includeUser: Boolean = true,
+    val includeSystem: Boolean = false,
+    val labelFilter: String = "",
+    val favoritesOnly: Boolean = false,
+    val searchQuery: String = ""
+)

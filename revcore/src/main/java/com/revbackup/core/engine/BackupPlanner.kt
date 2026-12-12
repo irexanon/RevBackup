@@ -1,6 +1,7 @@
 package com.revbackup.core.engine
 
 import com.revbackup.core.model.AppEntry
+import com.revbackup.core.model.AppFilterCriteria
 import com.revbackup.core.model.BackupItemType
 import com.revbackup.core.model.BackupRecord
 import com.revbackup.core.privilege.Capability
@@ -127,6 +128,37 @@ object BackupPlanner {
             } else "",
             parts = parts
         )
+    }
+
+    fun filterApps(
+        apps: List<AppEntry>,
+        criteria: AppFilterCriteria,
+        appTags: Map<String, List<String>> = emptyMap(),
+        favoritePackages: Set<String> = emptySet()
+    ): List<AppEntry> {
+        val q = criteria.searchQuery.trim().lowercase()
+        val label = criteria.labelFilter.trim()
+        return apps.filter { app ->
+            if (!criteria.includeUser && !app.isSystem) return@filter false
+            if (!criteria.includeSystem && app.isSystem) return@filter false
+            if (criteria.favoritesOnly && app.packageName !in favoritePackages) return@filter false
+            if (label.isNotEmpty()) {
+                val tags = appTags[app.packageName].orEmpty()
+                if (tags.none { it.equals(label, ignoreCase = true) }) return@filter false
+            }
+            if (q.isNotEmpty()) {
+                val match = app.label.lowercase().contains(q) || app.packageName.lowercase().contains(q)
+                if (!match) return@filter false
+            }
+            true
+        }
+    }
+
+    fun isAppUnchanged(app: AppEntry, latest: BackupRecord?): Boolean {
+        if (latest == null) return false
+        return latest.versionCode == app.versionCode &&
+            latest.versionName == app.versionName &&
+            (latest.sizeBytes <= 0L || app.apkSizeBytes <= 0L || latest.sizeBytes >= (app.apkSizeBytes * 0.7).toLong())
     }
 
     private fun isApkUnchanged(app: AppEntry, latest: BackupRecord?, item: BackupItemType): Boolean {

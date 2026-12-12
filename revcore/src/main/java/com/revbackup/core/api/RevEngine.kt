@@ -177,6 +177,7 @@ interface RevSystemFacade {
  */
 interface RevScheduleFacade {
     suspend fun loadSchedules(): RevResult<List<ScheduleJob>>
+    suspend fun loadScheduleRuns(limit: Int = 50): RevResult<List<ScheduleRunRecord>>
     suspend fun saveSchedule(job: ScheduleJob): RevResult<String>
     suspend fun deleteSchedule(id: String): RevResult<Boolean>
     suspend fun runScheduleNow(job: ScheduleJob, appTags: Map<String, List<String>> = emptyMap()): RevResult<String>

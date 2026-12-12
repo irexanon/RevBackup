@@ -1,5 +1,8 @@
 package com.revbackup.core.engine
 
+import kotlinx.coroutines.delay
+import java.util.UUID
+
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.net.Uri
@@ -40,6 +43,10 @@ internal class RevScheduleRunner(
 ) : RevScheduleFacade {
 
     private val isRooted: Boolean get() = isRootedProvider()
+
+    override suspend fun loadScheduleRuns(limit: Int): RevResult<List<ScheduleRunRecord>> = RevResult.catching {
+        store.readScheduleRuns(limit)
+    }
 
     override suspend fun loadSchedules(): RevResult<List<ScheduleJob>> =
         RevResult.catching { store.readSchedules() }
@@ -136,8 +143,37 @@ internal class RevScheduleRunner(
                 skipped++
                 continue
             }
-            executeScheduledJobSync(job)
-            ran++
+            val startedAt = System.currentTimeMillis()
+            var attempts = 0
+            var lastErr: Throwable? = null
+            var succeeded = false
+            while (attempts < 3 && !succeeded) {
+                attempts++
+                val attemptRes = runCatching { executeScheduledJobSync(job) }
+                if (attemptRes.isSuccess) {
+                    succeeded = true
+                } else {
+                    lastErr = attemptRes.exceptionOrNull()
+                    if (attempts < 3) delay(attempts * 2_000L)
+                }
+            }
+            val durationMs = System.currentTimeMillis() - startedAt
+            store.appendScheduleRun(
+                ScheduleRunRecord(
+                    id = "run-${UUID.randomUUID().toString().take(8)}",
+                    scheduleId = job.id,
+                    scheduleName = job.name,
+                    timestamp = store.nowIso(),
+                    status = if (succeeded) "ok" else "failed",
+                    attempts = attempts,
+                    succeededCount = if (succeeded) 1 else 0,
+                    failedCount = if (succeeded) 0 else 1,
+                    durationMs = durationMs,
+                    summary = if (succeeded) "Completed in ${durationMs}ms (attempt $attempts)"
+                    else "Failed after $attempts attempt(s): ${lastErr?.message.orEmpty()}"
+                )
+            )
+            if (succeeded) ran++ else skipped++
         }
         ScheduleTickSummary(
             evaluatedCount = enabled.size,
@@ -209,7 +245,7 @@ internal class RevScheduleRunner(
         }
 
         val (apps, _) = loadAppsProvider(0)
-        val targets = selectTargetApps(apps, job, prefs.appTags)
+        val targets = selectTargetApps(apps, job, prefs.appTags, store.readConfig().favoritePackages)
         if (targets.isEmpty()) return
         val items = resolveItems(job.items, isRooted)
         val cfg = store.readConfig()
@@ -333,9 +369,10 @@ internal class RevScheduleRunner(
         private const val PREFS_PKG_SNAPSHOT = "revbackup_pkg_snapshot"
         private const val KEY_INITIALIZED = "initialized"
 
-        fun selectTargetApps(apps: List<AppEntry>, job: ScheduleJob, appTags: Map<String, List<String>>): List<AppEntry> =
+        fun selectTargetApps(apps: List<AppEntry>, job: ScheduleJob, appTags: Map<String, List<String>> = emptyMap(), favoritePackages: Set<String> = emptySet()): List<AppEntry> =
             when (job.targetMode) {
                 "all" -> apps.filter { !it.isSystem && !it.excluded && it.isInstalled }
+                "favorites" -> apps.filter { it.isInstalled && it.packageName in favoritePackages }
                 "tag" -> apps.filter { app ->
                     app.isInstalled && appTags[app.packageName].orEmpty().any { t -> t.equals(job.tagFilter, ignoreCase = true) }
                 }
