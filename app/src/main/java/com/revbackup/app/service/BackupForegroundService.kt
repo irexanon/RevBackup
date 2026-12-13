@@ -38,7 +38,17 @@ class BackupForegroundService : Service() {
         }.isSuccess
         // If the OS refuses a foreground service (background-start limits, missing permission),
         // the operation still runs in-process; just don't crash the app.
-        if (!started) stopSelf(startId)
+        if (!started || intent?.action == ACTION_STOP) {
+            // Stop is delivered as a start command (after startForeground above) so Android never
+            // sees a startForegroundService() that was cancelled before it could call startForeground().
+            if (started && intent?.action == ACTION_STOP) {
+                runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) stopForeground(STOP_FOREGROUND_REMOVE)
+                    else @Suppress("DEPRECATION") stopForeground(true)
+                }
+            }
+            stopSelf(startId)
+        }
         return START_NOT_STICKY
     }
 
@@ -70,6 +80,7 @@ class BackupForegroundService : Service() {
         const val DONE_CHANNEL_SILENT_ID = "revbackup_done_channel_silent"
         const val NOTIFICATION_ID = 17101
         const val COMPLETION_NOTIFICATION_ID = 17102
+        const val ACTION_STOP = "com.revbackup.app.action.STOP_BACKUP_SERVICE"
         const val ACTION_START = "com.revbackup.app.action.START_BACKUP_SERVICE"
         const val EXTRA_TITLE = "extra_title"
 

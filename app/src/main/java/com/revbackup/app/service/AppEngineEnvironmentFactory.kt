@@ -45,7 +45,12 @@ object AppEngineEnvironmentFactory {
             override fun onOperationsIdle() {
                 runCatching {
                     BackupForegroundService.cancelOngoingNotification(appCtx)
-                    appCtx.stopService(Intent(appCtx, BackupForegroundService::class.java))
+                    ContextCompat.startForegroundService(
+                        appCtx,
+                        Intent(appCtx, BackupForegroundService::class.java).apply {
+                            action = BackupForegroundService.ACTION_STOP
+                        }
+                    )
                 }
             }
         }
