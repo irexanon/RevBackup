@@ -113,6 +113,15 @@ class RevShizukuService : IRevDaemon.Stub {
         delegate.putSystemSetting(namespace, key, value)
     override fun deleteSystemSetting(namespace: String, key: String): Boolean =
         delegate.deleteSystemSetting(namespace, key)
+
+    override fun getDeviceConfig(namespace: String, key: String): String =
+        delegate.getDeviceConfig(namespace, key)
+
+    override fun putDeviceConfig(namespace: String, key: String, value: String): Boolean =
+        delegate.putDeviceConfig(namespace, key, value)
+
+    override fun deleteDeviceConfig(namespace: String, key: String): Boolean =
+        delegate.deleteDeviceConfig(namespace, key)
     override fun backupSystemPhoneData(
         category: String,
         outArchivePath: String,

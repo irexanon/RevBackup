@@ -11,11 +11,14 @@ import androidx.lifecycle.viewModelScope
 import com.revbackup.app.service.AppEngineEnvironmentFactory
 import com.revbackup.core.api.*
 import com.revbackup.core.index.ScheduleNoticeEntity
+import com.revbackup.core.store.FolderItemSetup
 import com.revbackup.core.installer.InstallResultBus
 import com.revbackup.core.model.*
+import com.revbackup.core.privilege.PrivilegeManager
 import com.revbackup.app.data.preferences.AppPreferencesRepository
 import com.revbackup.app.data.preferences.UiPreferences
 import com.revbackup.app.service.ExactScheduleAlarmScheduler
+import com.revbackup.app.service.PackageChangeReceiver
 import com.revbackup.app.service.ScheduleWorker
 import com.revbackup.app.ui.screens.QuickAppsActionScope
 import com.revbackup.app.ui.screens.QuickRestoreScope
@@ -67,7 +70,8 @@ data class AppsUiState(
     val inspectedPassStatus: PassphraseStatus = PassphraseStatus(),
     val inspectedBackupInfo: BackupDetailInfo? = null,
     val inspectedBackupInfoError: String? = null,
-    val inspectedSizeBreakdown: AppSizeBreakdown? = null
+    val inspectedSizeBreakdown: AppSizeBreakdown? = null,
+    val detectedChangedPackages: Set<String> = emptySet()
 ) {
     val userAppsCount: Int get() = apps.count { !it.isSystem && it.isInstalled }
     val backedUpAppsCount: Int get() = apps.count { it.backupCount > 0 }
@@ -77,10 +81,11 @@ data class AppsUiState(
         get() {
             val latestCodeByPkg = backups.groupBy { it.packageName }
                 .mapValues { (_, list) -> list.maxByOrNull { it.createdAt }?.versionCode ?: -1L }
-            return apps.filter { app ->
+            val verUpdated = apps.filter { app ->
                 val savedCode = latestCodeByPkg[app.packageName] ?: return@filter false
                 app.isInstalled && savedCode > 0L && app.versionCode > savedCode
             }.map { it.packageName }.toSet()
+            return verUpdated + detectedChangedPackages
         }
 
     val filteredApps: List<AppEntry>
@@ -125,6 +130,7 @@ data class SystemToolsUiState(
     val parentBrowsePath: String? = null,
     val directoryEntries: List<DirectoryEntry> = emptyList(),
     val pathBackups: List<PathBackupRecord> = emptyList(),
+    val folderItems: List<FolderItemSetup> = emptyList(),
     val adbCurrentPath: String = "/data/adb",
     val adbNodes: List<AdbTreeNode> = emptyList(),
     val adbSelectedPaths: Set<String> = emptySet(),
@@ -158,7 +164,10 @@ data class CloudUiState(
     val diagnosticReport: CloudDiagnosticReport? = null,
     val cloudOrphans: List<CloudOrphanEntry> = emptyList(),
     val orphanScanDestId: String = "",
-    val isRunningCloudMaintenance: Boolean = false
+    val isRunningCloudMaintenance: Boolean = false,
+    val downloadingCloudRrefs: Set<String> = emptySet(),
+    val downloadedCloudRrefs: Set<String> = emptySet(),
+    val destinationTestStatus: Map<String, Pair<Boolean, String>> = emptyMap()
 )
 
 data class AutomateUiState(
@@ -229,9 +238,23 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
     val isScanningHealth: StateFlow<Boolean> = _isScanningHealth.asStateFlow()
 
     private val processedCompletedOpIds = HashSet<String>()
+    private var packageChangeReceiver: PackageChangeReceiver? = null
 
     init {
+        packageChangeReceiver = runCatching {
+            PackageChangeReceiver.register(application.applicationContext)
+        }.getOrNull()
+        safeLaunch {
+            PackageChangeReceiver.lastPackageEventMs.drop(1).collect {
+                refreshApps()
+            }
+        }
         ScheduleWorker.enqueuePeriodicHeartbeat(application.applicationContext)
+        safeLaunch {
+            prefsRepo.preferencesFlow.collect { ui ->
+                PrivilegeManager.setPreferredMode(ui.preferredAccessMode)
+            }
+        }
         safeLaunch {
             engine.vault.observeCachedBackups().collect { cached ->
                 _appsState.update { st ->
@@ -399,11 +422,22 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         safeLaunch {
             _appsState.update { it.copy(isLoading = true, selectedUserId = userId) }
             val (apps, backups) = engine.listApps(userId).getOrDefault(emptyList<AppEntry>() to emptyList())
+            val changedPkgs = engine.vault.detectChangedPackages(
+                apps = apps,
+                backups = backups,
+                checkDataDirs = overview.value.isRooted
+            ).getOrDefault(emptySet())
             _appsState.update { state ->
                 val updatedInspected = state.inspectedApp?.let { curr ->
                     apps.firstOrNull { it.packageName == curr.packageName } ?: curr
                 }
-                state.copy(isLoading = false, apps = apps, backups = backups, inspectedApp = updatedInspected)
+                state.copy(
+                    isLoading = false,
+                    apps = apps,
+                    backups = backups,
+                    inspectedApp = updatedInspected,
+                    detectedChangedPackages = changedPkgs
+                )
             }
         }
     }
@@ -508,7 +542,11 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         _showOpProgressOverlay.value = true
     }
 
-    fun startQuickAppActionBackup(scope: QuickAppsActionScope, destId: String = "local") {
+    fun startQuickAppActionBackup(
+        scope: QuickAppsActionScope,
+        destId: String = "local",
+        templateOverride: BackupRequest? = null
+    ) {
         val st = _appsState.value
         val updatedPkgs = st.updatedSinceBackupPackages
         val targets = when (scope) {
@@ -528,7 +566,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
         val rooted = overview.value.isRooted
-        val template = BackupRequest(
+        val template = (templateOverride ?: BackupRequest(
             packageName = "",
             userId = st.selectedUserId,
             mode = BackupMode.FULL,
@@ -536,6 +574,9 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
             items = if (rooted) setOf(BackupItemType.APK, BackupItemType.DATA, BackupItemType.PERMISSIONS) else setOf(BackupItemType.APK, BackupItemType.MEDIA),
             destId = destId,
             verify = true
+        )).copy(
+            userId = st.selectedUserId,
+            destId = templateOverride?.destId?.ifBlank { destId } ?: destId
         )
         val prefs = uiPreferences.value
         safeLaunch {
@@ -828,8 +869,9 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
             val browsePath = _systemState.value.currentBrowsePath.ifBlank {
                 volumes.firstOrNull()?.path ?: "/sdcard"
             }
-            val (parent, entries) = engine.vault.listDirectory(browsePath).getOrDefault(null to emptyList())
+            val (parent, entries) = engine.vault.listDirectory(browsePath, includeHidden = true).getOrDefault(null to emptyList())
             val pathBackups = engine.vault.loadPathBackups().getOrDefault(emptyList())
+            val folderItems = engine.vault.listFolderItems().getOrDefault(emptyList())
             val adbNodes = engine.system.listAdbTree(_systemState.value.adbCurrentPath).getOrDefault(emptyList())
             val adbBackups = engine.system.loadAdbBackups().getOrDefault(emptyList())
             val (mountStatus, mounts) = engine.system.loadSysMountInfo().getOrDefault(SysMountStatus() to emptyList())
@@ -843,6 +885,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
                     parentBrowsePath = parent,
                     directoryEntries = entries,
                     pathBackups = pathBackups,
+                    folderItems = folderItems,
                     adbNodes = adbNodes,
                     adbBackups = adbBackups,
                     sysMountStatus = mountStatus,
@@ -854,7 +897,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun browseDirectory(path: String) {
         safeLaunch {
-            val (parent, entries) = engine.vault.listDirectory(path).getOrDefault(null to emptyList())
+            val (parent, entries) = engine.vault.listDirectory(path, includeHidden = true).getOrDefault(null to emptyList())
             _systemState.update {
                 it.copy(currentBrowsePath = path, parentBrowsePath = parent, directoryEntries = entries)
             }
@@ -900,8 +943,8 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun startPathBackup(path: String, compression: String, password: String) {
-        safeLaunch { engine.startBackup(EngineBackupRequest.LocalPath(path, compression, password)) }
+    fun startPathBackup(path: String, compression: String, password: String, mode: String = "full") {
+        safeLaunch { engine.startBackup(EngineBackupRequest.LocalPath(path, compression, password, mode = mode)) }
         _showOpProgressOverlay.value = true
     }
 
@@ -1137,10 +1180,18 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun testDestination(id: String) {
         safeLaunch {
-            val msg = engine.cloud.testDestination(id).let { when (it) { is RevResult.Ok -> it.value; is RevResult.Err -> it.error.message } }
+            val res = engine.cloud.testDestination(id)
+            val ok = res is RevResult.Ok && !res.value.contains("fail", ignoreCase = true) && !res.value.contains("error", ignoreCase = true)
+            val msg = when (res) {
+                is RevResult.Ok -> res.value
+                is RevResult.Err -> res.error.message
+            }
             engine.emitMessage(msg)
             _cloudState.update { st ->
-                st.copy(destinations = st.destinations.map { if (it.id == id) it.copy(lastTestStatus = msg) else it })
+                st.copy(
+                    destinations = st.destinations.map { if (it.id == id) it.copy(lastTestStatus = msg) else it },
+                    destinationTestStatus = st.destinationTestStatus + (id to (ok to msg))
+                )
             }
         }
     }
@@ -1294,8 +1345,18 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun pullRcloneBackup(destId: String, rref: String) {
+        _cloudState.update { it.copy(downloadingCloudRrefs = it.downloadingCloudRrefs + rref) }
         _showOpProgressOverlay.value = true
         engine.cloud.pullRcloneBackup(destId, rref)
+        safeLaunch {
+            kotlinx.coroutines.delay(900L)
+            _cloudState.update {
+                it.copy(
+                    downloadingCloudRrefs = it.downloadingCloudRrefs - rref,
+                    downloadedCloudRrefs = it.downloadedCloudRrefs + rref
+                )
+            }
+        }
     }
 
     fun deleteRcloneBackup(destId: String, rref: String) {
@@ -1315,8 +1376,18 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun pullGdriveBackup(entry: GdriveBackupEntry) {
+        _cloudState.update { it.copy(downloadingCloudRrefs = it.downloadingCloudRrefs + entry.rref) }
         _showOpProgressOverlay.value = true
         engine.cloud.pullGdriveBackup(entry)
+        safeLaunch {
+            kotlinx.coroutines.delay(900L)
+            _cloudState.update {
+                it.copy(
+                    downloadingCloudRrefs = it.downloadingCloudRrefs - entry.rref,
+                    downloadedCloudRrefs = it.downloadedCloudRrefs + entry.rref
+                )
+            }
+        }
     }
 
     fun deleteGdriveBackup(entry: GdriveBackupEntry) {
@@ -1601,7 +1672,16 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         safeLaunch { prefsRepo.setNotificationSounds(enabled) }
     }
 
+    fun previewAccessMode(accessMode: String) {
+        PrivilegeManager.setPreferredMode(accessMode)
+        safeLaunch {
+            engine.probeEnvironment()
+            refreshShizukuStatus()
+        }
+    }
+
     fun completeOnboarding(accessMode: String) {
+        PrivilegeManager.setPreferredMode(accessMode)
         safeLaunch {
             prefsRepo.completeOnboarding(accessMode)
             refreshAll()
@@ -1609,6 +1689,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun setPreferredAccessMode(accessMode: String) {
+        PrivilegeManager.setPreferredMode(accessMode)
         safeLaunch {
             prefsRepo.completeOnboarding(accessMode)
             refreshAll()
@@ -1731,5 +1812,13 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         safeLaunch {
             prefsRepo.updateFolderBackupSettings(includeHidden, skipCache, preserveTimestamps, encrypt)
         }
+    }
+
+    override fun onCleared() {
+        runCatching {
+            packageChangeReceiver?.let { getApplication<Application>().applicationContext.unregisterReceiver(it) }
+        }
+        packageChangeReceiver = null
+        super.onCleared()
     }
 }

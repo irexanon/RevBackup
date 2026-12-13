@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import com.revbackup.core.engine.BackupPlan
 import com.revbackup.core.model.*
+import com.revbackup.core.store.FolderItemSetup
 import com.revbackup.core.index.ScheduleNoticeEntity
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
@@ -76,9 +77,15 @@ interface RevVaultFacade {
     fun isDefaultSmsApp(): Boolean
 
     suspend fun loadVolumes(): RevResult<List<StorageVolumeInfo>>
-    suspend fun listDirectory(path: String): RevResult<Pair<String?, List<DirectoryEntry>>>
+    suspend fun listDirectory(path: String, includeHidden: Boolean = false): RevResult<Pair<String?, List<DirectoryEntry>>>
     suspend fun makeDirectory(parentPath: String, name: String): RevResult<String>
     suspend fun loadPathBackups(): RevResult<List<PathBackupRecord>>
+    suspend fun listFolderItems(): RevResult<List<FolderItemSetup>>
+    suspend fun detectChangedPackages(
+        apps: List<AppEntry>,
+        backups: List<BackupRecord>,
+        checkDataDirs: Boolean = false
+    ): RevResult<Set<String>>
 
     suspend fun runBackupHealthScan(
         apps: List<AppEntry>,

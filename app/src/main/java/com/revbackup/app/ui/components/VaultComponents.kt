@@ -761,10 +761,18 @@ fun ActiveOperationsBanner(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             ops.take(2).forEach { op ->
+                val hasWarnings = op.done && op.runStatus == com.revbackup.core.model.OperationRunStatus.COMPLETED_WITH_ISSUES
                 val accent = when {
                     !op.done -> MaterialTheme.colorScheme.primary
+                    hasWarnings -> vault.warning
                     op.ok -> vault.verified
                     else -> vault.danger
+                }
+                val accentBg = when {
+                    !op.done -> MaterialTheme.colorScheme.primaryContainer
+                    hasWarnings -> vault.warningContainer
+                    op.ok -> vault.verifiedContainer
+                    else -> vault.dangerContainer
                 }
                 val progressFraction = (op.percent.coerceIn(0, 100)) / 100f
                 Surface(
@@ -792,7 +800,7 @@ fun ActiveOperationsBanner(
                                     modifier = Modifier
                                         .size(38.dp)
                                         .clip(CircleShape)
-                                        .background(accent.copy(alpha = 0.16f)),
+                                        .background(accentBg),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (!op.done) {
@@ -803,7 +811,11 @@ fun ActiveOperationsBanner(
                                         )
                                     } else {
                                         Icon(
-                                            imageVector = if (op.ok) Icons.Rounded.Check else Icons.Rounded.ErrorOutline,
+                                            imageVector = when {
+                                                hasWarnings -> Icons.Rounded.WarningAmber
+                                                op.ok -> Icons.Rounded.Check
+                                                else -> Icons.Rounded.ErrorOutline
+                                            },
                                             contentDescription = null,
                                             tint = accent,
                                             modifier = Modifier.size(18.dp)
@@ -908,7 +920,7 @@ fun FriendlyInfoBanner(
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
-        color = tint.copy(alpha = 0.13f)
+        color = tint.copy(alpha = 0.14f).compositeOver(MaterialTheme.colorScheme.surfaceContainerHigh)
     ) {
         Row(
             modifier = Modifier.padding(16.dp),
@@ -919,7 +931,7 @@ fun FriendlyInfoBanner(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .background(tint.copy(alpha = 0.18f)),
+                    .background(tint.copy(alpha = 0.22f).compositeOver(MaterialTheme.colorScheme.surfaceContainerHighest)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))

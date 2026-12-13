@@ -9,14 +9,18 @@ import androidx.room.RoomDatabase
     entities = [
         CachedAppEntity::class,
         SnapshotIndexEntity::class,
+        UnifiedBackupEntity::class,
+        FolderItemEntity::class,
         ScheduleNoticeEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class RevIndexDatabase : RoomDatabase() {
     abstract fun cachedAppDao(): CachedAppDao
     abstract fun snapshotIndexDao(): SnapshotIndexDao
+    abstract fun unifiedBackupDao(): UnifiedBackupDao
+    abstract fun folderItemDao(): FolderItemDao
     abstract fun scheduleNoticeDao(): ScheduleNoticeDao
 
     companion object {

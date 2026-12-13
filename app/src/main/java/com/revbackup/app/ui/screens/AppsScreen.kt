@@ -332,17 +332,12 @@ fun AppsScreen(
                                             leadingIcon = { Icon(Icons.Rounded.Checklist, contentDescription = null) },
                                             onClick = { overflowExpanded = false; explicitSelectMode = true }
                                         )
+                                        DropdownMenuItem(
+                                            text = { Text("Select not backed up") },
+                                            leadingIcon = { Icon(Icons.Rounded.SelectAll, contentDescription = null) },
+                                            onClick = { overflowExpanded = false; onSelectUnbacked() }
+                                        )
                                     }
-                                    DropdownMenuItem(
-                                        text = { Text("Select all visible") },
-                                        leadingIcon = { Icon(Icons.Rounded.CheckBox, contentDescription = null) },
-                                        onClick = { overflowExpanded = false; onSelectAll() }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Select not backed up") },
-                                        leadingIcon = { Icon(Icons.Rounded.SelectAll, contentDescription = null) },
-                                        onClick = { overflowExpanded = false; onSelectUnbacked() }
-                                    )
                                     DropdownMenuItem(
                                         text = { Text("Filter & sort…") },
                                         leadingIcon = { Icon(Icons.Rounded.Tune, contentDescription = null) },
@@ -1376,13 +1371,14 @@ fun AppsScreen(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun BatchBackupOptionsSheet(
+internal fun BatchBackupOptionsSheet(
     count: Int,
     estimatedSizeBytes: Long,
     destinations: List<DestinationConfig>,
     isRooted: Boolean,
     engineConfig: AppEngineConfig = AppEngineConfig(),
     presets: List<BackupPreset> = emptyList(),
+    initialDestId: String = "",
     onConfirm: (BackupRequest) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1411,7 +1407,7 @@ private fun BatchBackupOptionsSheet(
     var confirmSsaid by remember { mutableStateOf(false) }
     var includeNetpolicy by remember { mutableStateOf(isRooted && engineConfig.includeNetpolicyDefault) }
     var manualBackup by remember { mutableStateOf(true) }
-    var destId by remember { mutableStateOf(destinations.firstOrNull()?.id ?: "local") }
+    var destId by remember { mutableStateOf(initialDestId.ifBlank { destinations.firstOrNull()?.id ?: "local" }) }
     var showAdvanced by remember { mutableStateOf(false) }
 
     val availableCodecs = if (isRooted) CompressionCodec.entries else listOf(CompressionCodec.GZIP, CompressionCodec.NONE)

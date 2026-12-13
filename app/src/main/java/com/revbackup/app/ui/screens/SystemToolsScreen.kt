@@ -133,7 +133,7 @@ fun SystemToolHostScreen(
     onShareSpecialBackup: (String) -> Unit = {},
     onBrowseDirectory: (String) -> Unit,
     onCreateDirectory: (String) -> Unit,
-    onStartPathBackup: (String, String, String) -> Unit,
+    onStartPathBackup: (String, String, String, String) -> Unit,
     onStartPathRestore: (String, String) -> Unit,
     onDeletePathBackup: (String) -> Unit = {},
     onSharePathBackup: (String) -> Unit = {},
@@ -313,6 +313,7 @@ private fun SpecialDataScreen(
     var showCallLogPreviewSheet by remember { mutableStateOf(false) }
     var showWifiNetworksSheet by remember { mutableStateOf(false) }
     var showPermissionHelp by remember { mutableStateOf(false) }
+    var showRootRequiredNotice by remember { mutableStateOf(false) }
     var afterSmsRole by remember { mutableStateOf<(() -> Unit)?>(null) }
     val restoreSmsRoleLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
@@ -567,6 +568,8 @@ private fun SpecialDataScreen(
                         }
                         if (selectedIds.isNotEmpty()) {
                             showBackupOptionsDialog = true
+                        } else if (!isRooted && lockedRootCategories.isNotEmpty()) {
+                            showRootRequiredNotice = true
                         }
                     },
                     shape = RoundedCornerShape(22.dp),
@@ -595,7 +598,7 @@ private fun SpecialDataScreen(
                     focusPreset == SpecialFocusPreset.WALLPAPERS ||
                         (focusPreset == SpecialFocusPreset.WIFI && wallpaperPreview != null),
                     focusPreset == SpecialFocusPreset.DEVICE_BT,
-                    focusPreset == SpecialFocusPreset.MESSAGES && !isRooted && !isDefaultSmsApp()
+                    focusPreset == SpecialFocusPreset.MESSAGES && !isDefaultSmsApp()
                 ).count { it }
                 listState.animateScrollToItem(cardsAbove)
             }
@@ -748,7 +751,11 @@ private fun SpecialDataScreen(
                                     if (selectedIds.isEmpty()) {
                                         selectedIds = unlockedCategories.filter { !it.destructiveOptIn }.map { it.id }.toSet()
                                     }
-                                    if (selectedIds.isNotEmpty()) showBackupOptionsDialog = true
+                                    if (selectedIds.isNotEmpty()) {
+                                        showBackupOptionsDialog = true
+                                    } else if (!isRooted && lockedRootCategories.isNotEmpty()) {
+                                        showRootRequiredNotice = true
+                                    }
                                 },
                                 shape = CircleShape,
                                 colors = ButtonDefaults.buttonColors(
@@ -904,7 +911,7 @@ private fun SpecialDataScreen(
             }
 
             // Non-root SMS default helper banner
-            if (focusPreset == SpecialFocusPreset.MESSAGES && !isRooted && !isDefaultSmsApp()) {
+            if (focusPreset == SpecialFocusPreset.MESSAGES && !isDefaultSmsApp()) {
                 item {
                     Surface(
                         shape = RoundedCornerShape(20.dp),
@@ -932,9 +939,6 @@ private fun SpecialDataScreen(
                                 )
                             }
                             Spacer(Modifier.width(8.dp))
-                            val smsRoleLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-                                contract = androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
-                            ) { _ -> /* Role state re-checked automatically on resume/recomposition */ }
                             SwiftTonalPillButton(
                                 text = "Set default",
                                 containerColor = vault.onWarningContainer,
@@ -943,7 +947,8 @@ private fun SpecialDataScreen(
                                     runCatching {
                                         val intent = com.revbackup.app.service.DefaultSmsRoleHelper.createRequestRoleIntent(context)
                                         if (intent != null) {
-                                            smsRoleLauncher.launch(intent)
+                                            afterSmsRole = { onRefresh() }
+                                            restoreSmsRoleLauncher.launch(intent)
                                         }
                                     }
                                 }
@@ -1391,6 +1396,22 @@ private fun SpecialDataScreen(
         }
     }
 
+    if (showRootRequiredNotice) {
+        AlertDialog(
+            onDismissRequest = { showRootRequiredNotice = false },
+            title = { Text("Root access required") },
+            text = {
+                Text(
+                    "Android blocks reading ${focusPreset.title} without Root privileges. Grant Root in Magisk/KernelSU or switch to Root mode in Settings -> Privilege Mode.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Button(shape = CircleShape, onClick = { showRootRequiredNotice = false }) { Text("Got it") }
+            }
+        )
+    }
+
     if (confirmSystemSettings) {
         DestructiveConfirmDialog(
             title = "Include Device Settings?",
@@ -1477,7 +1498,7 @@ private fun SpecialDataScreen(
                         val enteredPass = pass
                         pendingRestore = null
                         val go = { runWithPermissions(cats) { onStartRestore(targetRef, cats, enteredPass) } }
-                        val needsSmsRole = "messages" in cats && !isRooted && !isDefaultSmsApp()
+                        val needsSmsRole = "messages" in cats && !isDefaultSmsApp()
                         val roleIntent = if (needsSmsRole) {
                             runCatching { com.revbackup.app.service.DefaultSmsRoleHelper.createRequestRoleIntent(context) }.getOrNull()
                         } else null

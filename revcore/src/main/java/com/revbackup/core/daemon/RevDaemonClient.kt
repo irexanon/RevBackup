@@ -4,7 +4,9 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.os.DeadObjectException
 import android.os.IBinder
+import android.os.RemoteException
 import com.revbackup.core.ipc.IRevDaemon
 import com.revbackup.core.ipc.IRevProgressCallback
 import com.topjohnwu.superuser.ipc.RootService
@@ -94,8 +96,52 @@ object RevDaemonClient {
         bound
     }
 
+    private suspend fun <T> callDaemon(
+        context: Context,
+        backend: Backend,
+        defaultValue: T,
+        block: (IRevDaemon) -> T
+    ): T = withContext(Dispatchers.IO) {
+        for (attempt in 0..1) {
+            val daemon = getOrBind(context, backend) ?: return@withContext defaultValue
+            try {
+                return@withContext block(daemon)
+            } catch (e: DeadObjectException) {
+                unbind(context)
+                if (attempt == 1) return@withContext defaultValue
+            } catch (e: RemoteException) {
+                unbind(context)
+                if (attempt == 1) return@withContext defaultValue
+            }
+        }
+        defaultValue
+    }
+
+    private suspend fun callDaemonJson(
+        context: Context,
+        backend: Backend,
+        fallbackCode: String = "ERR_DAEMON_UNAVAILABLE",
+        block: (IRevDaemon) -> String
+    ): JSONObject = withContext(Dispatchers.IO) {
+        for (attempt in 0..1) {
+            val daemon = getOrBind(context, backend)
+                ?: return@withContext JSONObject().put("ok", false).put("code", fallbackCode)
+            try {
+                return@withContext JSONObject(block(daemon))
+            } catch (e: DeadObjectException) {
+                unbind(context)
+                if (attempt == 1) return@withContext JSONObject().put("ok", false).put("code", "ERR_DAEMON_DEAD")
+            } catch (e: RemoteException) {
+                unbind(context)
+                if (attempt == 1) return@withContext JSONObject().put("ok", false).put("code", "ERR_DAEMON_REMOTE")
+            }
+        }
+        JSONObject().put("ok", false).put("code", fallbackCode)
+    }
+
     suspend fun ping(context: Context, backend: Backend): JSONObject? = withContext(Dispatchers.IO) {
-        runCatching { getOrBind(context, backend)?.let { JSONObject(it.ping()) } }.getOrNull()
+        val res = callDaemonJson(context, backend) { it.ping() }
+        if (res.optBoolean("ok", false)) res else null
     }
 
     suspend fun forceStop(context: Context, backend: Backend, packageName: String): Result<Unit> =
@@ -155,17 +201,17 @@ object RevDaemonClient {
         excludeGlobs: List<String> = emptyList(),
         onProgress: (Int, String, String, Long, Long) -> Unit = { _, _, _, _, _ -> }
     ): JSONObject = withContext(Dispatchers.IO) {
-        val d = getOrBind(context, backend) ?: return@withContext JSONObject().put("ok", false).put("code", "ERR_DAEMON_UNAVAILABLE")
-        val raw = if (includeGlobs.isEmpty() && excludeGlobs.isEmpty()) {
-            d.packDirectory(sourceDir, outArchivePath, excludeCache, passphrase, progressCallback(onProgress))
-        } else {
-            d.packDirectoryFiltered(
-                sourceDir, outArchivePath, excludeCache,
-                includeGlobs.toTypedArray(), excludeGlobs.toTypedArray(),
-                passphrase, progressCallback(onProgress)
-            )
+        callDaemonJson(context, backend) { d ->
+            if (includeGlobs.isEmpty() && excludeGlobs.isEmpty()) {
+                d.packDirectory(sourceDir, outArchivePath, excludeCache, passphrase, progressCallback(onProgress))
+            } else {
+                d.packDirectoryFiltered(
+                    sourceDir, outArchivePath, excludeCache,
+                    includeGlobs.toTypedArray(), excludeGlobs.toTypedArray(),
+                    passphrase, progressCallback(onProgress)
+                )
+            }
         }
-        JSONObject(raw)
     }
 
     suspend fun unpackDirectory(
@@ -176,8 +222,9 @@ object RevDaemonClient {
         passphrase: String = "",
         onProgress: (Int, String, String, Long, Long) -> Unit = { _, _, _, _, _ -> }
     ): JSONObject = withContext(Dispatchers.IO) {
-        val d = getOrBind(context, backend) ?: return@withContext JSONObject().put("ok", false).put("code", "ERR_DAEMON_UNAVAILABLE")
-        JSONObject(d.unpackDirectory(archivePath, targetDir, passphrase, progressCallback(onProgress)))
+        callDaemonJson(context, backend) { d ->
+            d.unpackDirectory(archivePath, targetDir, passphrase, progressCallback(onProgress))
+        }
     }
 
     suspend fun installApks(
@@ -271,9 +318,16 @@ object RevDaemonClient {
         }
 
     suspend fun deleteSystemSetting(context: Context, backend: Backend, namespace: String, key: String): Boolean =
-        withContext(Dispatchers.IO) {
-            runCatching { getOrBind(context, backend)?.deleteSystemSetting(namespace, key) ?: false }.getOrDefault(false)
-        }
+        callDaemon(context, backend, false) { it.deleteSystemSetting(namespace, key) }
+
+    suspend fun getDeviceConfig(context: Context, backend: Backend, namespace: String, key: String): JSONObject =
+        callDaemonJson(context, backend) { it.getDeviceConfig(namespace, key) }
+
+    suspend fun putDeviceConfig(context: Context, backend: Backend, namespace: String, key: String, value: String): Boolean =
+        callDaemon(context, backend, false) { it.putDeviceConfig(namespace, key, value) }
+
+    suspend fun deleteDeviceConfig(context: Context, backend: Backend, namespace: String, key: String): Boolean =
+        callDaemon(context, backend, false) { it.deleteDeviceConfig(namespace, key) }
 
     suspend fun backupSystemPhoneData(
         context: Context,
@@ -351,20 +405,19 @@ object RevDaemonClient {
         excludeGlobs: List<String> = emptyList(),
         onProgress: (percent: Int, phase: String, item: String, done: Long, total: Long) -> Unit = { _, _, _, _, _ -> }
     ): JSONObject = withContext(Dispatchers.IO) {
-        val daemon = getOrBind(context, backend)
-            ?: return@withContext JSONObject().put("ok", false).put("code", "ERR_DAEMON_UNAVAILABLE")
-        val raw = if (includeGlobs.isEmpty() && excludeGlobs.isEmpty()) {
-            daemon.backupAppDataTree(
-                packageName, sourceDataDir, sourceDeDataDir, outArchivePath, excludeCache, passphrase, progressCallback(onProgress)
-            )
-        } else {
-            daemon.backupAppDataTreeFiltered(
-                packageName, sourceDataDir, sourceDeDataDir, outArchivePath, excludeCache,
-                includeGlobs.toTypedArray(), excludeGlobs.toTypedArray(),
-                passphrase, progressCallback(onProgress)
-            )
+        callDaemonJson(context, backend) { daemon ->
+            if (includeGlobs.isEmpty() && excludeGlobs.isEmpty()) {
+                daemon.backupAppDataTree(
+                    packageName, sourceDataDir, sourceDeDataDir, outArchivePath, excludeCache, passphrase, progressCallback(onProgress)
+                )
+            } else {
+                daemon.backupAppDataTreeFiltered(
+                    packageName, sourceDataDir, sourceDeDataDir, outArchivePath, excludeCache,
+                    includeGlobs.toTypedArray(), excludeGlobs.toTypedArray(),
+                    passphrase, progressCallback(onProgress)
+                )
+            }
         }
-        JSONObject(raw)
     }
 
     suspend fun backupAdbSubtree(
@@ -486,14 +539,12 @@ object RevDaemonClient {
         passphrase: String = "",
         onProgress: (percent: Int, phase: String, item: String, done: Long, total: Long) -> Unit = { _, _, _, _, _ -> }
     ): JSONObject = withContext(Dispatchers.IO) {
-        val daemon = getOrBind(context, backend)
-            ?: return@withContext JSONObject().put("ok", false).put("code", "ERR_DAEMON_UNAVAILABLE")
-        JSONObject(
+        callDaemonJson(context, backend) { daemon ->
             daemon.restoreAppDataTree(
                 packageName, archivePath, targetDataDir, targetDeDataDir,
                 targetUid, targetGid, cacheGid, restoreSelinux, cleanRestore, passphrase, progressCallback(onProgress)
             )
-        )
+        }
     }
 
     suspend fun unbind(context: Context) = bindMutex.withLock {

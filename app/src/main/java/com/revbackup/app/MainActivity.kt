@@ -65,6 +65,7 @@ private enum class ActiveSubScreen {
     ACTIVITY_LOG,
     TELEGRAM,
     STORAGE_LOCATION,
+    ADVANCED_SETTINGS,
     UPDATES_ABOUT
 }
 
@@ -345,6 +346,9 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
     ) { /* graceful handling */ }
 
     LaunchedEffect(Unit) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { com.revbackup.app.service.FgsTimeoutOverrideManager.revertIfActive(context) }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 context,
@@ -421,13 +425,14 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
         if (onboardingStep == 0) {
             GettingStartedScreen(
                 onGetStarted = { onboardingStep = 1 },
-                onSkip = { vm.completeOnboarding(if (overview.isRooted) "root" else "standard") }
+                onSkip = { vm.completeOnboarding("auto") }
             )
         } else {
             AccessModeVerificationScreen(
                 overview = overview,
                 shizukuStatus = shizukuStatus,
                 onRequestShizukuPermission = vm::requestShizukuPermission,
+                onSelectMode = vm::previewAccessMode,
                 onRecheck = {
                     vm.refreshAll()
                     vm.refreshShizukuStatus()
@@ -666,14 +671,16 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                             isRooted = overview.isRooted,
                             shizukuReady = shizukuStatus.permissionGranted,
                             destinations = cloudState.destinations,
+                            engineConfig = automateState.config,
+                            presets = uiPrefs.backupPresets,
                             unbackedCount = appsState.unbackedUserAppsCount,
                             updatedCount = appsState.updatedSinceBackupPackages.size,
                             backedUpCount = appsState.backedUpAppsCount,
                             missingBackedUpCount = appsState.notInstalledBackedUpCount,
                             onBack = { popSub() },
                             onOpenBackupAllApps = { handleHomeDestination(HomeDestination.BACKUP_ALL_APPS) },
-                            onRunQuickBackup = { scope, destId ->
-                                vm.startQuickAppActionBackup(scope, destId)
+                            onRunQuickBackup = { scope, destId, template ->
+                                vm.startQuickAppActionBackup(scope, destId, template)
                             },
                             onRunQuickRestore = { scope, fromCloud ->
                                 if (fromCloud) {
@@ -840,6 +847,26 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                                 vm.updateEngineConfig { it.copy(backupsDir = path) }
                             }
                         )
+                        ActiveSubScreen.ADVANCED_SETTINGS -> AdvancedSettingsScreen(
+                            overview = overview,
+                            config = automateState.config,
+                            mountsCount = systemState.sysMounts.size,
+                            binaryStatus = cloudState.binaryStatus,
+                            verifierHealth = automateState.verifierHealth,
+                            onBack = { popSub() },
+                            onOpenSysMount = { navigate(ActiveSubScreen.SYS_MOUNT) },
+                            onOpenAdbTree = { navigate(ActiveSubScreen.ADB) },
+                            onOpenDeviceBt = {
+                                toolInitialTab = 0
+                                specialFocus = SpecialFocusPreset.DEVICE_BT
+                                navigate(ActiveSubScreen.SPECIAL)
+                            },
+                            onOpenStoragePicker = { navigate(ActiveSubScreen.STORAGE_LOCATION) },
+                            onFetchCloudBinaries = vm::fetchCloudBinaries,
+                            onInstallGdriveCompanion = vm::installGdriveCompanion,
+                            onCleanVerifier = vm::cleanVerifierHealth,
+                            onVerifyAllBackups = vm::startVerifyAllBackups
+                        )
                         ActiveSubScreen.UPDATES_ABOUT -> UpdatesAboutScreen(
                             overview = overview,
                             verifierHealth = automateState.verifierHealth,
@@ -988,6 +1015,10 @@ when (tab) {
                                                         onDeleteGdriveBackup = vm::deleteGdriveBackup,
                                                         onOpenTelegram = { navigate(ActiveSubScreen.TELEGRAM) },
                                                         onOpenMigrate = { navigate(ActiveSubScreen.MIGRATE) },
+                                                        onOpenRestoreApps = {
+                                                            vm.enterAppsMode(AppsScreenMode.RESTORE_ALL_APPS)
+                                                            navigate(ActiveSubScreen.APPS)
+                                                        },
                                                         autoCloudUpload = uiPrefs.autoCloudUpload,
                                                         autoCloudWifiOnly = uiPrefs.autoCloudWifiOnly,
                                                         onToggleAutoCloudUpload = vm::setAutoCloudUpload,
@@ -1042,6 +1073,7 @@ when (tab) {
                                                         onOpenStoragePicker = { navigate(ActiveSubScreen.STORAGE_LOCATION) },
                                                         onOpenActivityLog = { navigate(ActiveSubScreen.ACTIVITY_LOG) },
                                                         onOpenSysMount = { navigate(ActiveSubScreen.SYS_MOUNT) },
+                                                        onOpenAdvancedSettings = { navigate(ActiveSubScreen.ADVANCED_SETTINGS) },
                                                         onOpenUpdatesAbout = { navigate(ActiveSubScreen.UPDATES_ABOUT) },
                                                         onOpenMessagesBackup = {
                                                             toolInitialTab = 0

@@ -15,8 +15,9 @@ import com.revbackup.core.installer.LocalPackageInstaller
 import com.revbackup.core.model.*
 import com.revbackup.core.phonedata.RevPhoneDataEngine
 import com.revbackup.core.crypto.RevVaultCrypto
+import com.revbackup.core.daemon.RevDaemonClient
 import com.revbackup.core.index.ScheduleNoticeEntity
-import com.revbackup.core.privilege.PrivilegeResolver
+import com.revbackup.core.privilege.PrivilegeManager
 import kotlinx.coroutines.flow.Flow
 import com.revbackup.core.privilege.RootShell
 import com.revbackup.core.privilege.ShizukuBridge
@@ -130,22 +131,27 @@ internal class RevEngineImpl(private val env: EngineEnvironment) : RevEngine, Re
     override fun observeProgress(): StateFlow<List<OperationProgress>> = tracker.activeOps
 
     override suspend fun capabilities(): RevResult<EngineCapabilities> = RevResult.catching {
-        val resolved = PrivilegeResolver.resolve(env.appContext)
-        val shizuku = resolved.shizukuStatus
-        val provider = resolved.provider
+        val prefs = runCatching { env.readHostPrefs() }.getOrNull()
+        if (prefs != null) PrivilegeManager.setPreferredMode(prefs.preferredAccessMode)
+        val state = PrivilegeManager.resolveState(env.appContext, forceRefresh = false, verifyDaemonPing = false)
+        val shizuku = state.shizukuStatus
+        val provider = PrivilegeManager.providerForState(env.appContext, state)
         EngineCapabilities(
-            privilegeMode = provider.mode,
-            isRooted = isRooted,
+            privilegeMode = state.activeMode,
+            isRooted = state.isRootActive,
             shizukuReady = shizuku.running && shizuku.permissionGranted,
             capabilities = provider.capabilities(),
-            rootBackendName = _overview.value.rootBackend.displayName
+            rootBackendName = state.rootBackend.displayName
         )
     }
 
     override suspend fun probeEnvironment(reattachOps: Boolean): RevResult<EnvironmentOverview> = RevResult.catching {
         withContext(Dispatchers.IO) {
-            val backend = RootShell.probeRootBackend()
-            val rooted = backend != RootBackend.NONE
+            val prefs = runCatching { env.readHostPrefs() }.getOrNull()
+            if (prefs != null) PrivilegeManager.setPreferredMode(prefs.preferredAccessMode)
+            val privState = PrivilegeManager.resolveState(env.appContext, forceRefresh = true, verifyDaemonPing = true)
+            val backend = privState.rootBackend
+            val rooted = privState.isRootActive
             val tools = RootShell.discoverTools(rooted)
             val backups = browser.listLocalBackups()
             val pathBackups = browser.listPathBackups()
@@ -158,8 +164,8 @@ internal class RevEngineImpl(private val env: EngineEnvironment) : RevEngine, Re
             val result = EnvironmentOverview(
                 rootBackend = backend,
                 isRooted = rooted,
-                rootBinaryDenied = RootShell.lastProbeSawDenied,
-                rootBinaryPath = RootShell.resolvedSuPath,
+                rootBinaryDenied = privState.rootBinaryDenied,
+                rootBinaryPath = privState.resolvedSuPath,
                 engineVersion = "RevCore 2.0.0",
                 abi = RootShell.primaryAbi(),
                 appsWithBackups = backups.map { it.packageName }.distinct().size,
@@ -188,7 +194,8 @@ internal class RevEngineImpl(private val env: EngineEnvironment) : RevEngine, Re
         val backupCounts = backups.groupBy { it.packageName }.mapValues { (_, list) ->
             list.size to list.maxByOrNull { it.createdAt }?.createdAt
         }
-        val installed = inspector.listInstalledApps(cfg.excludedPackages, backupCounts)
+        val cachedByPkg = runCatching { store.indexRepository.getCachedApps(userId).associateBy { it.packageName } }.getOrDefault(emptyMap())
+        val installed = inspector.listInstalledApps(cfg.excludedPackages, backupCounts, cachedByPkg)
         val installedPkgs = installed.map { it.packageName }.toSet()
         val uninstalledFromBackups = backups
             .filter { it.packageName !in installedPkgs }
@@ -219,9 +226,8 @@ internal class RevEngineImpl(private val env: EngineEnvironment) : RevEngine, Re
         RevResult.catching { listAppsInternal(userId) }
 
     override suspend fun plan(request: BackupPlanRequest): RevResult<BackupPlan> = RevResult.catching {
-        val resolved = PrivilegeResolver.resolve(env.appContext)
-        val shizuku = resolved.shizukuStatus
-        val provider = resolved.provider
+        val state = PrivilegeManager.resolveState(env.appContext, forceRefresh = false, verifyDaemonPing = false)
+        val provider = PrivilegeManager.providerForState(env.appContext, state)
         BackupPlanner.planAppBackup(request.app, request.requestedItems, provider, request.latestBackup)
     }
 
@@ -412,8 +418,8 @@ internal class RevEngineImpl(private val env: EngineEnvironment) : RevEngine, Re
     override suspend fun loadVolumes(): RevResult<List<StorageVolumeInfo>> =
         RevResult.catching { browser.listLocalVolumes() }
 
-    override suspend fun listDirectory(path: String): RevResult<Pair<String?, List<DirectoryEntry>>> =
-        RevResult.catching { browser.listLocalDirectory(path) }
+    override suspend fun listDirectory(path: String, includeHidden: Boolean): RevResult<Pair<String?, List<DirectoryEntry>>> =
+        RevResult.catching { browser.listLocalDirectory(path, includeHidden) }
 
     override suspend fun makeDirectory(parentPath: String, name: String): RevResult<String> = RevResult.catching {
         val dir = File(parentPath, name.trim())
@@ -423,6 +429,28 @@ internal class RevEngineImpl(private val env: EngineEnvironment) : RevEngine, Re
 
     override suspend fun loadPathBackups(): RevResult<List<PathBackupRecord>> =
         RevResult.catching { browser.listPathBackups() }
+
+    override suspend fun listFolderItems(): RevResult<List<com.revbackup.core.store.FolderItemSetup>> =
+        RevResult.catching { store.unifiedStore.listFolderItems() }
+
+    override suspend fun detectChangedPackages(
+        apps: List<AppEntry>,
+        backups: List<BackupRecord>,
+        checkDataDirs: Boolean
+    ): RevResult<Set<String>> = RevResult.catching {
+        withContext(Dispatchers.IO) {
+            val latestByPkg = backups.groupBy { it.packageName }
+                .mapValues { (_, list) -> list.maxByOrNull { it.createdAt } }
+            val backend = if (checkDataDirs && isRooted) RevDaemonClient.Backend.ROOT else null
+            apps.filter { app ->
+                app.isInstalled && !app.excluded && runCatching {
+                    val latest = latestByPkg[app.packageName] ?: return@runCatching false
+                    if (app.versionCode > latest.versionCode && latest.versionCode > 0L) return@runCatching true
+                    privilegedAppEngine.hasAppChangedSinceBackup(app, latest, app.userId, backend)
+                }.getOrDefault(false)
+            }.map { it.packageName }.toSet()
+        }
+    }
 
     override suspend fun runBackupHealthScan(
         apps: List<AppEntry>,

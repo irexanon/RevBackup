@@ -12,6 +12,11 @@ import com.revbackup.core.engine.RevVaultStore
 import com.revbackup.core.model.*
 import com.revbackup.core.privilege.RootShell
 import com.revbackup.core.security.RevSecurityGuards
+import com.revbackup.core.store.BackupKind
+import com.revbackup.core.store.PartStatus
+import com.revbackup.core.store.UnifiedBackupPart
+import com.revbackup.core.store.UnifiedManifest
+import com.revbackup.core.store.UnifiedManifestCodec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -197,27 +202,11 @@ class RevSystemManager(
     suspend fun measureAdbSubtree(path: String): Long =
         RevDaemonClient.measurePathBytes(context, RevDaemonClient.Backend.ROOT, path)
 
-    suspend fun loadAdbBackups(): List<AdbBackupRecord> = withContext(Dispatchers.IO) {
-        adbBackupsDir.listFiles()?.filter { it.isDirectory }?.mapNotNull { dir ->
-            val mf = File(dir, "manifest.json")
-            if (!mf.exists()) return@mapNotNull null
-            runCatching {
-                val o = JSONObject(mf.readText())
-                val pathsArr = o.optJSONArray("paths") ?: JSONArray()
-                val paths = (0 until pathsArr.length()).map { pathsArr.optString(it) }
-                AdbBackupRecord(
-                    ref = dir.absolutePath,
-                    createdAt = o.optString("created_at", ""),
-                    mode = o.optString("mode", "revcore"),
-                    paths = paths,
-                    encrypted = o.optBoolean("encrypted", false),
-                    sizeBytes = o.optLong("size_bytes", 0L)
-                )
-            }.getOrNull()
-        }?.sortedByDescending { it.createdAt }.orEmpty()
-    }
+    suspend fun loadAdbBackups(): List<AdbBackupRecord> =
+        localEngine.unifiedStore.listAdbBackups()
 
     suspend fun loadAdbBackupIndex(ref: String): List<String> = withContext(Dispatchers.IO) {
+        localEngine.unifiedStore.inspectBackup(ref)?.adbPaths?.takeIf { it.isNotEmpty() }?.let { return@withContext it }
         val mf = File(ref, "manifest.json")
         if (!mf.exists()) return@withContext emptyList()
         runCatching {
@@ -233,18 +222,17 @@ class RevSystemManager(
         onProgress: (Int, String, String) -> Unit
     ): Result<AdbBackupRecord> = withContext(Dispatchers.IO) {
         runCatching {
-            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).apply {
-                timeZone = TimeZone.getTimeZone("UTC")
-            }.format(Date())
-            val outDir = File(adbBackupsDir, "adb_$stamp").apply { mkdirs() }
+            val startMs = System.currentTimeMillis()
+            val outDir = localEngine.unifiedStore.allocateBackupDir(BackupKind.ADB, "adb")
             val effectivePass = if (encrypt) password.ifBlank { localEngine.readGlobalPassphrase() } else ""
             val useEnc = encrypt && effectivePass.isNotBlank()
             var totalSize = 0L
             val packedItems = JSONArray()
+            val parts = mutableListOf<UnifiedBackupPart>()
+            val validPaths = paths.map { it.trim() }.filter { it.startsWith("/data/adb") }
 
-            paths.forEachIndexed { idx, srcPath ->
-                val cleanSrc = srcPath.trim()
-                if (!cleanSrc.startsWith("/data/adb")) return@forEachIndexed
+            validPaths.forEachIndexed { idx, cleanSrc ->
+                val t0 = System.currentTimeMillis()
                 val slug = cleanSrc.removePrefix("/data/adb").trim('/').replace('/', '_').ifBlank { "adb_root" }
                 val archiveName = if (useEnc) "$slug.rvb2" else "$slug.tar.zst"
                 val outFile = File(outDir, archiveName)
@@ -255,7 +243,7 @@ class RevSystemManager(
                     outArchivePath = outFile.absolutePath,
                     passphrase = effectivePass
                 ) { pct, _, item, _, _ ->
-                    val overall = ((idx * 100) + pct) / paths.size.coerceAtLeast(1)
+                    val overall = ((idx * 100) + pct) / validPaths.size.coerceAtLeast(1)
                     onProgress(overall, "archiving", item)
                 }
                 if (res.optBoolean("ok", false) && outFile.exists()) {
@@ -266,28 +254,59 @@ class RevSystemManager(
                             .put("archive", archiveName)
                             .put("size", outFile.length())
                     )
+                    parts.add(
+                        UnifiedBackupPart(
+                            partId = slug,
+                            archiveFile = archiveName,
+                            sha256 = localEngine.sha256Public(outFile),
+                            sizeBytes = outFile.length(),
+                            status = PartStatus.SUCCESS,
+                            durationMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L),
+                            sourcePath = cleanSrc
+                        )
+                    )
+                } else {
+                    parts.add(
+                        UnifiedBackupPart(
+                            partId = slug,
+                            status = PartStatus.FAILED,
+                            errorCode = "ERR_ADB_PART",
+                            errorMessage = res.optString("message", "Failed to archive $cleanSrc"),
+                            durationMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L),
+                            sourcePath = cleanSrc
+                        )
+                    )
                 }
             }
 
-            val createdAt = localEngine.nowIso()
-            val manifest = JSONObject()
-                .put("engine", "revcore-adb")
-                .put("created_at", createdAt)
-                .put("mode", "revcore-zstd")
-                .put("encrypted", useEnc)
-                .put("size_bytes", totalSize)
-                .put("paths", JSONArray(paths))
-                .put("items", packedItems)
-            File(outDir, "manifest.json").writeText(manifest.toString(2))
+            if (parts.none { it.status == PartStatus.SUCCESS }) {
+                runCatching { outDir.deleteRecursively() }
+                val firstErr = parts.firstOrNull { it.status == PartStatus.FAILED }?.errorMessage.orEmpty()
+                error(firstErr.ifBlank { "ERR_ADB_BACKUP: No /data/adb subtrees could be archived." })
+            }
 
-            AdbBackupRecord(
-                ref = outDir.absolutePath,
-                createdAt = createdAt,
-                mode = "revcore-zstd",
-                paths = paths,
-                encrypted = useEnc,
-                sizeBytes = totalSize
+            val nowMs = System.currentTimeMillis()
+            val createdAt = UnifiedManifestCodec.formatMsToIso(nowMs)
+            val committed = localEngine.unifiedStore.commitBackup(
+                dir = outDir,
+                manifest = UnifiedManifest(
+                    backupId = outDir.name,
+                    ref = outDir.absolutePath,
+                    kind = BackupKind.ADB,
+                    scopeId = "adb",
+                    title = "/data/adb (${validPaths.size} paths)",
+                    createdAt = createdAt,
+                    createdAtMs = nowMs,
+                    mode = "revcore-zstd",
+                    compression = "zstd",
+                    encrypted = useEnc,
+                    sizeBytes = totalSize,
+                    parts = parts,
+                    adbPaths = validPaths
+                ),
+                extraRawFields = JSONObject().put("items", packedItems)
             )
+            committed.toAdbBackupRecord()
         }
     }
 
@@ -299,17 +318,33 @@ class RevSystemManager(
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val dir = File(ref)
-            val mf = JSONObject(File(dir, "manifest.json").readText())
-            val encrypted = mf.optBoolean("encrypted", false)
+            val unifiedMf = localEngine.unifiedStore.inspectBackup(ref, password)
+            val rawMf = JSONObject(File(dir, "manifest.json").readText())
+            val encrypted = unifiedMf?.encrypted ?: rawMf.optBoolean("encrypted", false)
             val effectivePass = if (encrypted) password.ifBlank { localEngine.readGlobalPassphrase() } else ""
-            val items = mf.optJSONArray("items") ?: JSONArray()
+
+            val targets: List<Pair<String, File>> = if (unifiedMf != null && unifiedMf.parts.any { it.sourcePath.isNotBlank() && it.archiveFile.isNotBlank() }) {
+                unifiedMf.parts
+                    .filter { it.status == PartStatus.SUCCESS && it.archiveFile.isNotBlank() && it.sourcePath.isNotBlank() }
+                    .map { it.sourcePath to File(dir, it.archiveFile) }
+            } else {
+                val items = rawMf.optJSONArray("items") ?: JSONArray()
+                buildList {
+                    for (i in 0 until items.length()) {
+                        val item = items.getJSONObject(i)
+                        add(item.optString("source_path") to File(dir, item.optString("archive")))
+                    }
+                }
+            }
+
             var restored = 0
-            for (i in 0 until items.length()) {
-                val item = items.getJSONObject(i)
-                val srcPath = item.optString("source_path")
-                if (paths.isNotEmpty() && srcPath !in paths) continue
-                val arc = File(dir, item.optString("archive"))
-                if (!arc.exists()) continue
+            val errors = mutableListOf<String>()
+            targets.forEach { (srcPath, arc) ->
+                if (paths.isNotEmpty() && srcPath !in paths) return@forEach
+                if (!arc.exists()) {
+                    errors += "$srcPath: archive missing"
+                    return@forEach
+                }
                 val res = RevDaemonClient.restoreAdbSubtree(
                     context = context,
                     backend = RevDaemonClient.Backend.ROOT,
@@ -320,8 +355,13 @@ class RevSystemManager(
                     onProgress(pct, "restoring", cur)
                 }
                 if (res.optBoolean("ok", false)) restored++
+                else errors += "$srcPath: ${res.optString("message", "restore failed")}"
             }
-            "Restored $restored /data/adb subtree(s) via RevCore"
+            if (restored == 0 && errors.isNotEmpty()) {
+                error("ERR_ADB_RESTORE: ${errors.joinToString("; ")}")
+            }
+            val issueSuffix = if (errors.isNotEmpty()) " (${errors.size} failed: ${errors.first()})" else ""
+            "Restored $restored /data/adb subtree(s) via RevCore$issueSuffix"
         }
     }
 

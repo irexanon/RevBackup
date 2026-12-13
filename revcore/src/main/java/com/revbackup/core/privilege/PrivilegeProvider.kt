@@ -213,13 +213,21 @@ object PrivilegeResolver {
         context: Context,
         forceStandard: Boolean = false
     ): ResolvedPrivilege {
-        val shizukuStatus = ShizukuBridge.probeStatus(context)
-        val rootBackend = if (forceStandard) RootBackend.NONE else RootShell.probeRootBackend()
-        return resolveFromProbe(
-            rootBackend = rootBackend,
-            shizukuStatus = shizukuStatus,
-            forceStandard = forceStandard,
-            context = context
+        if (forceStandard) {
+            val shizukuStatus = ShizukuBridge.probeStatus(context)
+            return resolveFromProbe(
+                rootBackend = RootBackend.NONE,
+                shizukuStatus = shizukuStatus,
+                forceStandard = true,
+                context = context
+            )
+        }
+        val state = PrivilegeManager.resolveState(context, forceRefresh = false, verifyDaemonPing = false)
+        return ResolvedPrivilege(
+            provider = PrivilegeManager.providerForState(context, state),
+            rootBackend = state.rootBackend,
+            shizukuStatus = state.shizukuStatus,
+            forcedStandard = state.preferredMode == PrivilegeAccessPreference.LOCAL
         )
     }
 }

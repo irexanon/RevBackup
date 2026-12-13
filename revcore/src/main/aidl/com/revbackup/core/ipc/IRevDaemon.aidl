@@ -97,6 +97,9 @@ interface IRevDaemon {
     boolean putSystemSetting(String namespace, String key, String value);
 
     boolean deleteSystemSetting(String namespace, String key);
+    String getDeviceConfig(String namespace, String key);
+    boolean putDeviceConfig(String namespace, String key, String value);
+    boolean deleteDeviceConfig(String namespace, String key);
 
     String backupSystemPhoneData(
         String category,

@@ -28,8 +28,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.revbackup.core.api.RevFormatters
 import com.revbackup.core.engine.FriendlyErrorTranslator
 import com.revbackup.core.model.OperationProgress
+import com.revbackup.core.model.OperationRunStatus
+import com.revbackup.core.model.PartOutcome
+import com.revbackup.core.model.PartOutcomeStatus
 import com.revbackup.app.ui.components.*
 import com.revbackup.app.ui.theme.LocalVaultColors
 
@@ -49,7 +53,12 @@ fun OperationProgressScreen(
     val runningCount = ops.count { !it.done }
     val primaryOp = ops.firstOrNull { !it.done } ?: ops.firstOrNull()
     val allDone = ops.isEmpty() || ops.all { it.done }
-    val allOk = ops.all { it.ok }
+    val anyFailed = ops.any { !it.ok || it.runStatus == OperationRunStatus.FAILED }
+    val anyWarnings = ops.any {
+        it.runStatus == OperationRunStatus.COMPLETED_WITH_ISSUES ||
+            it.partResults.any { p -> p.status == PartOutcomeStatus.FAILED }
+    }
+    val allOk = !anyFailed && !anyWarnings
 
     LaunchedEffect(allDone, allOk) {
         if (allDone && ops.isNotEmpty()) {
@@ -337,19 +346,23 @@ fun OperationProgressScreen(
                         ops.forEachIndexed { idx, op ->
                             val isCurrent = !op.done && op.opid == primaryOp.opid
                             val rowBg = if (isCurrent) cs.primaryContainer else cs.surfaceContainerHigh
+                            val opPartial = op.done && op.ok && op.runStatus == OperationRunStatus.COMPLETED_WITH_ISSUES
                             val (icon, iconBg, iconTint) = when {
+                                opPartial -> Triple(Icons.Rounded.WarningAmber, vault.warningContainer, vault.onWarningContainer)
                                 op.done && op.ok -> Triple(Icons.Rounded.Check, vault.verifiedContainer, vault.onVerifiedContainer)
                                 op.done -> Triple(Icons.Rounded.Close, vault.dangerContainer, vault.onDangerContainer)
                                 isCurrent -> Triple(Icons.Rounded.Sync, cs.primary, cs.onPrimary)
                                 else -> Triple(Icons.Rounded.Schedule, cs.surfaceContainerHighest, cs.onSurfaceVariant)
                             }
                             val statusText = when {
+                                opPartial -> "Issues"
                                 op.done && op.ok -> "Done"
                                 op.done -> "Failed"
                                 isCurrent -> "Running"
                                 else -> "Queued"
                             }
                             val statusCol = when {
+                                opPartial -> vault.warning
                                 op.done && op.ok -> vault.verified
                                 op.done -> vault.danger
                                 isCurrent -> cs.primary
@@ -378,26 +391,50 @@ fun OperationProgressScreen(
                 // Completed Summary View (backup_complete_summary/code.html — 64dp Scallop Hero + Connected Group)
                 item {
                     Spacer(Modifier.height(8.dp))
-                    val heroContainer = if (allOk) vault.verifiedContainer else vault.dangerContainer
-                    val heroOnContainer = if (allOk) vault.onVerifiedContainer else vault.onDangerContainer
-                    val badgeBg = if (allOk) vault.verified else vault.danger
-                    val badgeOn = if (allOk) vault.onVerified else vault.onDanger
+                    val heroContainer = when {
+                        anyFailed -> vault.dangerContainer
+                        anyWarnings -> vault.warningContainer
+                        else -> vault.verifiedContainer
+                    }
+                    val heroOnContainer = when {
+                        anyFailed -> vault.onDangerContainer
+                        anyWarnings -> vault.onWarningContainer
+                        else -> vault.onVerifiedContainer
+                    }
+                    val badgeBg = when {
+                        anyFailed -> vault.danger
+                        anyWarnings -> vault.warning
+                        else -> vault.verified
+                    }
+                    val badgeOn = when {
+                        anyFailed -> vault.onDanger
+                        anyWarnings -> vault.onWarningContainer
+                        else -> vault.onVerified
+                    }
                     val headline = when {
-                        !allOk -> "Completed with issues"
+                        anyFailed -> if (isRestoreOp) "Restore failed" else "Backup failed"
+                        anyWarnings -> "Completed with issues"
                         isRestoreOp -> "Restore complete"
                         isVerifyOp -> "Verification complete"
                         else -> "Backup complete"
                     }
-                    val totalFails = ops.sumOf { it.fails.values.sum() }
+                    val failedPartCount = ops.sumOf { op ->
+                        op.partResults.count { it.status == PartOutcomeStatus.FAILED }
+                    }
+                    val totalFails = ops.sumOf { it.fails.values.sum() } + failedPartCount
                     val failedOp = ops.firstOrNull { !it.ok }
+                    val firstWarnPart = ops.flatMap { it.partResults }
+                        .firstOrNull { it.status == PartOutcomeStatus.FAILED }
                     val summaryLine = primaryOp?.summaryDetail?.ifBlank { null }
-                        ?: if (allOk) {
-                            "${ops.size.coerceAtLeast(1)} task(s) finished safely"
-                        } else {
-                            FriendlyErrorTranslator.humanize(
+                        ?: when {
+                            anyFailed -> FriendlyErrorTranslator.humanize(
                                 failedOp?.errorCode.orEmpty(),
                                 failedOp?.errorMessage.orEmpty()
                             )
+                            anyWarnings -> firstWarnPart?.errorMessage?.ifBlank {
+                                "$failedPartCount part(s) reported warnings; remaining parts completed."
+                            } ?: "Some parts completed with warnings."
+                            else -> "${ops.size.coerceAtLeast(1)} task(s) finished safely"
                         }
                     val nextStepTip = if (!allOk && failedOp != null) {
                         FriendlyErrorTranslator.nextStepHint(failedOp.errorCode, failedOp.errorMessage)
@@ -433,7 +470,11 @@ fun OperationProgressScreen(
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             ExpressiveShapeBadge(
-                                icon = if (allOk) Icons.Rounded.Check else Icons.Rounded.ErrorOutline,
+                                icon = when {
+                                    anyFailed -> Icons.Rounded.ErrorOutline
+                                    anyWarnings -> Icons.Rounded.WarningAmber
+                                    else -> Icons.Rounded.Check
+                                },
                                 containerColor = badgeBg,
                                 iconTint = badgeOn,
                                 size = 70.dp,
@@ -521,32 +562,131 @@ fun OperationProgressScreen(
                                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
                             )
                             ops.forEachIndexed { idx, op ->
+                                val opFailed = !op.ok || op.runStatus == OperationRunStatus.FAILED
+                                val opWarn = !opFailed && (op.runStatus == OperationRunStatus.COMPLETED_WITH_ISSUES ||
+                                    op.partResults.any { it.status == PartOutcomeStatus.FAILED })
                                 val extra = op.summaryDetail.ifBlank {
-                                    if (!op.ok) FriendlyErrorTranslator.humanize(op.errorCode, op.errorMessage)
+                                    if (opFailed) FriendlyErrorTranslator.humanize(op.errorCode, op.errorMessage)
                                     else if (op.of > 0) "${op.n} of ${op.of} items"
                                     else "Verified archive"
                                 }
                                 val okPillLabel = when {
+                                    opFailed -> "Failed"
+                                    opWarn -> "Partial"
                                     op.type.contains("restore", ignoreCase = true) -> "Restored"
                                     op.type.contains("verify", ignoreCase = true) -> "Verified"
                                     op.type.contains("import", ignoreCase = true) -> "Imported"
                                     else -> "Saved"
                                 }
+                                val rowIcon = when {
+                                    opFailed -> Icons.Rounded.ErrorOutline
+                                    opWarn -> Icons.Rounded.WarningAmber
+                                    else -> Icons.Rounded.CheckCircle
+                                }
+                                val rowBg = when {
+                                    opFailed -> vault.dangerContainer
+                                    opWarn -> vault.warningContainer
+                                    else -> vault.verifiedContainer
+                                }
+                                val rowInk = when {
+                                    opFailed -> vault.onDangerContainer
+                                    opWarn -> vault.onWarningContainer
+                                    else -> vault.onVerifiedContainer
+                                }
                                 ConnectedGroupItem(
                                     title = op.title,
                                     subtitle = extra,
-                                    icon = if (op.ok) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
-                                    iconBg = if (op.ok) vault.verifiedContainer else vault.dangerContainer,
-                                    iconTint = if (op.ok) vault.onVerifiedContainer else vault.onDangerContainer,
+                                    icon = rowIcon,
+                                    iconBg = rowBg,
+                                    iconTint = rowInk,
                                     position = groupPositionFor(idx, ops.size),
                                     trailing = {
                                         StatusPill(
-                                            text = if (op.ok) okPillLabel else "Failed",
-                                            color = if (op.ok) vault.onVerifiedContainer else vault.onDangerContainer,
-                                            containerColor = if (op.ok) vault.verifiedContainer else vault.dangerContainer
+                                            text = okPillLabel,
+                                            color = rowInk,
+                                            containerColor = rowBg
                                         )
                                     }
                                 )
+                                if (op.partResults.isNotEmpty()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(18.dp),
+                                        color = cs.surfaceContainerHigh,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 4.dp, bottom = 6.dp)
+                                            .testTag("operation_parts_breakdown")
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Text(
+                                                text = "Per-part results (${op.partResults.size})",
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                color = cs.onSurface
+                                            )
+                                            op.partResults.forEach { part ->
+                                                val (pLabel, pFg, pBg) = when (part.status) {
+                                                    PartOutcomeStatus.SUCCESS -> Triple("OK", vault.onVerifiedContainer, vault.verifiedContainer)
+                                                    PartOutcomeStatus.SKIPPED -> Triple("Skipped", cs.onSurfaceVariant, cs.surfaceContainerHighest)
+                                                    PartOutcomeStatus.FAILED -> Triple("Failed", vault.onDangerContainer, vault.dangerContainer)
+                                                }
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                                        val partName = part.label.ifBlank { part.partId.replace('_', ' ').replaceFirstChar { it.uppercase() } }
+                                                        val metrics = buildString {
+                                                            if (part.bytesProcessed > 0L) append(RevFormatters.formatBytes(part.bytesProcessed))
+                                                            if (part.durationMs > 0L) {
+                                                                if (isNotEmpty()) append(" · ")
+                                                                append("${part.durationMs} ms")
+                                                            }
+                                                            if (part.errorMessage.isNotBlank()) {
+                                                                if (isNotEmpty()) append(" · ")
+                                                                append(part.errorMessage)
+                                                            } else if (part.errorCode.isNotBlank()) {
+                                                                if (isNotEmpty()) append(" · ")
+                                                                append(part.errorCode)
+                                                            }
+                                                        }
+                                                        Text(
+                                                            text = partName,
+                                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                                            color = cs.onSurface
+                                                        )
+                                                        if (metrics.isNotBlank()) {
+                                                            Text(
+                                                                text = metrics,
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = cs.onSurfaceVariant,
+                                                                maxLines = 2,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                    }
+                                                    Spacer(Modifier.width(8.dp))
+                                                    StatusPill(text = pLabel, color = pFg, containerColor = pBg)
+                                                }
+                                            }
+                                            if (op.timingSpans.isNotEmpty()) {
+                                                val spanLine = op.timingSpans.entries.joinToString(" · ") { (k, ms) ->
+                                                    "${k.replace('_', ' ')} ${ms}ms"
+                                                }
+                                                Text(
+                                                    text = "Timings: $spanLine",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = cs.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

@@ -5,7 +5,10 @@ import java.util.UUID
 
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
+import androidx.core.content.ContextCompat
 import android.os.Build
 import com.revbackup.core.api.EngineEnvironment
 import com.revbackup.core.api.RevResult
@@ -339,6 +342,23 @@ internal class RevScheduleRunner(
                     isRooted = isRooted,
                     onProgress = { _, _, _ -> }
                 )
+                if ("messages" in cats) {
+                    val hasSmsPerm = ContextCompat.checkSelfPermission(
+                        env.appContext,
+                        Manifest.permission.READ_SMS
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (!hasSmsPerm) {
+                        env.foregroundBridge.onScheduleNotice(
+                            "Scheduled messages backup incomplete",
+                            "Grant SMS permission in RevBackup so scheduled jobs can back up messages."
+                        )
+                    } else if (prefs.messagesIncludeRcs && !isRooted) {
+                        env.foregroundBridge.onScheduleNotice(
+                            "SMS backed up (RCS skipped)",
+                            "Standard SMS/MMS backed up. Root mode is needed for RCS database backup."
+                        )
+                    }
+                }
                 res.onSuccess { rec ->
                     if (uploadTarget != null) {
                         cloudCoordinator.uploadDirToDestination(uploadTarget.first, uploadTarget.second, "_special", File(rec.ref))

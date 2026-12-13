@@ -27,7 +27,7 @@ data class UiPreferences(
     val amoledBlack: Boolean = false,
     val notificationSounds: Boolean = true,
     val onboardingCompleted: Boolean = false,
-    val preferredAccessMode: String = "root", // "root" | "standard"
+    val preferredAccessMode: String = "auto", // "auto" | "local" | "root" | "shizuku"
     val showSystemAppsByDefault: Boolean = false,
     val customSafTreeUri: String = "",
     val susfsHintDismissed: Boolean = false,
@@ -115,7 +115,7 @@ class AppPreferencesRepository(private val context: Context) {
             amoledBlack = prefs[Keys.AMOLED_BLACK] ?: false,
             notificationSounds = prefs[Keys.NOTIFICATION_SOUNDS] ?: true,
             onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
-            preferredAccessMode = prefs[Keys.PREFERRED_ACCESS_MODE] ?: "root",
+            preferredAccessMode = normalizeAccessMode(prefs[Keys.PREFERRED_ACCESS_MODE]),
             showSystemAppsByDefault = prefs[Keys.SHOW_SYSTEM_APPS] ?: false,
             customSafTreeUri = prefs[Keys.SAF_TREE_URI] ?: "",
             susfsHintDismissed = prefs[Keys.SUSFS_HINT_DISMISSED] ?: false,
@@ -163,10 +163,19 @@ class AppPreferencesRepository(private val context: Context) {
         context.revBackupDataStore.edit { it[Keys.NOTIFICATION_SOUNDS] = enabled }
     }
 
+    private fun normalizeAccessMode(raw: String?): String = when (raw?.trim()?.lowercase()) {
+        "standard", "local" -> "local"
+        "root" -> "root"
+        "shizuku" -> "shizuku"
+        "auto", null, "" -> "auto"
+        else -> "auto"
+    }
+
     suspend fun completeOnboarding(accessMode: String) {
+        val norm = normalizeAccessMode(accessMode)
         context.revBackupDataStore.edit {
             it[Keys.ONBOARDING_COMPLETED] = true
-            it[Keys.PREFERRED_ACCESS_MODE] = accessMode
+            it[Keys.PREFERRED_ACCESS_MODE] = norm
         }
     }
 

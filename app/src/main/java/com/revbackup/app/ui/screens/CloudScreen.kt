@@ -60,6 +60,7 @@ fun CloudScreen(
     onDeleteGdriveBackup: (GdriveBackupEntry) -> Unit,
     onOpenTelegram: () -> Unit,
     onOpenMigrate: () -> Unit,
+    onOpenRestoreApps: () -> Unit = {},
     autoCloudUpload: Boolean = false,
     autoCloudWifiOnly: Boolean = true,
     onToggleAutoCloudUpload: (Boolean) -> Unit = {},
@@ -225,13 +226,13 @@ fun CloudScreen(
                                         modifier = Modifier
                                             .size(44.dp)
                                             .clip(RoundedCornerShape(12.dp))
-                                            .background(cs.primary.copy(alpha = 0.14f)),
+                                            .background(cs.primaryContainer),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
                                             imageVector = destinationIcon(primaryCloud.type),
                                             contentDescription = null,
-                                            tint = cs.primary,
+                                            tint = cs.onPrimaryContainer,
                                             modifier = Modifier.size(22.dp)
                                         )
                                     }
@@ -405,13 +406,29 @@ fun CloudScreen(
                                         )
                                     }
                                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text(
-                                            text = dest.name,
-                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = cs.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = dest.name,
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = cs.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            val liveStatus = state.destinationTestStatus[dest.id]
+                                            val statusLower = (liveStatus?.second ?: dest.lastTestStatus).lowercase()
+                                            val (stLabel, stFg, stBg) = when {
+                                                liveStatus?.first == true || statusLower.contains("ok") || statusLower.contains("ready") || statusLower.contains("connected") ->
+                                                    Triple("Connected", vault.onVerifiedContainer, vault.verifiedContainer)
+                                                liveStatus?.first == false || statusLower.contains("fail") || statusLower.contains("error") ->
+                                                    Triple("Failed", vault.onDangerContainer, vault.dangerContainer)
+                                                else -> Triple("Ready", cs.onSecondaryContainer, cs.secondaryContainer)
+                                            }
+                                            StatusPill(text = stLabel, color = stFg, containerColor = stBg)
+                                        }
                                         Text(
                                             text = "${destinationFriendlyType(dest.type)} · ${dest.pathOrRemote.ifBlank { dest.host }}",
                                             style = MaterialTheme.typography.bodySmall,
@@ -419,9 +436,10 @@ fun CloudScreen(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        if (dest.lastTestStatus.isNotBlank()) {
+                                        val detailText = state.destinationTestStatus[dest.id]?.second ?: dest.lastTestStatus
+                                        if (detailText.isNotBlank()) {
                                             Text(
-                                                text = dest.lastTestStatus,
+                                                text = detailText,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = cs.primary,
                                                 maxLines = 1,
@@ -681,11 +699,23 @@ fun CloudScreen(
                                 icon = Icons.Rounded.CloudDownload,
                                 iconTint = vault.tintCloud,
                                 trailing = {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        TextButton(
-                                            onClick = { onPullRcloneBackup(entry.destId, entry.rref) },
-                                            modifier = Modifier.minimumInteractiveComponentSize()
-                                        ) { Text("Download") }
+                                    val isDownloading = state.downloadingCloudRrefs.contains(entry.rref)
+                                    val isDownloaded = state.downloadedCloudRrefs.contains(entry.rref)
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        if (isDownloaded) {
+                                            SwiftTonalPillButton(
+                                                text = "Restore now",
+                                                tint = cs.onPrimary,
+                                                containerColor = cs.primary,
+                                                onClick = onOpenRestoreApps
+                                            )
+                                        } else {
+                                            TextButton(
+                                                enabled = !isDownloading,
+                                                onClick = { onPullRcloneBackup(entry.destId, entry.rref) },
+                                                modifier = Modifier.minimumInteractiveComponentSize()
+                                            ) { Text(if (isDownloading) "Downloading…" else "Download") }
+                                        }
                                         IconButton(
                                             onClick = { pendingDeleteRcloneEntry = entry },
                                             modifier = Modifier.minimumInteractiveComponentSize()
@@ -717,11 +747,23 @@ fun CloudScreen(
                                 icon = Icons.Rounded.AddToDrive,
                                 iconTint = vault.tintCloud,
                                 trailing = {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        TextButton(
-                                            onClick = { onPullGdriveBackup(entry) },
-                                            modifier = Modifier.minimumInteractiveComponentSize()
-                                        ) { Text("Download") }
+                                    val isDownloading = state.downloadingCloudRrefs.contains(entry.rref)
+                                    val isDownloaded = state.downloadedCloudRrefs.contains(entry.rref)
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        if (isDownloaded) {
+                                            SwiftTonalPillButton(
+                                                text = "Restore now",
+                                                tint = cs.onPrimary,
+                                                containerColor = cs.primary,
+                                                onClick = onOpenRestoreApps
+                                            )
+                                        } else {
+                                            TextButton(
+                                                enabled = !isDownloading,
+                                                onClick = { onPullGdriveBackup(entry) },
+                                                modifier = Modifier.minimumInteractiveComponentSize()
+                                            ) { Text(if (isDownloading) "Downloading…" else "Download") }
+                                        }
                                         IconButton(
                                             onClick = { pendingDeleteGdriveEntry = entry },
                                             modifier = Modifier.minimumInteractiveComponentSize()
@@ -762,20 +804,7 @@ fun CloudScreen(
                 }
             }
 
-            // Cloud Engines Status Card (Rooted)
-            if (isRooted) {
-                item {
-                    var showEngines by rememberSaveable { mutableStateOf(false) }
-                    TextButton(onClick = { showEngines = !showEngines }) {
-                        Text(if (showEngines) "Hide advanced cloud engines" else "Advanced: cloud engines (rclone / restic)")
-                    }
-                    if (showEngines) CloudEnginesCard(
-                        status = state.binaryStatus,
-                        onFetchCloudBinaries = onFetchCloudBinaries,
-                        onInstallGdriveCompanion = onInstallGdriveCompanion
-                    )
-                }
-            }
+            // Advanced CLI engines (rclone / restic) live cleanly under Settings -> Advanced settings.
         }
     }
 

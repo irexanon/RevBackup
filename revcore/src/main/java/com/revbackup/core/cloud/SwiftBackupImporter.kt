@@ -1,6 +1,12 @@
 package com.revbackup.core.cloud
 
 import com.revbackup.core.archive.ArchiveCodecEngine
+import com.revbackup.core.store.BackupKind
+import com.revbackup.core.store.PartStatus
+import com.revbackup.core.store.UnifiedBackupPart
+import com.revbackup.core.store.UnifiedManifest
+import com.revbackup.core.store.UnifiedManifestCodec
+import com.revbackup.core.store.UnifiedPhoneDataMeta
 import com.revbackup.core.privilege.RootShell
 
 import com.revbackup.core.installer.ApkBundleImporter
@@ -390,13 +396,13 @@ class SwiftBackupImporter(
         }
     }
 
-    private fun createImportSpecialBundle(
+    private suspend fun createImportSpecialBundle(
         category: String,
         textFiles: Map<String, String>,
         rawWallpaper: File? = null
     ): File {
-        val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val outDir = File(phoneDataEngine.specialBackupsRoot, "swift_${category}_$ts").apply { mkdirs() }
+        val startMs = System.currentTimeMillis()
+        val outDir = engine.unifiedStore.allocateBackupDir(BackupKind.PHONE_DATA, "swift_$category")
         val zipFile = File(outDir, "special.zip")
         java.util.zip.ZipOutputStream(zipFile.outputStream().buffered()).use { zos ->
             textFiles.forEach { (name, content) ->
@@ -410,18 +416,40 @@ class SwiftBackupImporter(
                 zos.closeEntry()
             }
         }
-        val manifest = JSONObject().apply {
-            put("format_version", 2)
-            put("engine", "revbackup-swift-import")
-            put("created_at", engine.nowIso())
-            put("categories", JSONArray(listOf(category)))
-            put("archive_file", zipFile.name)
-            put("sha256", engine.sha256Public(zipFile))
-            put("size_bytes", zipFile.length())
-            put("encrypted", false)
-            put("portable", true)
-        }
-        File(outDir, "manifest.json").writeText(manifest.toString(2))
+        val nowMs = System.currentTimeMillis()
+        val created = UnifiedManifestCodec.formatMsToIso(nowMs)
+        val sha = engine.sha256Public(zipFile)
+        engine.unifiedStore.commitBackup(
+            dir = outDir,
+            manifest = UnifiedManifest(
+                backupId = outDir.name,
+                ref = outDir.absolutePath,
+                kind = BackupKind.PHONE_DATA,
+                scopeId = category,
+                title = "Swift Import ($category)",
+                createdAt = created,
+                createdAtMs = nowMs,
+                mode = "swift-import",
+                compression = "zip-deflate",
+                encrypted = false,
+                sizeBytes = zipFile.length(),
+                parts = listOf(
+                    UnifiedBackupPart(
+                        partId = category,
+                        archiveFile = zipFile.name,
+                        sha256 = sha,
+                        sizeBytes = zipFile.length(),
+                        status = PartStatus.SUCCESS,
+                        durationMs = (nowMs - startMs).coerceAtLeast(1L)
+                    )
+                ),
+                phoneDataMeta = UnifiedPhoneDataMeta(
+                    categories = listOf(category),
+                    portableJson = true
+                )
+            ),
+            extraRawFields = JSONObject().put("engine", "revbackup-swift-import")
+        )
         return outDir
     }
 

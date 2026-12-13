@@ -42,7 +42,8 @@ class RevAppInspectorEngine(
 
     suspend fun listInstalledApps(
         excludedPackages: Set<String>,
-        backupCounts: Map<String, Pair<Int, String?>>
+        backupCounts: Map<String, Pair<Int, String?>>,
+        cachedAppsByPkg: Map<String, AppEntry> = emptyMap()
     ): List<AppEntry> = withContext(Dispatchers.IO) {
         val pm = store.env.packageManager
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -71,6 +72,9 @@ class RevAppInspectorEngine(
             val installer = resolveInstallerPackage(pm, pkgInfo.packageName)
             val sharedLibs = appInfo.sharedLibraryFiles?.toList().orEmpty()
             val backupMeta = backupCounts[pkgInfo.packageName]
+            val lastUpdateMs = pkgInfo.lastUpdateTime
+            val cached = cachedAppsByPkg[pkgInfo.packageName]
+            val keepCachedSizes = cached != null && cached.lastUpdateTimeMs == lastUpdateMs && lastUpdateMs > 0L
 
             AppEntry(
                 packageName = pkgInfo.packageName,
@@ -89,7 +93,11 @@ class RevAppInspectorEngine(
                 latestBackupAt = backupMeta?.second,
                 sourceDir = appInfo.sourceDir.orEmpty(),
                 splitSourceDirs = splitDirs,
-                sharedLibs = sharedLibs
+                sharedLibs = sharedLibs,
+                dataSizeBytes = if (keepCachedSizes) cached.dataSizeBytes else 0L,
+                externalSizeBytes = if (keepCachedSizes) cached.externalSizeBytes else 0L,
+                obbSizeBytes = if (keepCachedSizes) cached.obbSizeBytes else 0L,
+                lastUpdateTimeMs = lastUpdateMs
             )
         }.sortedWith(compareBy<AppEntry> { it.isSystem }.thenBy { it.label.lowercase(Locale.US) })
     }

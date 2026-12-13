@@ -3,14 +3,14 @@ package com.revbackup.core.engine
 import android.content.Context
 import android.os.Build
 import android.os.Environment
-import com.revbackup.core.privilege.RootShell
-import java.util.Locale
-import com.revbackup.core.crypto.RevRecoveryKit
-import com.revbackup.core.crypto.RevSealedMetadata
-import com.revbackup.core.crypto.RevVaultCrypto
 import com.revbackup.core.api.RevFormatters
+import com.revbackup.core.archive.RevArchiveEngine
+import com.revbackup.core.crypto.RevRecoveryKit
+import com.revbackup.core.crypto.RevVaultCrypto
 import com.revbackup.core.model.*
+import com.revbackup.core.privilege.RootShell
 import com.revbackup.core.privilege.SecurityValidators
+import com.revbackup.core.store.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -20,33 +20,32 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 /**
- * Vault browsing, metadata notes/pinning, export-as-zip, folder backup/restore,
- * storage volumes, and encrypted config export/import.
+ * Local vault listing, snapshot inspection/locking/noting, folder browsing,
+ * path backups, and encrypted config export/import — backed by [UnifiedBackupStore].
  */
 class RevVaultBrowserEngine(private val store: RevVaultStore) {
     private val context: Context get() = store.context
     private val backupsRoot: File get() = store.backupsRoot
-    private val pathBackupsRoot: File get() = store.pathBackupsRoot
     private val configExportsDir: File get() = store.configExportsDir
     private val stateDir: File get() = store.stateDir
     private val configFile: File get() = store.configFile
     private val destsFile: File get() = store.destsFile
     private val remotesFile: File get() = store.remotesFile
     private val schedulesFile: File get() = store.schedulesFile
-    private fun allBackupRoots(): List<File> = store.allBackupRoots()
+    private val unified: UnifiedBackupStore get() = store.unifiedStore
+
     private fun nowIso(): String = store.nowIso()
     private fun stampNow(): String = store.stampNow
-    private fun getStorageStats(dir: File = backupsRoot): Pair<Long, Long> = store.getStorageStats(dir)
     private fun calculateDirectorySize(dir: File): Long = store.calculateDirectorySize(dir)
     private fun encryptFileAesGcm(input: File, out: File, pass: String) = store.encryptFileAesGcmPublic(input, out, pass)
     private fun decryptFileAesGcm(input: File, out: File, pass: String) = store.decryptFileAesGcmPublic(input, out, pass)
     private fun sha256OfFile(f: File): String = store.sha256Public(f)
-    private fun deleteBackup(ref: String): Boolean = runCatching { File(ref).deleteRecursively() }.getOrDefault(false)
     private suspend fun appendAudit(op: String, target: String, status: String, detail: String, code: String = "") =
         store.appendAudit(op, target, status, detail, code)
 
@@ -70,192 +69,47 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
         }
     }
 
-
-    suspend fun listLocalBackups(packageFilter: String? = null): List<BackupRecord> = withContext(Dispatchers.IO) {
-        val result = mutableListOf<BackupRecord>()
-        val seenRefs = HashSet<String>()
-        for (root in allBackupRoots()) {
-            val pkgDirs = root.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") }.orEmpty()
-            for (pkgDir in pkgDirs) {
-                if (packageFilter != null && pkgDir.name != packageFilter) continue
-                val instances = pkgDir.listFiles()?.filter { it.isDirectory }.orEmpty()
-                for (inst in instances) {
-                    if (!seenRefs.add(inst.absolutePath)) continue
-                    val manifestFile = File(inst, "manifest.json")
-                    if (!manifestFile.exists()) continue
-                runCatching {
-                    val m = JSONObject(manifestFile.readText())
-                    val sidecar = File(inst, "note.json")
-                    val sideObj = if (sidecar.exists()) runCatching { JSONObject(sidecar.readText()) }.getOrNull() else null
-                    val note = sideObj?.optString("note", m.optString("note", "")) ?: m.optString("note", "")
-                    val tagsArr = sideObj?.optJSONArray("tags") ?: m.optJSONArray("tags")
-                    val tags = buildList {
-                        if (tagsArr != null) {
-                            for (i in 0 until tagsArr.length()) add(tagsArr.optString(i))
-                        }
-                    }
-                    val itemsArr = m.optJSONArray("items")
-                    val items = buildList {
-                        if (itemsArr != null) {
-                            for (i in 0 until itemsArr.length()) add(itemsArr.optString(i))
-                        } else add("apk")
-                    }
-                    result.add(
-                        BackupRecord(
-                            ref = inst.absolutePath,
-                            packageName = m.optString("package", pkgDir.name),
-                            label = m.optString("label", "").ifBlank { pkgDir.name },
-                            versionName = m.optString("versionName", "1.0"),
-                            versionCode = m.optLong("versionCode", 1L),
-                            createdAt = m.optString("created_at", ""),
-                            mode = m.optString("mode", "full"),
-                            compression = m.optString("compression", "gzip"),
-                            sizeBytes = m.optLong("size_bytes", calculateDirectorySize(inst)),
-                            note = note,
-                            tags = tags,
-                            encrypted = m.optBoolean("encrypted", false),
-                            locked = File(inst, ".protectedBackup").exists() || File(inst, ".locked").exists() || m.optBoolean("locked", false),
-                            verified = true,
-                            items = items,
-                            pinned = File(inst, ".pinned").exists(),
-                            dest = m.optString("dest", "local"),
-                            userId = m.optInt("user", 0)
-                        )
-                    )
-                }
-            }
-            }
-        }
-        val sorted = result.sortedByDescending { it.createdAt }
-        if (packageFilter == null) {
-            runCatching { store.indexRepository.syncSnapshots(sorted) }
-        }
-        sorted
-    }
+    suspend fun listLocalBackups(packageFilter: String? = null): List<BackupRecord> =
+        unified.listAppBackups(packageFilter)
 
     suspend fun listCachedBackups(packageFilter: String? = null): List<BackupRecord> = withContext(Dispatchers.IO) {
         runCatching { store.indexRepository.getCachedSnapshots(packageFilter) }.getOrDefault(emptyList())
     }
 
-    suspend fun setBackupPinned(ref: String, pinned: Boolean): Boolean = withContext(Dispatchers.IO) {
-        val dir = File(ref)
-        val inRoot = allBackupRoots().any { root ->
-            runCatching { dir.canonicalPath.startsWith(root.canonicalPath) }.getOrDefault(false)
-        }
-        if (!dir.exists() || !inRoot) return@withContext false
-        val marker = File(dir, ".pinned")
-        if (pinned) marker.writeText("") else marker.delete()
-        runCatching { listLocalBackups(dir.parentFile?.name).firstOrNull { it.ref == dir.absolutePath }?.let { store.indexRepository.upsertSnapshot(it) } }
-        appendAudit("pin-set", dir.parentFile?.name ?: dir.name, "ok", if (pinned) "Pinned backup" else "Unpinned backup", "ERR_NONE")
-        true
-    }
+    suspend fun setBackupPinned(ref: String, pinned: Boolean): Boolean =
+        unified.setPinned(ref, pinned)
 
-    suspend fun setBackupLocked(ref: String, locked: Boolean): Boolean = withContext(Dispatchers.IO) {
-        val dir = File(ref)
-        val inRoot = allBackupRoots().any { root ->
-            runCatching { dir.canonicalPath.startsWith(root.canonicalPath) }.getOrDefault(false)
-        }
-        if (!dir.exists() || !inRoot) return@withContext false
-        val marker = File(dir, ".protectedBackup")
-        val legacyMarker = File(dir, ".locked")
-        if (locked) {
-            marker.writeText("locked=${nowIso()}\n")
-        } else {
-            marker.delete()
-            legacyMarker.delete()
-        }
-        runCatching { listLocalBackups(dir.parentFile?.name).firstOrNull { it.ref == dir.absolutePath }?.let { store.indexRepository.upsertSnapshot(it) } }
-        appendAudit("lock-set", dir.parentFile?.name ?: dir.name, "ok", if (locked) "Locked snapshot against deletion/pruning" else "Unlocked snapshot", "ERR_NONE")
-        true
-    }
+    suspend fun setBackupLocked(ref: String, locked: Boolean): Boolean =
+        unified.setLocked(ref, locked)
 
-    suspend fun getLocalBackupDetailInfo(ref: String, passphrase: String = ""): BackupDetailInfo? = withContext(Dispatchers.IO) {
-        val dir = File(ref)
-        val mf = File(dir, "manifest.json")
-        if (!mf.exists()) return@withContext null
-        runCatching {
-            val rawM = JSONObject(mf.readText())
-            val pkgName = rawM.optString("package", dir.parentFile?.name ?: dir.name)
-            val effectivePass = passphrase.ifBlank { store.resolvePassphrase(pkgName) }
-            val (m, isUnlocked) = RevSealedMetadata.unsealManifest(dir, rawM, effectivePass, strict = false)
-            val arcName = m.optString("archive_file", "apk.zip")
-            val arcFile = File(dir, arcName)
-            val enc = m.optBoolean("encrypted", false)
-            val metaArr = m.optJSONArray("items_meta")
-            val itemInfos = if (metaArr != null && metaArr.length() > 0) {
-                (0 until metaArr.length()).map { idx ->
-                    val io = metaArr.getJSONObject(idx)
-                    val f = File(dir, io.optString("archive"))
-                    BackupDetailItemInfo(
-                        type = io.optString("type", "apk"),
-                        archive = io.optString("archive", arcName),
-                        sha256 = io.optString("sha256", ""),
-                        sizeBytes = if (f.exists()) f.length() else io.optLong("size", 0L)
-                    )
-                }
-            } else {
-                listOf(
-                    BackupDetailItemInfo(
-                        type = "apk",
-                        archive = arcName,
-                        sha256 = m.optString("sha256", ""),
-                        sizeBytes = if (arcFile.exists()) arcFile.length() else m.optLong("size_bytes", 0L)
-                    )
-                )
-            }
-            val grantedCount = m.optJSONArray("granted_permissions")?.length() ?: 0
-            BackupDetailInfo(
-                ref = dir.absolutePath,
-                createdAt = m.optString("created_at", ""),
-                mode = m.optString("mode", "full"),
-                userId = m.optInt("user", 0),
-                sizeBytes = m.optLong("size_bytes", calculateDirectorySize(dir)),
-                packageName = m.optString("package", dir.parentFile?.name ?: dir.name),
-                label = m.optString("label", "").ifBlank { dir.parentFile?.name ?: dir.name },
-                versionName = m.optString("versionName", "1.0"),
-                versionCode = m.optLong("versionCode", 1L),
-                deviceSdk = Build.VERSION.SDK_INT,
-                deviceAbi = RootShell.primaryAbi(),
-                deviceRoot = "Standard Mode",
-                items = itemInfos,
-                grantedPermsCount = grantedCount,
-                encrypted = enc,
-                locked = File(dir, ".protectedBackup").exists() || File(dir, ".locked").exists() || m.optBoolean("locked", false),
-                unlocked = isUnlocked,
-                hasAccessibilityService = (m.optJSONArray("accessibility_services")?.length() ?: 0) > 0,
-                hasNotificationListener = (m.optJSONArray("notification_listeners")?.length() ?: 0) > 0,
-                hasNotificationPolicyXml = m.optString("notification_policy_xml", "").isNotBlank(),
-                sharedLibs = buildList {
-                    m.optJSONArray("shared_libs")?.let { a -> for (idx in 0 until a.length()) add(a.optString(idx)) }
-                }
+    suspend fun getLocalBackupDetailInfo(ref: String, passphrase: String = ""): BackupDetailInfo? =
+        withContext(Dispatchers.IO) {
+            val mf = unified.inspectBackup(ref, passphrase) ?: return@withContext null
+            val effectivePass = passphrase.ifBlank { store.resolvePassphrase(mf.scopeId) }
+            val resolved = if (effectivePass != passphrase) unified.inspectBackup(ref, effectivePass) ?: mf else mf
+            val info = resolved.toBackupDetailInfo(
+                unlocked = !resolved.encrypted || effectivePass.isNotBlank() ||
+                    !File(ref, com.revbackup.core.crypto.RevSealedMetadata.SEALED_META_FILE).exists()
             )
-        }.getOrNull()
-    }
-
-    suspend fun updateBackupNote(ref: String, note: String, tags: List<String>): Boolean = withContext(Dispatchers.IO) {
-        val dir = File(ref)
-        val inRoot = allBackupRoots().any { root ->
-            runCatching { dir.canonicalPath.startsWith(root.canonicalPath) }.getOrDefault(false)
+            info.copy(
+                deviceSdk = if (info.deviceSdk > 0) info.deviceSdk else Build.VERSION.SDK_INT,
+                deviceAbi = info.deviceAbi.ifBlank { RootShell.primaryAbi() },
+                deviceRoot = info.deviceRoot.ifBlank { "Standard Mode" }
+            )
         }
-        if (!dir.exists() || !inRoot) return@withContext false
-        val sidecar = JSONObject().apply {
-            put("note", note)
-            put("tags", JSONArray(tags))
-        }
-        File(dir, "note.json").writeText(sidecar.toString(2))
-        runCatching { listLocalBackups(dir.parentFile?.name).firstOrNull { it.ref == dir.absolutePath }?.let { store.indexRepository.upsertSnapshot(it) } }
-        appendAudit("note-set", dir.parentFile?.name ?: dir.name, "ok", "Updated note/tags", "ERR_NONE")
-        true
-    }
 
+    suspend fun updateBackupNote(ref: String, note: String, tags: List<String>): Boolean =
+        unified.setNoteAndTags(ref, note, tags)
 
     suspend fun prunePathBackups(sourcePath: String, keep: Int): Int = withContext(Dispatchers.IO) {
         if (keep <= 0) return@withContext 0
-        val matching = listPathBackups().filter { it.sourcePath == sourcePath }
+        val matching = unified.listFolderUnifiedBackups().filter {
+            it.folderMeta?.sourcePath == sourcePath && !it.locked && !it.pinned
+        }.sortedByDescending { it.createdAtMs }
         if (matching.size <= keep) return@withContext 0
         var removed = 0
         matching.drop(keep).forEach { rec ->
-            if (deleteBackup(rec.ref)) removed++
+            if (unified.deleteBackup(rec.ref)) removed++
         }
         if (removed > 0) {
             appendAudit("prune-path", sourcePath, "ok", "Pruned $removed old folder backup(s), kept $keep", "ERR_NONE")
@@ -277,12 +131,12 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
             if (!src.exists()) error("ERR_NO_PATH: Path does not exist: $sourcePath")
             if (!src.canRead()) error("ERR_PERMISSION: Cannot read $sourcePath without root")
 
-            val ts = stampNow()
-            val slug = src.name.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "root" }
-            val outDir = File(pathBackupsRoot, "${slug}_$ts").apply { mkdirs() }
+            val folderId = UnifiedManifestCodec.computeFolderId(sourcePath)
+            val displayName = src.name.ifBlank { sourcePath }
+            val outDir = unified.allocateBackupDir(BackupKind.FOLDER, folderId)
             val zipFile = File(outDir, "path.zip")
+            onProgress(15, "scanning", displayName)
 
-            onProgress(15, "scanning", src.name)
             val cacheNames = setOf("cache", "code_cache", ".thumbnails", "thumbnails", "tmp", "temp")
             var base = src
             var files = if (src.isFile) {
@@ -303,11 +157,10 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
                     }
                     .toList()
             }
+
             if (files.isEmpty() && !src.isFile) {
-                // Root fallback: the app user may not be able to read these files directly.
-                // Copy the folder with root into app cache, make it readable, and archive the copy.
                 val mirror = File(context.cacheDir, "rootmirror_${System.currentTimeMillis()}").apply { mkdirs() }
-                val r = com.revbackup.core.privilege.RootShell.execRoot(
+                val r = RootShell.execRoot(
                     "cp -a '${src.absolutePath}/.' '${mirror.absolutePath}/' && chmod -R a+rX '${mirror.absolutePath}'",
                     timeoutSec = 600
                 )
@@ -325,9 +178,17 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
                         .toList()
                 }
             }
-            if (files.isEmpty()) error("ERR_EMPTY_FOLDER: No matching files found in ${src.name}. " +
-                if (includeHidden) "The folder is empty or unreadable." else "Hidden files (starting with '.') are skipped - turn on 'Include hidden files' if this folder only has those.")
 
+            if (files.isEmpty()) {
+                runCatching { outDir.deleteRecursively() }
+                error(
+                    "ERR_EMPTY_FOLDER: No matching files found in ${src.name}. " +
+                        if (includeHidden) "The folder is empty or unreadable."
+                        else "Hidden files (starting with '.') are skipped - turn on 'Include hidden files' if this folder only has those."
+                )
+            }
+
+            val startMs = System.currentTimeMillis()
             ZipOutputStream(BufferedOutputStream(FileOutputStream(zipFile))).use { zos ->
                 files.forEachIndexed { idx, file ->
                     val rel = if (src.isFile) file.name else file.relativeTo(base).path
@@ -340,7 +201,6 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
                     onProgress(20 + ((idx + 1) * 55 / files.size.coerceAtLeast(1)), "archiving", rel)
                 }
             }
-
             if (base != src) runCatching { base.deleteRecursively() }
 
             val encrypted = passphrase.isNotBlank()
@@ -356,55 +216,56 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
             }
 
             val sha = sha256OfFile(finalFile)
-            val created = nowIso()
-            val manifest = JSONObject().apply {
-                put("format_version", 2)
-                put("source_path", sourcePath)
-                put("created_at", created)
-                put("archive_file", finalFile.name)
-                put("sha256", sha)
-                put("size_bytes", finalFile.length())
-                put("encrypted", encrypted)
-                put("compression", "zip-deflate")
-                put("include_hidden", includeHidden)
-                put("skip_cache", skipCache)
-                put("preserve_timestamps", preserveTimestamps)
-            }
-            File(outDir, "manifest.json").writeText(manifest.toString(2))
+            val nowMs = System.currentTimeMillis()
+            val created = UnifiedManifestCodec.formatMsToIso(nowMs)
+            val committed = unified.commitBackup(
+                dir = outDir,
+                manifest = UnifiedManifest(
+                    backupId = outDir.name,
+                    ref = outDir.absolutePath,
+                    kind = BackupKind.FOLDER,
+                    scopeId = folderId,
+                    title = displayName,
+                    createdAt = created,
+                    createdAtMs = nowMs,
+                    mode = "base",
+                    compression = "zip-deflate",
+                    encrypted = encrypted,
+                    sizeBytes = finalFile.length(),
+                    parts = listOf(
+                        UnifiedBackupPart(
+                            partId = "folder_payload",
+                            archiveFile = finalFile.name,
+                            sha256 = sha,
+                            sizeBytes = finalFile.length(),
+                            status = PartStatus.SUCCESS,
+                            durationMs = nowMs - startMs,
+                            sourcePath = sourcePath
+                        )
+                    ),
+                    folderMeta = UnifiedFolderMeta(
+                        folderId = folderId,
+                        displayName = displayName,
+                        sourcePath = sourcePath,
+                        backupType = FolderBackupType.BASE,
+                        baseBackupId = outDir.name,
+                        baseRef = outDir.absolutePath,
+                        changedCount = files.size,
+                        includeHidden = includeHidden,
+                        skipCache = skipCache,
+                        preserveTimestamps = preserveTimestamps,
+                        engine = "revbackup-zip"
+                    )
+                )
+            )
             onProgress(100, "verified", src.name)
             appendAudit("path-backup", sourcePath, "ok", "Archived ${files.size} file(s) (${RevFormatters.formatBytes(finalFile.length())})", "ERR_NONE")
-
-            PathBackupRecord(
-                ref = outDir.absolutePath,
-                sourcePath = sourcePath,
-                createdAt = created,
-                sizeBytes = finalFile.length(),
-                encrypted = encrypted,
-                compression = "zip"
-            )
+            committed.toPathBackupRecord()
         }
     }
 
-    suspend fun listPathBackups(): List<PathBackupRecord> = withContext(Dispatchers.IO) {
-        allBackupRoots().flatMap { root ->
-            val pathsDir = File(root, ".paths")
-            pathsDir.listFiles()?.filter { it.isDirectory }?.mapNotNull { dir ->
-                val mf = File(dir, "manifest.json")
-                if (!mf.exists()) return@mapNotNull null
-                runCatching {
-                    val m = JSONObject(mf.readText())
-                    PathBackupRecord(
-                        ref = dir.absolutePath,
-                        sourcePath = m.optString("source_path", dir.name),
-                        createdAt = m.optString("created_at", ""),
-                        sizeBytes = m.optLong("size_bytes", calculateDirectorySize(dir)),
-                        encrypted = m.optBoolean("encrypted", false),
-                        compression = m.optString("compression", "zip")
-                    )
-                }.getOrNull()
-            }.orEmpty()
-        }.distinctBy { it.ref }.sortedByDescending { it.createdAt }
-    }
+    suspend fun listPathBackups(): List<PathBackupRecord> =
+        unified.listFolderBackups()
 
     suspend fun restorePathBackup(
         ref: String,
@@ -413,20 +274,51 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val dir = File(ref)
-            val mf = File(dir, "manifest.json")
-            if (!mf.exists()) error("ERR_BAD_REF: Path manifest missing")
-            val m = JSONObject(mf.readText())
-            val targetPath = m.optString("source_path")
-            val archiveFile = File(dir, m.optString("archive_file", "path.zip"))
-            val encrypted = m.optBoolean("encrypted", false)
+            val mf = unified.inspectBackup(ref, passphrase)
+                ?: error("ERR_BAD_REF: Path manifest missing")
+            val targetPath = mf.folderMeta?.sourcePath.orEmpty()
+            if (targetPath.isBlank()) error("ERR_BAD_REF: Source path missing in manifest")
+            val part = mf.parts.firstOrNull { it.archiveFile.isNotBlank() }
+            val archiveName = part?.archiveFile ?: "path.zip"
+            val archiveFile = File(dir, archiveName)
             if (!archiveFile.exists()) error("ERR_BAD_REF: Archive missing")
 
             onProgress(25, "verifying", archiveFile.name)
-            val expectedSha = m.optString("sha256", "")
+            val expectedSha = part?.sha256.orEmpty()
             if (expectedSha.isNotBlank() && sha256OfFile(archiveFile) != expectedSha) {
                 error("ERR_VERIFY: Path archive SHA-256 mismatch")
             }
 
+            if (archiveName.endsWith(".tar.zst") || archiveName.endsWith(".tar.zst.rvb2") ||
+                archiveName.endsWith(".tar.lz4") || archiveName.endsWith(".tar.lz4.rvb2") ||
+                archiveName.endsWith(".tar.gz") || archiveName.endsWith(".tar.gz.rvb2")
+            ) {
+                val targetDir = File(targetPath).apply { mkdirs() }
+                onProgress(55, "restoring", targetPath)
+                val stats = RevArchiveEngine.unpackArchiveToTargets(
+                    archiveFile = archiveFile,
+                    targets = listOf(
+                        RevArchiveEngine.RestoreTarget(
+                            archivePrefix = "",
+                            targetDir = targetDir,
+                            targetUid = -1,
+                            targetGid = -1,
+                            restoreSelinux = false,
+                            requireExplicitOwnership = false
+                        )
+                    ),
+                    passphrase = if (mf.encrypted) passphrase else "",
+                    cleanRestore = false,
+                    onProgress = { pct, item, _, _ ->
+                        onProgress(55 + (pct * 45) / 100, "restoring", item)
+                    }
+                )
+                onProgress(100, "restored", targetPath)
+                appendAudit("path-restore", targetPath, "ok", "Restored ${stats.entriesProcessed} file(s)", "ERR_NONE")
+                return@runCatching "Restored ${stats.entriesProcessed} file(s) to $targetPath"
+            }
+
+            val encrypted = mf.encrypted || RevVaultCrypto.isEncryptedContainer(archiveFile)
             val tempZip = if (encrypted) {
                 if (passphrase.isBlank()) error("ERR_PASSPHRASE_REQUIRED: Passphrase required")
                 onProgress(45, "decrypting", "aes-256-gcm")
@@ -442,7 +334,7 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
                 ZipInputStream(BufferedInputStream(FileInputStream(tempZip))).use { zis ->
                     var entry = zis.nextEntry
                     while (entry != null) {
-                        val out = com.revbackup.core.privilege.SecurityValidators.requirePathUnderTarget(targetDir, entry.name)
+                        val out = SecurityValidators.requirePathUnderTarget(targetDir, entry.name)
                         if (!entry.isDirectory) {
                             out.parentFile?.mkdirs()
                             FileOutputStream(out).use { zis.copyTo(it, 64 * 1024) }
@@ -479,21 +371,22 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
         }.distinctBy { it.path }
     }
 
-    suspend fun listLocalDirectory(path: String): Pair<String?, List<DirectoryEntry>> = withContext(Dispatchers.IO) {
+    suspend fun listLocalDirectory(path: String, includeHidden: Boolean = false): Pair<String?, List<DirectoryEntry>> = withContext(Dispatchers.IO) {
         val dir = File(path)
         val parent = dir.parentFile?.takeIf { it.canRead() }?.absolutePath
-        val entries = dir.listFiles()?.map { f ->
-            DirectoryEntry(
-                name = f.name,
-                path = f.absolutePath,
-                isDirectory = f.isDirectory,
-                sizeBytes = if (f.isFile) f.length() else 0L
-            )
-        }?.sortedWith(compareByDescending<DirectoryEntry> { it.isDirectory }.thenBy { it.name.lowercase(Locale.US) })
+        val entries = dir.listFiles()
+            ?.filter { includeHidden || !it.name.startsWith(".") }
+            ?.map { f ->
+                DirectoryEntry(
+                    name = f.name,
+                    path = f.absolutePath,
+                    isDirectory = f.isDirectory,
+                    sizeBytes = if (f.isFile) f.length() else 0L
+                )
+            }?.sortedWith(compareByDescending<DirectoryEntry> { it.isDirectory }.thenBy { it.name.lowercase(Locale.US) })
             .orEmpty()
         parent to entries
     }
-
 
     suspend fun exportEncryptedConfig(passphrase: String): Result<ConfigExportEntry> = withContext(Dispatchers.IO) {
         runCatching {
@@ -543,5 +436,4 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
             }
         }
     }
-
 }

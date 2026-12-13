@@ -10,6 +10,7 @@ import java.io.File
  */
 data class PhoneDataEnginePrefs(
     val messagesIncludeMms: Boolean = true,
+    val messagesIncludeRcs: Boolean = true,
     val messagesMaxCount: Int = 0,
     val messagesPortableJson: Boolean = true,
     val messagesEncrypt: Boolean = false,
@@ -23,7 +24,8 @@ data class PhoneDataEnginePrefs(
     val autoCloudUpload: Boolean = false,
     val autoCloudWifiOnly: Boolean = true,
     val appTags: Map<String, List<String>> = emptyMap(),
-    val notificationSoundsEnabled: Boolean = true
+    val notificationSoundsEnabled: Boolean = true,
+    val preferredAccessMode: String = "auto"
 )
 
 /**
@@ -35,6 +37,7 @@ interface ForegroundOperationBridge {
     fun onOperationProgress(progress: OperationProgress) {}
     fun onOperationFinished(progress: OperationProgress, playSound: Boolean) {}
     fun onOperationsIdle() {}
+    fun onScheduleNotice(title: String, detail: String) {}
 
     object NoOp : ForegroundOperationBridge
 }

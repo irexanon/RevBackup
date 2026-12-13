@@ -9,6 +9,12 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import androidx.core.app.NotificationCompat
 import com.revbackup.app.MainActivity
 import com.revbackup.app.R
@@ -16,7 +22,28 @@ import com.revbackup.core.model.OperationProgress
 
 class BackupForegroundService : Service() {
 
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var wakeLock: PowerManager.WakeLock? = null
+
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun acquireWakeLock() {
+        runCatching {
+            if (wakeLock?.isHeld == true) return
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RevBackup::OperationWakeLock").apply {
+                setReferenceCounted(false)
+                acquire(60 * 60 * 1000L)
+            }
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+            wakeLock = null
+        }
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         ensureChannel(this)
@@ -47,7 +74,12 @@ class BackupForegroundService : Service() {
                     else @Suppress("DEPRECATION") stopForeground(true)
                 }
             }
+            releaseWakeLock()
+            serviceScope.launch { FgsTimeoutOverrideManager.revertIfActive(applicationContext) }
             stopSelf(startId)
+        } else {
+            acquireWakeLock()
+            serviceScope.launch { FgsTimeoutOverrideManager.applyIfNeeded(applicationContext) }
         }
         return START_NOT_STICKY
     }
@@ -55,6 +87,8 @@ class BackupForegroundService : Service() {
     override fun onTimeout(startId: Int, fgsType: Int) {
         // Android 15+ enforces a time limit on dataSync foreground services:
         // stop cleanly and inform the user so remaining work can resume.
+        releaseWakeLock()
+        serviceScope.launch { FgsTimeoutOverrideManager.revertIfActive(applicationContext) }
         runCatching {
             ensureChannel(this)
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -72,6 +106,13 @@ class BackupForegroundService : Service() {
             nm.notify(COMPLETION_NOTIFICATION_ID, notif)
         }
         stopSelf(startId)
+    }
+
+    override fun onDestroy() {
+        releaseWakeLock()
+        serviceScope.launch { FgsTimeoutOverrideManager.revertIfActive(applicationContext) }
+        serviceScope.cancel()
+        super.onDestroy()
     }
 
     companion object {
@@ -125,6 +166,29 @@ class BackupForegroundService : Service() {
         @Volatile
         private var lastNotificationSignature: String? = null
 
+        @Volatile
+        private var lastOngoingNotifMs: Long = 0L
+
+        const val NOTICE_NOTIFICATION_ID = 17103
+
+        fun postNoticeNotification(context: Context, title: String, detail: String) {
+            runCatching {
+                ensureChannel(context)
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                val notif = buildNotification(
+                    context = context,
+                    title = title,
+                    subtitle = detail,
+                    percent = 0,
+                    indeterminate = false,
+                    ongoing = false,
+                    channelId = DONE_CHANNEL_SILENT_ID,
+                    silent = true
+                )
+                nm.notify(NOTICE_NOTIFICATION_ID, notif)
+            }
+        }
+
         fun cancelOngoingNotification(context: Context) {
             runCatching {
                 val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -152,9 +216,12 @@ class BackupForegroundService : Service() {
                     }
                 }
                 val id = if (progress.done) COMPLETION_NOTIFICATION_ID else NOTIFICATION_ID
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (!progress.done && (now - lastOngoingNotifMs) < 1000L) return
                 val sig = "$id|${progress.opid}|${progress.title}|$subtitle|${progress.percent}|${progress.done}"
                 if (sig == lastNotificationSignature) return
                 lastNotificationSignature = sig
+                if (!progress.done) lastOngoingNotifMs = now else lastOngoingNotifMs = 0L
 
                 if (progress.done) {
                     nm.cancel(NOTIFICATION_ID)

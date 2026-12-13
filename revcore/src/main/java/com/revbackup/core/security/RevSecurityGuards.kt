@@ -45,7 +45,8 @@ object RevSecurityGuards {
         "/data/misc/bluedroid",
         "/storage",
         "/sdcard",
-        "/mnt/media_rw"
+        "/mnt/media_rw",
+        "/mnt/expand"
     )
 
     /**
@@ -59,8 +60,15 @@ object RevSecurityGuards {
         "/data/media",
         "/storage",
         "/sdcard",
-        "/mnt/media_rw"
+        "/mnt/media_rw",
+        "/mnt/expand"
     )
+
+    private val DEVICE_CONFIG_NAMESPACE_REGEX = Regex("^[a-z0-9_]{2,64}$")
+    private val DEVICE_CONFIG_KEY_REGEX = Regex("^[A-Za-z0-9_.-]{1,128}$")
+
+    fun isValidDeviceConfigNamespace(ns: String): Boolean = DEVICE_CONFIG_NAMESPACE_REGEX.matches(ns)
+    fun isValidDeviceConfigKey(key: String): Boolean = DEVICE_CONFIG_KEY_REGEX.matches(key)
 
     fun isValidPackageName(pkg: String): Boolean =
         pkg.length in 3..255 && PACKAGE_NAME_REGEX.matches(pkg)

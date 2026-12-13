@@ -101,7 +101,11 @@ data class AppEntry(
     val sourceDir: String = "",
     val splitSourceDirs: List<String> = emptyList(),
     val isInstalled: Boolean = true,
-    val sharedLibs: List<String> = emptyList()
+    val sharedLibs: List<String> = emptyList(),
+    val dataSizeBytes: Long = 0L,
+    val externalSizeBytes: Long = 0L,
+    val obbSizeBytes: Long = 0L,
+    val lastUpdateTimeMs: Long = 0L
 )
 
 data class AppSizeBreakdown(
@@ -115,6 +119,30 @@ data class AppSizeBreakdown(
     val extraMediaAndDataBytes: Long get() = dataBytes + externalBytes + mediaBytes + obbBytes
     val totalBytes: Long get() = apkBytes + extraMediaAndDataBytes
 }
+
+enum class PartOutcomeStatus {
+    SUCCESS,
+    SKIPPED,
+    FAILED
+}
+
+enum class OperationRunStatus {
+    RUNNING,
+    SUCCESS,
+    COMPLETED_WITH_ISSUES,
+    FAILED,
+    CANCELLED
+}
+
+data class PartOutcome(
+    val partId: String,
+    val label: String,
+    val status: PartOutcomeStatus,
+    val bytesProcessed: Long = 0L,
+    val durationMs: Long = 0L,
+    val errorCode: String = "",
+    val errorMessage: String = ""
+)
 
 data class BackupRecord(
     val ref: String,
@@ -134,7 +162,10 @@ data class BackupRecord(
     val items: List<String> = listOf("apk"),
     val pinned: Boolean = false,
     val dest: String = "local",
-    val userId: Int = 0
+    val userId: Int = 0,
+    val runStatus: OperationRunStatus = OperationRunStatus.SUCCESS,
+    val partResults: List<PartOutcome> = emptyList(),
+    val timingSpans: Map<String, Long> = emptyMap()
 )
 
 data class BackupRequest(
@@ -193,7 +224,10 @@ data class OperationProgress(
     val cur: String = "",
     val fails: Map<String, Int> = emptyMap(),
     val freeBytes: Long = 0L,
-    val summaryDetail: String = ""
+    val summaryDetail: String = "",
+    val runStatus: OperationRunStatus = OperationRunStatus.RUNNING,
+    val partResults: List<PartOutcome> = emptyList(),
+    val timingSpans: Map<String, Long> = emptyMap()
 )
 
 data class SpecialCategoryInfo(
@@ -213,7 +247,10 @@ data class SpecialBackupRecord(
     val categories: List<String>,
     val encrypted: Boolean = false,
     val portableJson: Boolean = false,
-    val sizeBytes: Long = 0L
+    val sizeBytes: Long = 0L,
+    val runStatus: OperationRunStatus = OperationRunStatus.SUCCESS,
+    val partResults: List<PartOutcome> = emptyList(),
+    val timingSpans: Map<String, Long> = emptyMap()
 )
 
 data class StorageVolumeInfo(
@@ -236,7 +273,12 @@ data class PathBackupRecord(
     val createdAt: String,
     val sizeBytes: Long = 0L,
     val encrypted: Boolean = false,
-    val compression: String = "zstd"
+    val compression: String = "zstd",
+    val runStatus: OperationRunStatus = OperationRunStatus.SUCCESS,
+    val partResults: List<PartOutcome> = emptyList(),
+    val timingSpans: Map<String, Long> = emptyMap(),
+    val mode: String = "full",
+    val chainId: String = ""
 )
 
 data class AdbTreeNode(

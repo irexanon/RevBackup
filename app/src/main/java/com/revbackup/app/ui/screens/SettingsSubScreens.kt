@@ -483,7 +483,11 @@ fun UpdatesAboutScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("RevBackup", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                            Text("RevCore 1.0", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                            Text(
+                                text = "RevCore ${overview.engineVersion.ifBlank { "2.5.0" }}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
                         }
                         Text(
                             text = "Simple, fast, and private backups for your Android phone, apps, messages, and root setup.",
@@ -721,16 +725,49 @@ fun ActivityLogScreen(
             }
             if (showRawLogs && filteredLogs.isNotEmpty()) {
                 item(key = "raw_logs") {
+                    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+                    var copied by remember { mutableStateOf(false) }
+                    val rawBlock = remember(filteredLogs) {
+                        filteredLogs.joinToString("\n") { e ->
+                            val line = "${e.timestamp}  [${e.status.uppercase()}]  ${e.op} ${e.target}".trim()
+                            val extra = e.detail.ifBlank { e.code }
+                            if (extra.isNotBlank()) "$line\n  $extra" else line
+                        }
+                    }
                     VaultCard(contentPadding = PaddingValues(12.dp)) {
-                        androidx.compose.foundation.text.selection.SelectionContainer {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                filteredLogs.forEach { e ->
-                                    Text(
-                                        text = "${e.timestamp}  [${e.status.uppercase()}]  ${e.op} ${e.target}".trim() +
-                                            (e.detail.ifBlank { e.code }.takeIf { it.isNotBlank() }?.let { "\n  $it" } ?: ""),
-                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace),
-                                        color = if (e.status != "ok" && e.status != "skipped") vault.danger else cs.onSurface
-                                    )
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Raw log (${filteredLogs.size} lines)",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = cs.onSurfaceVariant
+                                )
+                                TextButton(
+                                    onClick = {
+                                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(rawBlock))
+                                        copied = true
+                                    },
+                                    modifier = Modifier.testTag("copy_raw_logs_button")
+                                ) {
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (copied) "Copied" else "Copy")
+                                }
+                            }
+                            androidx.compose.foundation.text.selection.SelectionContainer {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    filteredLogs.forEach { e ->
+                                        Text(
+                                            text = "${e.timestamp}  [${e.status.uppercase()}]  ${e.op} ${e.target}".trim() +
+                                                (e.detail.ifBlank { e.code }.takeIf { it.isNotBlank() }?.let { "\n  $it" } ?: ""),
+                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace),
+                                            color = if (e.status != "ok" && e.status != "skipped") vault.danger else cs.onSurface
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -862,5 +899,147 @@ fun ActivityLogScreen(
             onConfirm = { onClearLogs(); confirmClearLogs = false },
             onDismiss = { confirmClearLogs = false }
         )
+    }
+}
+
+
+@Composable
+fun AdvancedSettingsScreen(
+    overview: EnvironmentOverview,
+    config: AppEngineConfig,
+    mountsCount: Int,
+    binaryStatus: CloudBinaryStatus,
+    verifierHealth: VerifierHealth?,
+    onBack: () -> Unit,
+    onOpenSysMount: () -> Unit,
+    onOpenAdbTree: () -> Unit,
+    onOpenDeviceBt: () -> Unit,
+    onOpenStoragePicker: () -> Unit,
+    onFetchCloudBinaries: () -> Unit,
+    onInstallGdriveCompanion: () -> Unit,
+    onCleanVerifier: () -> Unit,
+    onVerifyAllBackups: () -> Unit
+) {
+    BackHandler(onBack = onBack)
+    val cs = MaterialTheme.colorScheme
+    val vault = LocalVaultColors.current
+
+    Scaffold(
+        containerColor = cs.background,
+        topBar = {
+            SubScreenTopBar(
+                title = "Advanced Settings",
+                subtitle = if (overview.isRooted) "Root utilities, CLI engines & diagnostics" else "CLI engines & vault diagnostics",
+                onBack = onBack
+            )
+        }
+    ) { pad ->
+        val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(pad),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = navBottom + 28.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            if (overview.isRooted) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text(
+                            text = "Root power tools",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = cs.primary,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                        ConnectedGroupItem(
+                            title = "System app & stealth tools",
+                            subtitle = if (mountsCount > 0) "$mountsCount mounted · Hide root tells" else "Install as system app & manage mounts",
+                            icon = Icons.Rounded.VisibilityOff,
+                            iconBg = vault.warningContainer,
+                            iconTint = vault.onWarningContainer,
+                            position = ConnectedGroupPosition.TOP,
+                            onClick = onOpenSysMount,
+                            modifier = Modifier.testTag("settings_sys_mount")
+                        )
+                        ConnectedGroupItem(
+                            title = "System & Root files (/data/adb)",
+                            subtitle = "Modules, scripts & low-level root trees",
+                            icon = Icons.Rounded.Terminal,
+                            iconBg = cs.primaryContainer,
+                            iconTint = cs.onPrimaryContainer,
+                            position = ConnectedGroupPosition.MIDDLE,
+                            onClick = onOpenAdbTree,
+                            modifier = Modifier.testTag("settings_adb_tree")
+                        )
+                        ConnectedGroupItem(
+                            title = "Device settings & Bluetooth",
+                            subtitle = "Paired gear, permissions & Private DNS",
+                            icon = Icons.Rounded.Tune,
+                            iconBg = vault.dangerContainer,
+                            iconTint = vault.onDangerContainer,
+                            position = ConnectedGroupPosition.BOTTOM,
+                            onClick = onOpenDeviceBt,
+                            modifier = Modifier.testTag("advanced_device_bt")
+                        )
+                    }
+                }
+            }
+
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(
+                        text = "Vault & integrity",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = cs.primary,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                    ConnectedGroupItem(
+                        title = "Backup store location",
+                        subtitle = config.backupsDir.ifBlank { "Default RevBackup unified vault" },
+                        icon = Icons.Rounded.FolderSpecial,
+                        iconBg = cs.secondaryContainer,
+                        iconTint = cs.onSecondaryContainer,
+                        position = ConnectedGroupPosition.TOP,
+                        onClick = onOpenStoragePicker
+                    )
+                    ConnectedGroupItem(
+                        title = "Verify all unified snapshots",
+                        subtitle = "Validate SHA-256 checksums and folder chains",
+                        icon = Icons.Rounded.Verified,
+                        iconBg = vault.verifiedContainer,
+                        iconTint = vault.onVerifiedContainer,
+                        position = ConnectedGroupPosition.MIDDLE,
+                        onClick = onVerifyAllBackups
+                    )
+                    ConnectedGroupItem(
+                        title = "Verifier status",
+                        subtitle = verifierHealth?.let {
+                            if (!it.hasTell) "Clean · Play Protect / ADB verifier normal" else "Verifier flag detected · Tap to clean"
+                        } ?: "Tap to inspect and clean verifier state",
+                        icon = Icons.Rounded.CleaningServices,
+                        iconBg = cs.tertiaryContainer,
+                        iconTint = cs.onTertiaryContainer,
+                        position = ConnectedGroupPosition.BOTTOM,
+                        onClick = onCleanVerifier
+                    )
+                }
+            }
+
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Optional cloud CLI engines",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = cs.primary,
+                        modifier = Modifier.padding(horizontal = 6.dp)
+                    )
+                    CloudEnginesCard(
+                        status = binaryStatus,
+                        onFetchCloudBinaries = onFetchCloudBinaries,
+                        onInstallGdriveCompanion = onInstallGdriveCompanion
+                    )
+                }
+            }
+        }
     }
 }

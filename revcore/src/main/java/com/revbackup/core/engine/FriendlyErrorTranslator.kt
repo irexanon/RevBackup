@@ -54,6 +54,8 @@ object FriendlyErrorTranslator {
             "err_permission_calendar" in lower ->
                 "Allow Calendar access to back up or restore your calendar events."
 
+            "err_default_sms_role" in lower ->
+                "Set RevBackup temporarily as your Default SMS app to restore text messages into your inbox."
             "err_permission_sms" in lower ->
                 "Allow SMS access to back up your text messages."
 
@@ -104,7 +106,7 @@ object FriendlyErrorTranslator {
     fun nextStepHint(code: String = "", rawMessage: String = ""): String? {
         val lower = "$code $rawMessage".lowercase()
         return when {
-            "enospc" in lower || "err_no_space" in lower || "no space" in lower ->
+            "enospc" in lower || "err_no_space" in lower || "err_low_space" in lower || "no space" in lower ->
                 "Tip: Clear downloads or prune older backups to free up space."
             "err_bad_passphrase" in lower || "passphrase" in lower ->
                 "Tip: Check your saved app password or global password in Settings."

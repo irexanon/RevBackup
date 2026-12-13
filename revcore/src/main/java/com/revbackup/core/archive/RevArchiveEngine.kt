@@ -6,37 +6,57 @@ import com.revbackup.core.crypto.RevVaultCrypto
 import com.revbackup.core.security.RevSecurityGuards
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.FilterOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
 /**
- * RevCore streaming POSIX TAR + PAX + Zstandard (.tar.zst) & RVB2 chunked-AEAD archive engine.
+ * RevCore streaming POSIX TAR + PAX + multi-frame Zstandard (.tar.zst) & RVB2 chunked-AEAD archive engine.
  *
  * Security & performance guarantees:
- * 1. ZERO plaintext temp files: streams TAR -> Zstd (2..4 workers) -> Chunked AEAD directly.
- *    On unpack, streams Chunked AEAD -> Zstd/GZIP -> TAR directly. Partial outputs are deleted on failure/cancel.
- * 2. Single-pass streaming DFS walk: `lstat`s each entry once with 256 KiB I/O buffers.
- * 3. Sockets, FIFOs, char/block devices, and hardlinks are skipped cleanly with warnings (never aborting).
- * 4. Path traversal & symlink-escape checks enforced on every entry.
- * 5. Explicit UID/GID ownership enforcement (`requireExplicitOwnership`) refuses archive UID or `-1`.
- * 6. Default merge-over restore via isolated staging dir + optional clean restore (`cleanRestore = true`).
+ * 1. ZERO plaintext temp files: streams TAR -> multi-frame Zstd / raw Zstd STORE (2..4 workers) -> Chunked AEAD directly.
+ *    Computes SHA-256 inline during pack (no second 1 GB read pass).
+ * 2. Skips Zstd compression (writes RFC 8878 Raw Zstd frames) for incompressible media/APK/archive extensions.
+ * 3. Writes an inline `RVAIDX01` Zstd Skippable Frame index footer so [extractSingleEntry] seeks O(1)
+ *    without decompressing the whole archive (for both unencrypted `.tar.zst` and encrypted `.rvb2`).
+ * 4. Single-pass streaming DFS walk with 256 KiB I/O buffers and `SEEK_DATA`/`SEEK_HOLE` sparse detection.
+ * 5. Path traversal, symlink-escape, explicit UID/GID ownership, merge-over/clean restore, and batched `restorecon`.
  */
 object RevArchiveEngine {
     private const val IO_BUFFER_SIZE = RevTarWire.IO_BUFFER_SIZE
+    private const val FRAME_TARGET_PLAIN_BYTES = 4L * 1024L * 1024L
+    private const val ZSTD_SKIPPABLE_MAGIC = 0x184D2A5D
+    private val INDEX_FOOTER_MAGIC = byteArrayOf('R'.code.toByte(), 'V'.code.toByte(), 'A'.code.toByte(), 'I'.code.toByte(), 'D'.code.toByte(), 'X'.code.toByte(), '0'.code.toByte(), '1'.code.toByte())
     private val DEFAULT_CACHE_DIR_NAMES = setOf("cache", "code_cache", "no_backup")
+    private val INCOMPRESSIBLE_EXTENSIONS = setOf(
+        "jpg", "jpeg", "png", "webp", "mp4", "mkv", "zip", "apk",
+        "gz", "zst", "mp3", "aac", "ogg", "m4a", "flac", "mov", "avi", "7z", "rar", "xz", "br"
+    )
+    private val ZERO_BUF = ByteArray(IO_BUFFER_SIZE)
 
     data class ArchiveStats(
         val entriesProcessed: Int,
         val bytesProcessed: Long,
         val encrypted: Boolean,
         val skippedSpecial: Int = 0,
-        val warnings: List<String> = emptyList()
+        val warnings: List<String> = emptyList(),
+        val archiveSha256: String = "",
+        val incompressibleStoredCount: Int = 0,
+        val sparseHolesDetected: Int = 0
     )
 
     data class TreeSource(
@@ -57,13 +77,21 @@ object RevArchiveEngine {
         val requireExplicitOwnership: Boolean = false
     )
 
+    private data class IndexedEntry(
+        val path: String,
+        val frameRawStart: Long,
+        val offsetInFrame: Long,
+        val fileSize: Long
+    )
+
     fun defaultZstdWorkers(): Int =
         Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
 
-    /**
-     * Streams one or more source trees directly through TAR -> Zstd (multi-threaded) -> Chunked AEAD
-     * into [outArchiveFile] with ZERO plaintext temporary files.
-     */
+    fun isIncompressibleExtension(fileName: String): Boolean {
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        return ext in INCOMPRESSIBLE_EXTENSIONS
+    }
+
     /** Resolves canonical codec name (`zstd`, `gzip`, `lz4`, `none`) from explicit spec or archive filename. */
     fun resolveCodecName(codecSpec: String, fileName: String = ""): String {
         val raw = codecSpec.trim().lowercase().substringBefore(':')
@@ -136,9 +164,13 @@ object RevArchiveEngine {
         val warnings = mutableListOf<String>()
         var entries = 0
         var skippedSpecial = 0
+        var incompressibleStored = 0
+        var sparseHolesDetected = 0
         var bytesDone = 0L
         val ioBuf = ByteArray(IO_BUFFER_SIZE)
         var succeeded = false
+        val shaDigest = MessageDigest.getInstance("SHA-256")
+        val indexedEntries = ArrayList<IndexedEntry>()
 
         fun warn(msg: String) {
             warnings.add(msg)
@@ -147,29 +179,46 @@ object RevArchiveEngine {
 
         try {
             FileOutputStream(tmpOutFile).use { rawFos ->
+                val digestFos = DigestOutputStream(rawFos, shaDigest)
                 val baseOut: OutputStream = if (encrypted) {
                     RevVaultCrypto.openEncryptingStream(
-                        rawOut = rawFos,
+                        rawOut = digestFos,
                         passphrase = passphrase,
                         role = RevVaultCrypto.ROLE_APP_ARCHIVE,
-                        chunkSize = RevVaultCrypto.DEFAULT_CHUNK_SIZE
+                        chunkSize = RevVaultCrypto.LARGE_CHUNK_SIZE
                     )
                 } else {
-                    BufferedOutputStream(rawFos, IO_BUFFER_SIZE)
+                    BufferedOutputStream(digestFos, IO_BUFFER_SIZE)
                 }
                 baseOut.use { cipherOrBuf ->
                     val resolvedCodec = resolveCodecName(codec, outArchiveFile.name)
                     val effectiveLevel = resolveZstdLevel(codec, zstdLevel)
-                    val compOut: OutputStream = when (resolvedCodec) {
-                        "none" -> cipherOrBuf
-                        "gzip" -> GZIPOutputStream(cipherOrBuf, IO_BUFFER_SIZE)
-                        "lz4" -> RevLz4Frame.Lz4FrameOutputStream(cipherOrBuf)
-                        else -> ZstdOutputStream(cipherOrBuf, effectiveLevel).apply {
-                            runCatching { setWorkers(zstdWorkers.coerceIn(1, 4)) }
+                    if (resolvedCodec == "zstd") {
+                        val countingRaw = CountingOutputStream(cipherOrBuf)
+                        var currentZstd: ZstdOutputStream? = null
+                        var currentFrameRawStart = 0L
+                        var currentFramePlainBytes = 0L
+
+                        fun ensureZstdFrame(): CountingOutputStream {
+                            if (currentZstd == null) {
+                                currentFrameRawStart = countingRaw.count
+                                currentFramePlainBytes = 0L
+                                currentZstd = ZstdOutputStream(NonClosingOutputStream(countingRaw), effectiveLevel).apply {
+                                    runCatching { setWorkers(zstdWorkers.coerceIn(1, 4)) }
+                                }
+                            }
+                            return CountingOutputStream(currentZstd!!)
                         }
-                    }
-                    compOut.use { tarOut ->
-                        val bufferedTar = BufferedOutputStream(tarOut, IO_BUFFER_SIZE)
+
+                        fun finishZstdFrame() {
+                            currentZstd?.let { z ->
+                                z.flush()
+                                z.close()
+                                currentZstd = null
+                            }
+                        }
+
+                        var frameOut: CountingOutputStream? = null
                         for (src in sources) {
                             if (isCancelled()) throw InterruptedException("ERR_CANCELLED: Backup cancelled")
                             if (!src.rootDir.exists() || !src.rootDir.isDirectory) continue
@@ -179,20 +228,80 @@ object RevArchiveEngine {
                                 relBase = "",
                                 prefix = cleanPrefix,
                                 src = src,
-                                out = bufferedTar,
-                                ioBuf = ioBuf,
                                 isCancelled = isCancelled,
                                 onEntry = { entryPath, st, file ->
                                     entries++
-                                    RevTarWire.writeTarEntry(
-                                        out = bufferedTar,
-                                        entryName = entryPath,
-                                        stat = st,
-                                        sourceFile = file,
-                                        ioBuffer = ioBuf,
-                                        isCancelled = isCancelled
-                                    ) { chunkBytes ->
-                                        bytesDone += chunkBytes
+                                    val useStore = file != null &&
+                                        st.kind == RevPosixFs.PosixFileKind.REGULAR &&
+                                        st.size >= 16L * 1024L &&
+                                        isIncompressibleExtension(file.name)
+
+                                    val sparseExtents = if (file != null && st.kind == RevPosixFs.PosixFileKind.REGULAR) {
+                                        RevPosixFs.detectSparseDataExtents(file)
+                                    } else null
+                                    if (sparseExtents != null) sparseHolesDetected++
+
+                                    if (useStore) {
+                                        frameOut?.flush()
+                                        finishZstdFrame()
+                                        frameOut = null
+                                        val storeStart = countingRaw.count
+                                        ZstdRawFrameOutputStream(NonClosingOutputStream(countingRaw)).use { rawFrame ->
+                                            val bufferedRaw = BufferedOutputStream(rawFrame, IO_BUFFER_SIZE)
+                                            writeTarEntryWithSparse(
+                                                out = bufferedRaw,
+                                                entryName = entryPath,
+                                                stat = st,
+                                                sourceFile = file,
+                                                sparseExtents = sparseExtents,
+                                                ioBuffer = ioBuf,
+                                                isCancelled = isCancelled
+                                            ) { chunkBytes ->
+                                                bytesDone += chunkBytes
+                                            }
+                                            bufferedRaw.flush()
+                                        }
+                                        incompressibleStored++
+                                        indexedEntries.add(
+                                            IndexedEntry(
+                                                path = entryPath,
+                                                frameRawStart = storeStart,
+                                                offsetInFrame = 0L,
+                                                fileSize = st.size
+                                            )
+                                        )
+                                    } else {
+                                        if (frameOut == null || currentFramePlainBytes >= FRAME_TARGET_PLAIN_BYTES) {
+                                            frameOut?.flush()
+                                            finishZstdFrame()
+                                            frameOut = ensureZstdFrame()
+                                        }
+                                        val activeOut = frameOut!!
+                                        val offsetInFrame = currentFramePlainBytes
+                                        val before = activeOut.count
+                                        writeTarEntryWithSparse(
+                                            out = activeOut,
+                                            entryName = entryPath,
+                                            stat = st,
+                                            sourceFile = file,
+                                            sparseExtents = sparseExtents,
+                                            ioBuffer = ioBuf,
+                                            isCancelled = isCancelled
+                                        ) { chunkBytes ->
+                                            bytesDone += chunkBytes
+                                        }
+                                        val written = activeOut.count - before
+                                        currentFramePlainBytes += written
+                                        if (st.kind == RevPosixFs.PosixFileKind.REGULAR) {
+                                            indexedEntries.add(
+                                                IndexedEntry(
+                                                    path = entryPath,
+                                                    frameRawStart = currentFrameRawStart,
+                                                    offsetInFrame = offsetInFrame,
+                                                    fileSize = st.size
+                                                )
+                                            )
+                                        }
                                     }
                                     if (entries % 25 == 0) {
                                         onProgress(50, entryPath, bytesDone, bytesDone)
@@ -204,8 +313,63 @@ object RevArchiveEngine {
                                 }
                             )
                         }
-                        RevTarWire.writeTarTrailer(bufferedTar)
-                        bufferedTar.flush()
+                        if (frameOut == null) {
+                            frameOut = ensureZstdFrame()
+                        }
+                        RevTarWire.writeTarTrailer(frameOut!!)
+                        frameOut!!.flush()
+                        finishZstdFrame()
+                        writeSkippableIndexFrame(countingRaw, indexedEntries)
+                        countingRaw.flush()
+                    } else {
+                        val compOut: OutputStream = when (resolvedCodec) {
+                            "none" -> cipherOrBuf
+                            "gzip" -> GZIPOutputStream(cipherOrBuf, IO_BUFFER_SIZE)
+                            "lz4" -> RevLz4Frame.Lz4FrameOutputStream(cipherOrBuf)
+                            else -> cipherOrBuf
+                        }
+                        compOut.use { tarOut ->
+                            val bufferedTar = BufferedOutputStream(tarOut, IO_BUFFER_SIZE)
+                            for (src in sources) {
+                                if (isCancelled()) throw InterruptedException("ERR_CANCELLED: Backup cancelled")
+                                if (!src.rootDir.exists() || !src.rootDir.isDirectory) continue
+                                val cleanPrefix = src.archivePrefix.trim('/')
+                                walkAndStream(
+                                    dir = src.rootDir,
+                                    relBase = "",
+                                    prefix = cleanPrefix,
+                                    src = src,
+                                    isCancelled = isCancelled,
+                                    onEntry = { entryPath, st, file ->
+                                        entries++
+                                        val sparseExtents = if (file != null && st.kind == RevPosixFs.PosixFileKind.REGULAR) {
+                                            RevPosixFs.detectSparseDataExtents(file)
+                                        } else null
+                                        if (sparseExtents != null) sparseHolesDetected++
+                                        writeTarEntryWithSparse(
+                                            out = bufferedTar,
+                                            entryName = entryPath,
+                                            stat = st,
+                                            sourceFile = file,
+                                            sparseExtents = sparseExtents,
+                                            ioBuffer = ioBuf,
+                                            isCancelled = isCancelled
+                                        ) { chunkBytes ->
+                                            bytesDone += chunkBytes
+                                        }
+                                        if (entries % 25 == 0) {
+                                            onProgress(50, entryPath, bytesDone, bytesDone)
+                                        }
+                                    },
+                                    onSpecialSkipped = { entryPath, kind ->
+                                        skippedSpecial++
+                                        warn("Skipped special file ($kind): $entryPath")
+                                    }
+                                )
+                            }
+                            RevTarWire.writeTarTrailer(bufferedTar)
+                            bufferedTar.flush()
+                        }
                     }
                 }
             }
@@ -216,6 +380,7 @@ object RevArchiveEngine {
                 tmpOutFile.copyTo(outArchiveFile, overwrite = true)
                 tmpOutFile.delete()
             }
+            val shaHex = shaDigest.digest().joinToString("") { "%02x".format(it) }
             succeeded = true
             onProgress(100, outArchiveFile.name, bytesDone, bytesDone)
             return ArchiveStats(
@@ -223,7 +388,10 @@ object RevArchiveEngine {
                 bytesProcessed = bytesDone,
                 encrypted = encrypted,
                 skippedSpecial = skippedSpecial,
-                warnings = warnings
+                warnings = warnings,
+                archiveSha256 = shaHex,
+                incompressibleStoredCount = incompressibleStored,
+                sparseHolesDetected = sparseHolesDetected
             )
         } finally {
             if (!succeeded) {
@@ -233,13 +401,191 @@ object RevArchiveEngine {
     }
 
     /**
-     * Streams Chunked AEAD (if encrypted) -> Zstd/GZIP -> TAR directly to [targets] with ZERO
+     * Random-access single-entry extraction. Uses the inline `RVAIDX01` Zstd skippable index footer
+     * to jump directly to the single Zstd frame containing [entryPath] (for both unencrypted `.tar.zst`
+     * and encrypted `.rvb2` containers) without decompressing the rest of the archive.
+     * Falls back to sequential scan if no index footer is present.
+     */
+    fun extractSingleEntry(
+        archiveFile: File,
+        entryPath: String,
+        outFile: File,
+        passphrase: String = ""
+    ): Boolean {
+        require(archiveFile.exists()) { "ERR_NOT_FOUND: Archive not found at ${archiveFile.absolutePath}" }
+        val normalizedTarget = RevSecurityGuards.sanitizeArchiveEntry(entryPath)
+            ?: throw SecurityException("ERR_UNSAFE_ARCHIVE: Rejected path '$entryPath'")
+        val isEncrypted = RevVaultCrypto.isEncryptedContainer(archiveFile)
+        if (isEncrypted && passphrase.isBlank()) {
+            throw SecurityException("ERR_CRYPTO: Encrypted archive requires a passphrase")
+        }
+
+        val indexedMatch = if (isEncrypted) {
+            extractSingleEntryEncryptedIndexed(archiveFile, normalizedTarget, outFile, passphrase)
+        } else {
+            extractSingleEntryPlainIndexed(archiveFile, normalizedTarget, outFile)
+        }
+        if (indexedMatch != null) return indexedMatch
+
+        // Fallback sequential TAR scan (for gzip/lz4/none or legacy single-frame archives without RVAIDX01)
+        val baseInput: InputStream = if (isEncrypted) {
+            RevVaultCrypto.openDecryptingStream(archiveFile, passphrase)
+        } else {
+            BufferedInputStream(FileInputStream(archiveFile), IO_BUFFER_SIZE)
+        }
+        baseInput.use { cipherOrRaw ->
+            val buffered = BufferedInputStream(cipherOrRaw, IO_BUFFER_SIZE)
+            openDecompressStream(buffered).use { tarStream ->
+                return scanTarStreamForSingleEntry(tarStream, normalizedTarget, outFile)
+            }
+        }
+    }
+
+    private fun extractSingleEntryPlainIndexed(
+        archiveFile: File,
+        targetPath: String,
+        outFile: File
+    ): Boolean? {
+        RandomAccessFile(archiveFile, "r").use { raf ->
+            val fileLen = raf.length()
+            if (fileLen < 20L) return null
+            raf.seek(fileLen - 8L)
+            val tail = ByteArray(8)
+            raf.readFully(tail)
+            if (!tail.contentEquals(INDEX_FOOTER_MAGIC)) return null
+            raf.seek(fileLen - 12L)
+            val frameTotalSize = readIntLE(raf)
+            if (frameTotalSize <= 20 || frameTotalSize > fileLen) return null
+            val frameStart = fileLen - frameTotalSize
+            raf.seek(frameStart)
+            if (readIntLE(raf) != ZSTD_SKIPPABLE_MAGIC) return null
+            val payloadLen = readIntLE(raf)
+            val payload = ByteArray((payloadLen - 12).coerceAtLeast(0))
+            raf.readFully(payload)
+            val indexMap = parseIndexPayload(payload) ?: return null
+            val entry = indexMap[targetPath] ?: return false
+
+            raf.seek(entry.frameRawStart)
+            val sliceStream = object : InputStream() {
+                override fun read(): Int = raf.read()
+                override fun read(b: ByteArray, off: Int, len: Int): Int = raf.read(b, off, len)
+            }
+            val zis = ZstdInputStream(BufferedInputStream(sliceStream, IO_BUFFER_SIZE)).apply {
+                setContinuous(true)
+            }
+            zis.use { tarStream ->
+                if (entry.offsetInFrame > 0L) {
+                    RevTarWire.skipFully(tarStream, entry.offsetInFrame, ByteArray(IO_BUFFER_SIZE))
+                }
+                return scanTarStreamForSingleEntry(tarStream, targetPath, outFile)
+            }
+        }
+    }
+
+    private fun extractSingleEntryEncryptedIndexed(
+        archiveFile: File,
+        targetPath: String,
+        outFile: File,
+        passphrase: String
+    ): Boolean? {
+        RevVaultCrypto.openRandomAccessReader(archiveFile, passphrase).use { reader ->
+            if (reader.chunkCount == 0) return null
+            // Read last 2 chunks (or 1 if chunkCount == 1) to locate RVAIDX01 skippable footer
+            val tailChunkStart = (reader.chunkCount - 2).coerceAtLeast(0)
+            val baos = ByteArrayOutputStream()
+            for (i in tailChunkStart until reader.chunkCount) {
+                baos.write(reader.decryptChunk(i))
+            }
+            val tailBytes = baos.toByteArray()
+            if (tailBytes.size < 20) return null
+            val suffix = tailBytes.copyOfRange(tailBytes.size - 8, tailBytes.size)
+            if (!suffix.contentEquals(INDEX_FOOTER_MAGIC)) return null
+            val frameTotalSize = ByteBuffer.wrap(tailBytes, tailBytes.size - 12, 4).order(ByteOrder.LITTLE_ENDIAN).int
+            if (frameTotalSize <= 20) return null
+            // If index frame spans more than 2 tail chunks, read from exact plain offset
+            val totalPlainApprox = (reader.chunkCount - 1).toLong() * reader.chunkSize +
+                reader.decryptChunk(reader.chunkCount - 1).size
+            val framePlainStart = (totalPlainApprox - frameTotalSize).coerceAtLeast(0L)
+            val indexBytes = reader.openStreamAtPlainOffset(framePlainStart).use { it.readBytes() }
+            if (indexBytes.size < 20) return null
+            val bb = ByteBuffer.wrap(indexBytes).order(ByteOrder.LITTLE_ENDIAN)
+            if (bb.int != ZSTD_SKIPPABLE_MAGIC) return null
+            val payloadLen = bb.int
+            val payload = ByteArray((payloadLen - 12).coerceAtLeast(0))
+            bb.get(payload)
+            val indexMap = parseIndexPayload(payload) ?: return null
+            val entry = indexMap[targetPath] ?: return false
+
+            reader.openStreamAtPlainOffset(entry.frameRawStart).use { plainSlice ->
+                val zis = ZstdInputStream(BufferedInputStream(plainSlice, IO_BUFFER_SIZE)).apply {
+                    setContinuous(true)
+                }
+                zis.use { tarStream ->
+                    if (entry.offsetInFrame > 0L) {
+                        RevTarWire.skipFully(tarStream, entry.offsetInFrame, ByteArray(IO_BUFFER_SIZE))
+                    }
+                    return scanTarStreamForSingleEntry(tarStream, targetPath, outFile)
+                }
+            }
+        }
+    }
+
+    private fun scanTarStreamForSingleEntry(
+        tarStream: InputStream,
+        normalizedTarget: String,
+        outFile: File
+    ): Boolean {
+        val headerBuf = ByteArray(RevTarWire.TAR_BLOCK)
+        val ioBuf = ByteArray(IO_BUFFER_SIZE)
+        var pendingLongName: String? = null
+        var pendingPax: Map<String, ByteArray>? = null
+        while (RevTarWire.readExact(tarStream, headerBuf)) {
+            if (RevTarWire.isZeroBlock(headerBuf)) break
+            val hdr = RevTarWire.parseUstarHeader(headerBuf)
+            val type = hdr.typeFlag
+            if (type == 'x'.code.toByte()) {
+                val paxBytes = readEntryBytes(tarStream, hdr.size)
+                skipTarPadding(tarStream, hdr.size, ioBuf)
+                pendingPax = RevTarWire.parsePaxPayloadBinary(paxBytes)
+                continue
+            }
+            if (type == 'L'.code.toByte()) {
+                val nameBytes = readEntryBytes(tarStream, hdr.size)
+                skipTarPadding(tarStream, hdr.size, ioBuf)
+                pendingLongName = String(nameBytes, Charsets.UTF_8).trimEnd('\u0000', '\n')
+                continue
+            }
+            val pax = pendingPax
+            val longName = pendingLongName
+            pendingPax = null
+            pendingLongName = null
+
+            val rawName = pax?.get("path")?.let { String(it, Charsets.UTF_8) } ?: longName ?: hdr.name
+            val entrySize = pax?.get("size")?.let { String(it, Charsets.UTF_8).toLongOrNull() } ?: hdr.size
+            val safe = RevSecurityGuards.sanitizeArchiveEntry(rawName)
+            if (safe == normalizedTarget && (type == '0'.code.toByte() || type == 0.toByte())) {
+                outFile.parentFile?.mkdirs()
+                BufferedOutputStream(FileOutputStream(outFile), IO_BUFFER_SIZE).use { fos ->
+                    var left = entrySize
+                    while (left > 0L) {
+                        val want = minOf(ioBuf.size.toLong(), left).toInt()
+                        val read = tarStream.read(ioBuf, 0, want)
+                        if (read <= 0) break
+                        fos.write(ioBuf, 0, read)
+                        left -= read
+                    }
+                }
+                return true
+            } else {
+                skipPayloadAndPadding(tarStream, entrySize, ioBuf)
+            }
+        }
+        return false
+    }
+
+    /**
+     * Streams Chunked AEAD (if encrypted) -> Zstd/GZIP/LZ4 -> TAR directly to [targets] with ZERO
      * decrypted plaintext temporary files.
-     *
-     * - [cleanRestore] = false (default, merge-over): extracts into an isolated staging directory
-     *   first, then merges entries onto each target directory and cleans up staging.
-     * - [cleanRestore] = true: wipes target directory contents before extracting directly into place.
-     * - Enforces `requireExplicitOwnership`: fails immediately if `targetUid <= 0 || targetGid <= 0`.
      */
     fun unpackArchiveToTargets(
         archiveFile: File,
@@ -279,7 +625,6 @@ object RevArchiveEngine {
         }
 
         try {
-            // Prepare destinations: wipe for cleanRestore, or isolate staging dir for merge-over.
             for (target in targets) {
                 target.targetDir.mkdirs()
                 if (cleanRestore) {
@@ -307,50 +652,56 @@ object RevArchiveEngine {
                 val buffered = BufferedInputStream(cipherOrRaw, IO_BUFFER_SIZE)
                 openDecompressStream(buffered).use { tarStream ->
                     val headerBuf = ByteArray(RevTarWire.TAR_BLOCK)
-                    var paxNext = linkedMapOf<String, ByteArray>()
-                    var gnuLongName: String? = null
-                    var gnuLongLink: String? = null
+                    var pendingLongName: String? = null
+                    var pendingLongLink: String? = null
+                    var pendingPax: Map<String, ByteArray>? = null
 
-                    while (true) {
+                    while (RevTarWire.readExact(tarStream, headerBuf)) {
                         if (isCancelled()) throw InterruptedException("ERR_CANCELLED: Restore cancelled")
-                        if (!RevTarWire.readExact(tarStream, headerBuf)) break
                         if (RevTarWire.isZeroBlock(headerBuf)) break
 
                         val hdr = RevTarWire.parseUstarHeader(headerBuf)
                         val type = hdr.typeFlag
 
-                        if (type == 'x'.code.toByte() || type == 'g'.code.toByte()) {
-                            val data = readEntryBytes(tarStream, hdr.size)
+                        if (type == 'x'.code.toByte()) {
+                            val paxBytes = readEntryBytes(tarStream, hdr.size)
                             skipTarPadding(tarStream, hdr.size, ioBuf)
-                            if (type == 'x'.code.toByte()) {
-                                paxNext.putAll(RevTarWire.parsePaxPayloadBinary(data))
-                            }
+                            pendingPax = RevTarWire.parsePaxPayloadBinary(paxBytes)
                             continue
                         }
-                        if (type == 'L'.code.toByte() || type == 'K'.code.toByte()) {
-                            val data = readEntryBytes(tarStream, hdr.size)
+                        if (type == 'g'.code.toByte()) {
+                            skipPayloadAndPadding(tarStream, hdr.size, ioBuf)
+                            continue
+                        }
+                        if (type == 'L'.code.toByte()) {
+                            val nameBytes = readEntryBytes(tarStream, hdr.size)
                             skipTarPadding(tarStream, hdr.size, ioBuf)
-                            val str = String(data, Charsets.UTF_8).trimEnd('\u0000')
-                            if (type == 'L'.code.toByte()) gnuLongName = str else gnuLongLink = str
+                            pendingLongName = String(nameBytes, Charsets.UTF_8).trimEnd('\u0000', '\n')
+                            continue
+                        }
+                        if (type == 'K'.code.toByte()) {
+                            val linkBytes = readEntryBytes(tarStream, hdr.size)
+                            skipTarPadding(tarStream, hdr.size, ioBuf)
+                            pendingLongLink = String(linkBytes, Charsets.UTF_8).trimEnd('\u0000', '\n')
                             continue
                         }
 
-                        val rawName = paxNext["path"]?.toString(Charsets.UTF_8) ?: gnuLongName ?: hdr.name
-                        val linkName = paxNext["linkpath"]?.toString(Charsets.UTF_8) ?: gnuLongLink ?: hdr.linkName
-                        val entrySize = paxNext["size"]?.toString(Charsets.UTF_8)?.toLongOrNull() ?: hdr.size
-                        val selinux = paxNext[RevTarWire.PAX_SELINUX_KEY]?.toString(Charsets.UTF_8)
-                        val entryXattrs = linkedMapOf<String, ByteArray>()
-                        for ((k, v) in paxNext) {
-                            if (k.startsWith(RevTarWire.PAX_XATTR_PREFIX) && k != RevTarWire.PAX_SELINUX_KEY) {
-                                val attrName = k.removePrefix(RevTarWire.PAX_XATTR_PREFIX)
-                                if (attrName.isNotBlank()) entryXattrs[attrName] = v
-                            }
-                        }
-                        paxNext = linkedMapOf()
-                        gnuLongName = null
-                        gnuLongLink = null
+                        val pax = pendingPax
+                        val longName = pendingLongName
+                        val longLink = pendingLongLink
+                        pendingPax = null
+                        pendingLongName = null
+                        pendingLongLink = null
 
-                        // Phase 1 & 3: skip hardlinks, FIFOs, devices, sockets cleanly with warning
+                        val rawName = pax?.get("path")?.let { String(it, Charsets.UTF_8) } ?: longName ?: hdr.name
+                        val linkName = pax?.get("linkpath")?.let { String(it, Charsets.UTF_8) } ?: longLink ?: hdr.linkName
+                        val entrySize = pax?.get("size")?.let { String(it, Charsets.UTF_8).toLongOrNull() } ?: hdr.size
+                        val selinux = pax?.get(RevTarWire.PAX_SELINUX_KEY)?.let { String(it, Charsets.UTF_8) }
+                        val entryXattrs = pax?.entries
+                            ?.filter { it.key.startsWith(RevTarWire.PAX_XATTR_PREFIX) && it.key != RevTarWire.PAX_SELINUX_KEY }
+                            ?.associate { it.key.removePrefix(RevTarWire.PAX_XATTR_PREFIX) to it.value }
+                            .orEmpty()
+
                         val isSupportedType = type == '0'.code.toByte() ||
                             type == 0.toByte() ||
                             type == '5'.code.toByte() ||
@@ -383,7 +734,6 @@ object RevArchiveEngine {
                         val extractRoot = if (cleanRestore) target.targetDir else stageDirs.getValue(target)
                         val outFile = RevSecurityGuards.requirePathUnderTarget(extractRoot, relPath)
 
-                        // Never trust archive UID/GID when explicit ownership is required
                         val resolvedUid = if (target.requireExplicitOwnership) {
                             target.targetUid
                         } else if (target.targetUid > 0) {
@@ -482,7 +832,6 @@ object RevArchiveEngine {
                 }
             }
 
-            // Merge-over: copy staged tree onto targetDir now that full archive authenticated cleanly.
             if (!cleanRestore) {
                 for ((target, stageDir) in stageDirs) {
                     if (isCancelled()) throw InterruptedException("ERR_CANCELLED: Restore cancelled")
@@ -495,17 +844,19 @@ object RevArchiveEngine {
                 }
             }
 
-            // Final ownership + SELinux pass across every target directory.
+            val selinuxDirs = mutableListOf<File>()
             for (target in targets) {
                 if (target.targetUid > 0 && target.targetGid > 0) {
                     RevPosixFs.chownRecursive(target.targetDir, target.targetUid, target.targetGid, target.cacheGid)
                 }
                 if (target.restoreSelinux) {
-                    RevPosixFs.restoreconRecursive(target.targetDir)
+                    selinuxDirs.add(target.targetDir)
                 }
             }
-            // Re-apply preserved POSIX xattrs & Linux file capabilities AFTER final chown/restorecon
-            // because Linux clears `security.capability` on ownership mutation.
+            if (selinuxDirs.isNotEmpty()) {
+                RevPosixFs.restoreconBatch(selinuxDirs)
+            }
+
             for ((dstFile, ctx) in pendingSelinuxByFile) {
                 if (dstFile.exists() && !RevPosixFs.isSymlink(dstFile)) {
                     RevPosixFs.applyOwnershipAndMode(dstFile, -1, -1, 0, false, 0L, ctx)
@@ -566,13 +917,151 @@ object RevArchiveEngine {
         return ArchiveStats(entriesProcessed = entries, bytesProcessed = bytesDone, encrypted = isEncrypted)
     }
 
+    private fun writeTarEntryWithSparse(
+        out: OutputStream,
+        entryName: String,
+        stat: RevPosixFs.PosixStat,
+        sourceFile: File?,
+        sparseExtents: List<LongRange>?,
+        ioBuffer: ByteArray,
+        isCancelled: () -> Boolean,
+        onBytesWritten: (Long) -> Unit
+    ) {
+        if (sparseExtents == null || sourceFile == null || !stat.isRegularFile || stat.size <= 0L) {
+            RevTarWire.writeTarEntry(out, entryName, stat, sourceFile, ioBuffer, isCancelled, onBytesWritten)
+            return
+        }
+        // Write TAR header + stream sparse extents without reading hole regions from disk:
+        val paxRecords = linkedMapOf<String, ByteArray>()
+        if (entryName.length > 99) paxRecords["path"] = entryName.toByteArray(Charsets.UTF_8)
+        if (stat.size > 8_589_934_591L) paxRecords["size"] = stat.size.toString().toByteArray(Charsets.UTF_8)
+        if (!stat.selinuxContext.isNullOrBlank()) paxRecords[RevTarWire.PAX_SELINUX_KEY] = stat.selinuxContext.toByteArray(Charsets.UTF_8)
+        for ((xName, xVal) in stat.xattrs) {
+            if (xName.isNotBlank() && xName != "security.selinux") {
+                paxRecords["${RevTarWire.PAX_XATTR_PREFIX}$xName"] = xVal
+            }
+        }
+        if (paxRecords.isNotEmpty()) {
+            val paxPayload = RevTarWire.buildPaxPayloadBinary(paxRecords)
+            val paxName = "PaxHeaders.0/${entryName.takeLast(60)}"
+            out.write(RevTarWire.buildUstarHeader(paxName, 0b110100100, 0, 0, paxPayload.size.toLong(), stat.mtimeSec, 'x'.code.toByte(), ""))
+            out.write(paxPayload)
+            val rem = (paxPayload.size.toLong() % RevTarWire.TAR_BLOCK).toInt()
+            if (rem != 0) out.write(ByteArray(RevTarWire.TAR_BLOCK - rem))
+        }
+        out.write(
+            RevTarWire.buildUstarHeader(
+                name = entryName.take(99),
+                mode = stat.mode,
+                uid = stat.uid,
+                gid = stat.gid,
+                size = stat.size,
+                mtimeSec = stat.mtimeSec,
+                typeFlag = '0'.code.toByte(),
+                linkName = ""
+            )
+        )
+        RandomAccessFile(sourceFile, "r").use { raf ->
+            var cursor = 0L
+            for (ext in sparseExtents) {
+                if (isCancelled()) throw InterruptedException("ERR_CANCELLED: Backup cancelled")
+                if (ext.first > cursor) {
+                    writeZeroSpan(out, ext.first - cursor, onBytesWritten)
+                    cursor = ext.first
+                }
+                val len = (ext.last - ext.first + 1L).coerceAtMost(stat.size - cursor)
+                if (len > 0L) {
+                    raf.seek(ext.first)
+                    var left = len
+                    while (left > 0L) {
+                        if (isCancelled()) throw InterruptedException("ERR_CANCELLED: Backup cancelled")
+                        val want = minOf(ioBuffer.size.toLong(), left).toInt()
+                        val read = raf.read(ioBuffer, 0, want)
+                        if (read <= 0) break
+                        out.write(ioBuffer, 0, read)
+                        left -= read
+                        cursor += read
+                        onBytesWritten(read.toLong())
+                    }
+                }
+            }
+            if (cursor < stat.size) {
+                writeZeroSpan(out, stat.size - cursor, onBytesWritten)
+            }
+        }
+        val rem = (stat.size % RevTarWire.TAR_BLOCK).toInt()
+        if (rem != 0) out.write(ByteArray(RevTarWire.TAR_BLOCK - rem))
+    }
+
+    private fun writeZeroSpan(out: OutputStream, count: Long, onBytesWritten: (Long) -> Unit) {
+        var left = count
+        while (left > 0L) {
+            val chunk = minOf(left, ZERO_BUF.size.toLong()).toInt()
+            out.write(ZERO_BUF, 0, chunk)
+            left -= chunk
+            onBytesWritten(chunk.toLong())
+        }
+    }
+
+    private fun writeSkippableIndexFrame(out: OutputStream, entries: List<IndexedEntry>) {
+        val payloadOut = ByteArrayOutputStream()
+        val dos = DataOutputStream(payloadOut)
+        dos.writeInt(entries.size)
+        for (e in entries) {
+            val pathBytes = e.path.toByteArray(Charsets.UTF_8)
+            dos.writeInt(pathBytes.size)
+            dos.write(pathBytes)
+            dos.writeLong(e.frameRawStart)
+            dos.writeLong(e.offsetInFrame)
+            dos.writeLong(e.fileSize)
+        }
+        dos.flush()
+        val payloadBytes = payloadOut.toByteArray()
+        val framePayloadLen = payloadBytes.size + 12
+        val totalFrameLen = 8 + framePayloadLen
+        val header = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(ZSTD_SKIPPABLE_MAGIC)
+            .putInt(framePayloadLen)
+            .array()
+        val footer = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(totalFrameLen)
+            .put(INDEX_FOOTER_MAGIC)
+            .array()
+        out.write(header)
+        out.write(payloadBytes)
+        out.write(footer)
+    }
+
+    private fun parseIndexPayload(payload: ByteArray): Map<String, IndexedEntry>? = runCatching {
+        val dis = DataInputStream(ByteArrayInputStream(payload))
+        val count = dis.readInt()
+        if (count < 0 || count > 2_000_000) return@runCatching null
+        val map = HashMap<String, IndexedEntry>(count)
+        repeat(count) {
+            val pLen = dis.readInt()
+            if (pLen <= 0 || pLen > 8192) return@runCatching null
+            val pBytes = ByteArray(pLen)
+            dis.readFully(pBytes)
+            val frameStart = dis.readLong()
+            val offsetInFrame = dis.readLong()
+            val size = dis.readLong()
+            val path = String(pBytes, Charsets.UTF_8)
+            map[path] = IndexedEntry(path, frameStart, offsetInFrame, size)
+        }
+        map
+    }.getOrNull()
+
+    private fun readIntLE(raf: RandomAccessFile): Int {
+        val b = ByteArray(4)
+        raf.readFully(b)
+        return ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN).int
+    }
+
     private fun walkAndStream(
         dir: File,
         relBase: String,
         prefix: String,
         src: TreeSource,
-        out: OutputStream,
-        ioBuf: ByteArray,
         isCancelled: () -> Boolean,
         onEntry: (String, RevPosixFs.PosixStat, File?) -> Unit,
         onSpecialSkipped: (String, RevPosixFs.PosixFileKind) -> Unit
@@ -605,7 +1094,7 @@ object RevArchiveEngine {
                 if (includeDir) {
                     onEntry(entryPath, st, null)
                 }
-                walkAndStream(child, relPath, prefix, src, out, ioBuf, isCancelled, onEntry, onSpecialSkipped)
+                walkAndStream(child, relPath, prefix, src, isCancelled, onEntry, onSpecialSkipped)
             } else {
                 if (src.includeGlobs.isNotEmpty() &&
                     src.includeGlobs.none { RevSecurityGuards.matchesGlob(relPath, it) }
@@ -686,7 +1175,8 @@ object RevArchiveEngine {
         val b3 = buffered.read()
         buffered.reset()
         return when {
-            b0 == 0x28 && b1 == 0xB5 && b2 == 0x2F && b3 == 0xFD -> ZstdInputStream(buffered)
+            b0 == 0x28 && b1 == 0xB5 && b2 == 0x2F && b3 == 0xFD ->
+                ZstdInputStream(buffered).apply { setContinuous(true) }
             b0 == 0x1F && b1 == 0x8B -> GZIPInputStream(buffered, IO_BUFFER_SIZE)
             b0 == 0x04 && b1 == 0x22 && b2 == 0x4D && b3 == 0x18 -> RevLz4Frame.Lz4FrameInputStream(buffered)
             else -> buffered
@@ -730,6 +1220,109 @@ object RevArchiveEngine {
         if (dataSize > 0L) {
             RevTarWire.skipFully(input, dataSize, scratch)
             skipTarPadding(input, dataSize, scratch)
+        }
+    }
+
+    private class CountingOutputStream(out: OutputStream) : FilterOutputStream(out) {
+        var count: Long = 0L
+            private set
+
+        override fun write(b: Int) {
+            out.write(b)
+            count++
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            out.write(b, off, len)
+            count += len
+        }
+    }
+
+    private class DigestOutputStream(
+        out: OutputStream,
+        private val digest: MessageDigest
+    ) : FilterOutputStream(out) {
+        override fun write(b: Int) {
+            out.write(b)
+            digest.update(b.toByte())
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            out.write(b, off, len)
+            digest.update(b, off, len)
+        }
+    }
+
+    private class NonClosingOutputStream(out: OutputStream) : FilterOutputStream(out) {
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            out.write(b, off, len)
+        }
+
+        override fun close() {
+            out.flush()
+        }
+    }
+
+    /**
+     * Writes an RFC 8878 valid Zstd frame containing uncompressed Raw_Block blocks (<= 128 KiB each),
+     * skipping CPU compression completely for incompressible files while remaining 100% readable
+     * by any Zstd decoder.
+     */
+    private class ZstdRawFrameOutputStream(private val out: OutputStream) : OutputStream() {
+        private val blockBuf = ByteArray(128 * 1024)
+        private var bufPos = 0
+        private var headerWritten = false
+        private var closed = false
+
+        private fun writeFrameHeaderIfNeeded() {
+            if (!headerWritten) {
+                headerWritten = true
+                // Magic: 0xFD2FB528 LE, FHD: 0x00, Window_Descriptor: 0x40 (256 KiB)
+                out.write(byteArrayOf(0x28, 0xB5.toByte(), 0x2F, 0xFD.toByte(), 0x00, 0x40))
+            }
+        }
+
+        private fun emitBlock(isLast: Boolean) {
+            writeFrameHeaderIfNeeded()
+            val headerVal = (bufPos shl 3) or (if (isLast) 1 else 0)
+            out.write(
+                byteArrayOf(
+                    (headerVal and 0xFF).toByte(),
+                    ((headerVal ushr 8) and 0xFF).toByte(),
+                    ((headerVal ushr 16) and 0xFF).toByte()
+                )
+            )
+            if (bufPos > 0) {
+                out.write(blockBuf, 0, bufPos)
+                bufPos = 0
+            }
+        }
+
+        override fun write(b: Int) {
+            if (closed) throw IllegalStateException("Stream closed")
+            if (bufPos == blockBuf.size) emitBlock(isLast = false)
+            blockBuf[bufPos++] = b.toByte()
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            if (closed) throw IllegalStateException("Stream closed")
+            var pos = off
+            var left = len
+            while (left > 0) {
+                if (bufPos == blockBuf.size) emitBlock(isLast = false)
+                val take = minOf(blockBuf.size - bufPos, left)
+                System.arraycopy(b, pos, blockBuf, bufPos, take)
+                bufPos += take
+                pos += take
+                left -= take
+            }
+        }
+
+        override fun close() {
+            if (closed) return
+            closed = true
+            emitBlock(isLast = true)
+            out.flush()
         }
     }
 }

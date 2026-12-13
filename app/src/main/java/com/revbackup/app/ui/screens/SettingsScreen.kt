@@ -71,6 +71,7 @@ fun SettingsScreen(
     onRequestShizuku: () -> Unit = {},
     onOpenActivityLog: () -> Unit = {},
     onOpenSysMount: () -> Unit = {},
+    onOpenAdvancedSettings: () -> Unit = {},
     onOpenUpdatesAbout: () -> Unit = {},
     onOpenMessagesBackup: () -> Unit = {},
     onOpenFoldersBackup: () -> Unit = {},
@@ -509,26 +510,6 @@ fun SettingsScreen(
                         onClick = onOpenDeviceBt,
                         modifier = Modifier.testTag("settings_device_bt")
                     )
-                    ConnectedGroupItem(
-                        title = "System app & stealth tools",
-                        subtitle = if (mountsCount > 0) "$mountsCount mounted · Hide root tells" else "Install as system app & hide tells",
-                        icon = Icons.Rounded.VisibilityOff,
-                        iconBg = vault.warningContainer,
-                        iconTint = vault.onWarningContainer,
-                        position = ConnectedGroupPosition.MIDDLE,
-                        onClick = onOpenSysMount,
-                        modifier = Modifier.testTag("settings_sys_mount")
-                    )
-                    ConnectedGroupItem(
-                        title = "System & Root files",
-                        subtitle = "Modules, scripts & /data/adb backups",
-                        icon = Icons.Rounded.Terminal,
-                        iconBg = MaterialTheme.colorScheme.primaryContainer,
-                        iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        position = ConnectedGroupPosition.MIDDLE,
-                        onClick = onOpenAdbTree,
-                        modifier = Modifier.testTag("settings_adb_tree")
-                    )
                 }
                 ConnectedGroupItem(
                     title = "Activity log",
@@ -536,9 +517,19 @@ fun SettingsScreen(
                     icon = Icons.AutoMirrored.Rounded.ReceiptLong,
                     iconBg = vault.dangerContainer,
                     iconTint = vault.onDangerContainer,
-                    position = ConnectedGroupPosition.BOTTOM,
+                    position = ConnectedGroupPosition.MIDDLE,
                     onClick = onOpenActivityLog,
                     modifier = Modifier.testTag("settings_revlogger")
+                )
+                ConnectedGroupItem(
+                    title = "Advanced settings",
+                    subtitle = if (overview.isRooted) "Root modules, stealth mount, cloud CLI & verifier" else "Cloud CLI status, verifier & vault diagnostics",
+                    icon = Icons.Rounded.AdminPanelSettings,
+                    iconBg = MaterialTheme.colorScheme.secondaryContainer,
+                    iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    position = ConnectedGroupPosition.BOTTOM,
+                    onClick = onOpenAdvancedSettings,
+                    modifier = Modifier.testTag("settings_advanced_button")
                 )
             }
         }

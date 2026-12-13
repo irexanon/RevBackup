@@ -20,6 +20,7 @@ class BootSweepReceiver : BroadcastReceiver() {
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
+                runCatching { FgsTimeoutOverrideManager.revertIfActive(context) }
                 ScheduleWorker.enqueuePeriodicHeartbeat(context)
                 runCatching { ExactScheduleAlarmScheduler.syncNextExactAlarm(context) }
                 val engine = RevEngineFactory.create(AppEngineEnvironmentFactory.create(context))

@@ -226,7 +226,7 @@ fun SchedulesScreen(
                             modifier = Modifier
                                 .size(56.dp)
                                 .clip(RoundedCornerShape(16.dp))
-                                .background(cs.primary.copy(alpha = 0.14f)),
+                                .background(cs.primaryContainer),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
@@ -291,7 +291,7 @@ fun SchedulesScreen(
                                     text = if (nextJob.enabled) "Next · $catLabel" else "Paused",
                                     icon = catIcon,
                                     color = cs.primary,
-                                    containerColor = cs.primary.copy(alpha = 0.14f)
+                                    containerColor = cs.primaryContainer
                                 )
                                 FilledTonalButton(
                                     onClick = { onRunNow(nextJob) },
@@ -440,7 +440,7 @@ fun SchedulesScreen(
                                     modifier = Modifier
                                         .size(40.dp)
                                         .clip(CircleShape)
-                                        .background(vault.warning.copy(alpha = 0.18f)),
+                                        .background(vault.warningContainer),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
@@ -748,10 +748,10 @@ fun SchedulesScreen(
                             if (job.lastRunStatus.isNotBlank()) {
                                 item {
                                     val (statusText, statusColor, statusBg) = when (job.lastRunStatus) {
-                                        "ok" -> Triple("Last run OK", vault.verified, vault.verified.copy(alpha = 0.14f))
+                                        "ok" -> Triple("Last run OK", vault.onVerifiedContainer, vault.verifiedContainer)
                                         "blocked" -> Triple(formatScheduleBlockLabel(job.lastBlockReason), vault.onWarningContainer, vault.warningContainer)
                                         "retry_pending" -> Triple("Retry #${job.consecutiveFailures} in 15m", vault.onWarningContainer, vault.warningContainer)
-                                        else -> Triple("Last run failed", vault.danger, vault.danger.copy(alpha = 0.14f))
+                                        else -> Triple("Last run failed", vault.onDangerContainer, vault.dangerContainer)
                                     }
                                     StatusPill(
                                         text = statusText,

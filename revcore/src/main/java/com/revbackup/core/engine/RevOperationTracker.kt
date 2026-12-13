@@ -43,6 +43,10 @@ internal class RevOperationTracker(private val env: EngineEnvironment) {
     @Volatile
     var notificationSoundsEnabled: Boolean = true
 
+    private val lastUiEmitMs = ConcurrentHashMap<String, Long>()
+    private val lastUiPhase = ConcurrentHashMap<String, String>()
+    private val lastNotifEmitMs = ConcurrentHashMap<String, Long>()
+
     fun emitMessage(message: String) {
         _lastMessage.value = message
     }
@@ -52,14 +56,32 @@ internal class RevOperationTracker(private val env: EngineEnvironment) {
     }
 
     fun upsertOp(progress: OperationProgress) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val prevMs = lastUiEmitMs[progress.opid] ?: 0L
+        val prevPhase = lastUiPhase[progress.opid]
+        val isTerminalOrInitial = progress.done || prevPhase == null || prevPhase != progress.phase
+        if (!isTerminalOrInitial && (now - prevMs) < 200L) {
+            // Coalesce high-frequency intermediate UI progress updates to ~5 Hz
+            return
+        }
+        lastUiEmitMs[progress.opid] = now
+        lastUiPhase[progress.opid] = progress.phase
+
         _activeOps.update { list ->
             val filtered = list.filterNot { it.opid == progress.opid }
             (listOf(progress) + filtered).take(20)
         }
         if (progress.done) {
+            lastUiEmitMs.remove(progress.opid)
+            lastUiPhase.remove(progress.opid)
+            lastNotifEmitMs.remove(progress.opid)
             env.foregroundBridge.onOperationFinished(progress, notificationSoundsEnabled)
         } else {
-            env.foregroundBridge.onOperationProgress(progress)
+            val prevNotif = lastNotifEmitMs[progress.opid] ?: 0L
+            if ((now - prevNotif) >= 1000L || prevPhase != progress.phase) {
+                lastNotifEmitMs[progress.opid] = now
+                env.foregroundBridge.onOperationProgress(progress)
+            }
         }
     }
 

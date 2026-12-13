@@ -6,6 +6,7 @@ import com.revbackup.core.archive.RevArchiveEngine
 import com.revbackup.core.archive.RevPosixFs
 import com.revbackup.core.ipc.IRevDaemon
 import com.revbackup.core.ipc.IRevProgressCallback
+import com.revbackup.core.privilege.RevPathResolver
 import com.revbackup.core.security.RevSecurityGuards
 import org.json.JSONArray
 import org.json.JSONObject
@@ -28,6 +29,11 @@ class RevDaemonImpl(
     private val modeLabel: String,
     private val expectedCallerUid: Int = resolveRevBackupUidFromPackagesList()
 ) : IRevDaemon.Stub() {
+
+    private fun resolveBypassPath(rawPath: String): String {
+        val isDaemonRoot = Process.myUid() == 0 || modeLabel.equals("root", ignoreCase = true)
+        return RevPathResolver.resolvePrivilegedPath(rawPath, userId = 0, isRooted = isDaemonRoot)
+    }
 
     private fun enforceCallerAuthorized() {
         val callingUid = Binder.getCallingUid()
@@ -64,10 +70,11 @@ class RevDaemonImpl(
 
     override fun statPath(path: String): String {
         enforceCallerAuthorized()
-        if (!RevSecurityGuards.isAllowedReadPath(path)) {
+        val resolved = resolveBypassPath(path)
+        if (!RevSecurityGuards.isAllowedReadPath(resolved)) {
             return JSONObject().put("exists", false).put("error", "ERR_PATH_REJECTED").toString()
         }
-        val file = File(path)
+        val file = File(resolved)
         if (!RevPosixFs.isReadableLinkOrFile(file)) {
             return JSONObject().put("exists", false).toString()
         }
@@ -76,10 +83,11 @@ class RevDaemonImpl(
 
     override fun listDir(path: String): String {
         enforceCallerAuthorized()
-        if (!RevSecurityGuards.isAllowedReadPath(path)) {
+        val resolved = resolveBypassPath(path)
+        if (!RevSecurityGuards.isAllowedReadPath(resolved)) {
             return JSONObject().put("ok", false).put("error", "ERR_PATH_REJECTED").toString()
         }
-        val dir = File(path)
+        val dir = File(resolved)
         if (!dir.exists() || !dir.isDirectory) {
             return JSONObject().put("ok", false).put("entries", JSONArray()).toString()
         }
@@ -102,8 +110,9 @@ class RevDaemonImpl(
 
     override fun measurePathBytes(path: String): Long {
         enforceCallerAuthorized()
-        if (!RevSecurityGuards.isAllowedReadPath(path)) return 0L
-        val root = File(path)
+        val resolved = resolveBypassPath(path)
+        if (!RevSecurityGuards.isAllowedReadPath(resolved)) return 0L
+        val root = File(resolved)
         if (!RevPosixFs.isReadableLinkOrFile(root)) return 0L
         var total = 0L
         fun walk(f: File, depth: Int) {
@@ -172,17 +181,19 @@ class RevDaemonImpl(
         callback: IRevProgressCallback?
     ): String {
         enforceCallerAuthorized()
-        if (!RevSecurityGuards.isAllowedReadPath(sourceDir) || !RevSecurityGuards.isAllowedWritePath(outArchivePath)) {
+        val resolvedSrc = resolveBypassPath(sourceDir)
+        val resolvedOut = resolveBypassPath(outArchivePath)
+        if (!RevSecurityGuards.isAllowedReadPath(resolvedSrc) || !RevSecurityGuards.isAllowedWritePath(resolvedOut)) {
             return errorJson("ERR_PATH_REJECTED", "Source or output path is outside allowed boundaries")
         }
-        val src = File(sourceDir)
+        val src = File(resolvedSrc)
         if (!src.exists() || !src.isDirectory) {
             return errorJson("ERR_NOT_FOUND", "Directory does not exist: $sourceDir")
         }
         return runCatching {
             val stats = RevArchiveEngine.packTreesToArchive(
                 sources = listOf(RevArchiveEngine.TreeSource(src, "", excludeCache, includeGlobs?.toList().orEmpty(), excludeGlobs?.toList().orEmpty())),
-                outArchiveFile = File(outArchivePath),
+                outArchiveFile = File(resolvedOut),
                 passphrase = passphrase,
                 onProgress = { pct, item, done, total ->
                     runCatching { callback?.onProgress(pct, "packing", item, done, total) }
@@ -193,6 +204,7 @@ class RevDaemonImpl(
                 .put("entries", stats.entriesProcessed)
                 .put("bytes", stats.bytesProcessed)
                 .put("encrypted", stats.encrypted)
+                .put("sha256", stats.archiveSha256)
                 .put("skippedSpecial", stats.skippedSpecial)
                 .put("warnings", JSONArray(stats.warnings))
                 .toString()
@@ -208,16 +220,18 @@ class RevDaemonImpl(
         callback: IRevProgressCallback?
     ): String {
         enforceCallerAuthorized()
-        if (!RevSecurityGuards.isAllowedReadPath(archivePath) || !RevSecurityGuards.isAllowedWritePath(targetDir)) {
+        val resolvedArchive = resolveBypassPath(archivePath)
+        val resolvedTarget = resolveBypassPath(targetDir)
+        if (!RevSecurityGuards.isAllowedReadPath(resolvedArchive) || !RevSecurityGuards.isAllowedWritePath(resolvedTarget)) {
             return errorJson("ERR_PATH_REJECTED", "Archive or target path is outside allowed boundaries")
         }
         return runCatching {
             val stats = RevArchiveEngine.unpackArchiveToTargets(
-                archiveFile = File(archivePath),
+                archiveFile = File(resolvedArchive),
                 targets = listOf(
                     RevArchiveEngine.RestoreTarget(
                         archivePrefix = "",
-                        targetDir = File(targetDir),
+                        targetDir = File(resolvedTarget),
                         restoreSelinux = false,
                         requireExplicitOwnership = false
                     )
@@ -267,15 +281,17 @@ class RevDaemonImpl(
         if (!RevSecurityGuards.isValidPackageName(packageName)) {
             return errorJson("ERR_INVALID_PACKAGE", "Invalid package name: $packageName")
         }
-        if (!RevSecurityGuards.isAllowedWritePath(outArchivePath)) {
+        val resolvedOutArchive = resolveBypassPath(outArchivePath)
+        if (!RevSecurityGuards.isAllowedWritePath(resolvedOutArchive)) {
             return errorJson("ERR_PATH_REJECTED", "Invalid archive output path")
         }
         val sources = mutableListOf<RevArchiveEngine.TreeSource>()
         if (sourceDataDir.isNotBlank()) {
-            if (!RevSecurityGuards.isAllowedReadPath(sourceDataDir)) {
+            val resolvedCe = resolveBypassPath(sourceDataDir)
+            if (!RevSecurityGuards.isAllowedReadPath(resolvedCe)) {
                 return errorJson("ERR_PATH_REJECTED", "Disallowed source data path")
             }
-            val ceDir = File(sourceDataDir)
+            val ceDir = File(resolvedCe)
             if (ceDir.exists() && ceDir.isDirectory) {
                 sources.add(RevArchiveEngine.TreeSource(ceDir, "ce", excludeCache, includeGlobs?.toList().orEmpty(), excludeGlobs?.toList().orEmpty()))
             }
@@ -295,7 +311,7 @@ class RevDaemonImpl(
         return runCatching {
             val stats = RevArchiveEngine.packTreesToArchive(
                 sources = sources,
-                outArchiveFile = File(outArchivePath),
+                outArchiveFile = File(resolvedOutArchive),
                 passphrase = passphrase,
                 onProgress = { pct, item, done, total ->
                     runCatching { callback?.onProgress(pct, "packing-data", item, done, total) }
@@ -306,6 +322,7 @@ class RevDaemonImpl(
                 .put("entries", stats.entriesProcessed)
                 .put("bytes", stats.bytesProcessed)
                 .put("encrypted", stats.encrypted)
+                .put("sha256", stats.archiveSha256)
                 .put("skippedSpecial", stats.skippedSpecial)
                 .put("warnings", JSONArray(stats.warnings))
                 .toString()
@@ -331,19 +348,21 @@ class RevDaemonImpl(
         if (!RevSecurityGuards.isValidPackageName(packageName)) {
             return errorJson("ERR_INVALID_PACKAGE", "Invalid package name: $packageName")
         }
-        if (!RevSecurityGuards.isAllowedReadPath(archivePath)) {
+        val resolvedArchivePath = resolveBypassPath(archivePath)
+        if (!RevSecurityGuards.isAllowedReadPath(resolvedArchivePath)) {
             return errorJson("ERR_PATH_REJECTED", "Disallowed archive path")
         }
         val targets = mutableListOf<RevArchiveEngine.RestoreTarget>()
         if (targetDataDir.isNotBlank()) {
-            if (!RevSecurityGuards.isAllowedWritePath(targetDataDir)) {
+            val resolvedTarget = resolveBypassPath(targetDataDir)
+            if (!RevSecurityGuards.isAllowedWritePath(resolvedTarget)) {
                 return errorJson("ERR_PATH_REJECTED", "Disallowed target data path")
             }
-            val isPrivateAppData = targetDataDir.startsWith("/data/user/") || targetDataDir.startsWith("/data/data/")
+            val isPrivateAppData = resolvedTarget.startsWith("/data/user/") || resolvedTarget.startsWith("/data/data/")
             targets.add(
                 RevArchiveEngine.RestoreTarget(
                     archivePrefix = "ce",
-                    targetDir = File(targetDataDir),
+                    targetDir = File(resolvedTarget),
                     targetUid = targetUid,
                     targetGid = targetGid,
                     cacheGid = cacheGid,
@@ -373,7 +392,7 @@ class RevDaemonImpl(
         }
         return runCatching {
             val stats = RevArchiveEngine.unpackArchiveToTargets(
-                archiveFile = File(archivePath),
+                archiveFile = File(resolvedArchivePath),
                 targets = targets,
                 passphrase = passphrase,
                 cleanRestore = cleanRestore,
@@ -545,6 +564,21 @@ class RevDaemonImpl(
         return RevDaemonSystemOps.deleteSystemSetting(namespace, key)
     }
 
+    override fun getDeviceConfig(namespace: String, key: String): String {
+        enforceCallerAuthorized()
+        return RevDaemonSystemOps.getDeviceConfig(namespace, key).toString()
+    }
+
+    override fun putDeviceConfig(namespace: String, key: String, value: String): Boolean {
+        enforceCallerAuthorized()
+        return RevDaemonSystemOps.putDeviceConfig(namespace, key, value)
+    }
+
+    override fun deleteDeviceConfig(namespace: String, key: String): Boolean {
+        enforceCallerAuthorized()
+        return RevDaemonSystemOps.deleteDeviceConfig(namespace, key)
+    }
+
     override fun backupSystemPhoneData(
         category: String,
         outArchivePath: String,
@@ -640,7 +674,7 @@ class RevDaemonImpl(
     ): String {
         enforceCallerAuthorized()
         return RevDaemonSystemOps.createDaemonSnapshot(
-            sourceDir, repoDir, excludeCache,
+            resolveBypassPath(sourceDir), resolveBypassPath(repoDir), excludeCache,
             includeGlobs?.toList().orEmpty(),
             excludeGlobs?.toList().orEmpty(),
             passphrase, dryRun, callback
@@ -659,7 +693,7 @@ class RevDaemonImpl(
     ): String {
         enforceCallerAuthorized()
         return RevDaemonSystemOps.restoreDaemonSnapshot(
-            repoDir, snapshotId, targetDir, targetUid, targetGid, restoreSelinux, cleanRestore, passphrase
+            resolveBypassPath(repoDir), snapshotId, resolveBypassPath(targetDir), targetUid, targetGid, restoreSelinux, cleanRestore, passphrase
         ).toString()
     }
 
@@ -677,7 +711,7 @@ class RevDaemonImpl(
     ): String {
         enforceCallerAuthorized()
         return RevDaemonSystemOps.syncDaemonMirror(
-            sourceDir, mirrorDir, excludeCache,
+            resolveBypassPath(sourceDir), resolveBypassPath(mirrorDir), excludeCache,
             includeGlobs?.toList().orEmpty(),
             excludeGlobs?.toList().orEmpty(),
             deleteExtraneous, dryRun, targetUid, targetGid, restoreSelinux

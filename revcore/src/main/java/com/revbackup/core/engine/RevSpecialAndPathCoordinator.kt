@@ -2,15 +2,23 @@ package com.revbackup.core.engine
 
 import android.net.Uri
 import com.revbackup.core.api.EngineEnvironment
-import com.revbackup.core.archive.RevArchiveEngine
 import com.revbackup.core.archive.RevFolderIncrementalEngine
-import com.revbackup.core.crypto.RevRecoveryKit
 import com.revbackup.core.archive.RevMirrorEngine
 import com.revbackup.core.archive.RevSnapshotEngine
+import com.revbackup.core.crypto.RevRecoveryKit
 import com.revbackup.core.daemon.RevDaemonClient
 import com.revbackup.core.model.*
 import com.revbackup.core.phonedata.RevPhoneDataEngine
-import com.revbackup.core.privilege.ShizukuBridge
+import com.revbackup.core.privilege.PrivilegeManager
+import com.revbackup.core.privilege.RevPathResolver
+import com.revbackup.core.archive.RevArchiveEngine
+import com.revbackup.core.store.BackupKind
+import com.revbackup.core.store.FolderBackupType
+import com.revbackup.core.store.PartStatus
+import com.revbackup.core.store.UnifiedBackupPart
+import com.revbackup.core.store.UnifiedFolderMeta
+import com.revbackup.core.store.UnifiedManifest
+import com.revbackup.core.store.UnifiedManifestCodec
 import com.revbackup.core.system.RevSystemManager
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -18,7 +26,8 @@ import java.io.File
 import java.util.UUID
 
 /**
- * Coordinates special phone data, local/SAF folder, and root /data/adb backups & restores.
+ * Coordinates special phone data, local/SAF folder, and root /data/adb backups & restores
+ * on top of the single unified backup store.
  */
 internal class RevSpecialAndPathCoordinator(
     private val env: EngineEnvironment,
@@ -33,17 +42,8 @@ internal class RevSpecialAndPathCoordinator(
 ) {
     private val isRooted: Boolean get() = isRootedProvider()
 
-    private suspend fun resolveActiveDaemonBackend(): RevDaemonClient.Backend? {
-        if (isRooted && RevDaemonClient.ping(env.appContext, RevDaemonClient.Backend.ROOT) != null) {
-            return RevDaemonClient.Backend.ROOT
-        }
-        val shizuku = ShizukuBridge.probeStatus(env.appContext)
-        if (shizuku.running && shizuku.permissionGranted) {
-            val sb = if (shizuku.privilegeMode == "Root") RevDaemonClient.Backend.ROOT else RevDaemonClient.Backend.SHIZUKU
-            if (RevDaemonClient.ping(env.appContext, sb) != null) return sb
-        }
-        return null
-    }
+    private suspend fun resolveActiveDaemonBackend(): RevDaemonClient.Backend? =
+        PrivilegeManager.resolveDaemonBackend(env.appContext)
 
     fun startSpecialBackup(
         categories: List<String>,
@@ -83,12 +83,36 @@ internal class RevSpecialAndPathCoordinator(
                     val upRes = cloudCoordinator.uploadDirToDestination(uploadTarget.first, uploadTarget.second, "_special", File(rec.ref))
                     if (upRes.isSuccess) cloudNote = " & synced to ${uploadTarget.first.name}"
                 }
-                tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "special-backup", percent = 100, phase = "verified", done = true, ok = true, summaryDetail = "Saved ${rec.categories.joinToString(", ")}$cloudNote"))
-                tracker.emitMessage("Backed up ${rec.categories.joinToString(", ")}$cloudNote")
+                val finalPhase = if (rec.runStatus == OperationRunStatus.COMPLETED_WITH_ISSUES) "completed_with_issues" else "verified"
+                tracker.upsertOp(
+                    OperationProgress(
+                        opid = opid, title = title, type = "special-backup", percent = 100,
+                        phase = finalPhase, done = true, ok = rec.runStatus != OperationRunStatus.FAILED,
+                        runStatus = rec.runStatus,
+                        partResults = rec.partResults,
+                        timingSpans = rec.timingSpans,
+                        summaryDetail = "Saved ${rec.categories.joinToString(", ")}$cloudNote"
+                    )
+                )
+                tracker.emitMessage(
+                    if (rec.runStatus == OperationRunStatus.COMPLETED_WITH_ISSUES)
+                        "Backed up ${rec.categories.joinToString(", ")} with partial warnings$cloudNote"
+                    else
+                        "Backed up ${rec.categories.joinToString(", ")}$cloudNote"
+                )
                 onRefreshVault()
             }.onFailure { err ->
                 val friendly = FriendlyErrorTranslator.humanize("ERR_SPECIAL_BACKUP", err.message.orEmpty())
-                tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "special-backup", percent = 100, phase = "failed", done = true, ok = false, errorMessage = friendly))
+                store.appendAudit("special-backup", categories.joinToString(","), "FAILED", friendly, "ERR_SPECIAL_BACKUP")
+                tracker.upsertOp(
+                    OperationProgress(
+                        opid = opid, title = title, type = "special-backup", percent = 100,
+                        phase = "failed", done = true, ok = false,
+                        runStatus = OperationRunStatus.FAILED,
+                        errorCode = "ERR_SPECIAL_BACKUP",
+                        errorMessage = friendly
+                    )
+                )
                 tracker.emitMessage(friendly)
             }
             tracker.runningJobs.remove(opid)
@@ -104,19 +128,38 @@ internal class RevSpecialAndPathCoordinator(
         tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "special-restore", percent = 10, phase = "restoring"))
         tracker.notifyForegroundStart(title)
         val job = tracker.scope.launch {
-            val res = phoneDataEngine.restoreSpecialLocal(
+            val res = phoneDataEngine.restoreSpecialWithOutcomes(
                 ref = ref, categories = categories, passphrase = password,
                 onProgress = { pct, phase, item ->
                     tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "special-restore", percent = pct, phase = phase, item = item))
                 },
                 systemManager = systemManager, isRooted = isRooted
             )
-            res.onSuccess { msg ->
-                tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "special-restore", percent = 100, phase = "restored", done = true, ok = true, summaryDetail = msg))
-                tracker.emitMessage(msg)
+            res.onSuccess { outcome ->
+                val finalPhase = if (outcome.runStatus == OperationRunStatus.COMPLETED_WITH_ISSUES) "completed_with_issues" else "restored"
+                tracker.upsertOp(
+                    OperationProgress(
+                        opid = opid, title = title, type = "special-restore", percent = 100,
+                        phase = finalPhase, done = true, ok = outcome.runStatus != OperationRunStatus.FAILED,
+                        runStatus = outcome.runStatus,
+                        partResults = outcome.partResults,
+                        timingSpans = outcome.timingSpans,
+                        summaryDetail = outcome.summary
+                    )
+                )
+                tracker.emitMessage(outcome.summary)
             }.onFailure { err ->
                 val friendly = FriendlyErrorTranslator.humanize("ERR_SPECIAL_RESTORE", err.message.orEmpty())
-                tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "special-restore", percent = 100, phase = "failed", done = true, ok = false, errorMessage = friendly))
+                store.appendAudit("special-restore", categories.joinToString(","), "FAILED", friendly, "ERR_SPECIAL_RESTORE")
+                tracker.upsertOp(
+                    OperationProgress(
+                        opid = opid, title = title, type = "special-restore", percent = 100,
+                        phase = "failed", done = true, ok = false,
+                        runStatus = OperationRunStatus.FAILED,
+                        errorCode = "ERR_SPECIAL_RESTORE",
+                        errorMessage = friendly
+                    )
+                )
                 tracker.emitMessage(friendly)
             }
             tracker.runningJobs.remove(opid)
@@ -135,20 +178,29 @@ internal class RevSpecialAndPathCoordinator(
         dryRun: Boolean = false
     ): String {
         val opid = "pbk-${UUID.randomUUID().toString().take(8)}"
-        val title = "Folder Backup: ${File(sourcePath).name}"
+        val displayName = File(sourcePath).name.ifBlank { sourcePath }
+        val title = "Folder Backup: $displayName"
         tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-backup", percent = 10, phase = "scanning"))
         tracker.notifyForegroundStart(title)
         val job = tracker.scope.launch {
+            val startMs = System.currentTimeMillis()
             val prefs = env.readHostPrefs()
             val effectivePass = password.ifBlank { if (prefs.foldersEncrypt) store.readGlobalPassphrase() else "" }
             val backend = resolveActiveDaemonBackend()
-            val slug = File(sourcePath).name.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "folder" }
+            val folderId = UnifiedManifestCodec.computeFolderId(sourcePath)
+            val slug = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "folder" }
             val canDirectRead = File(sourcePath).canRead()
+            val preflightErr: Throwable? = if (!dryRun && canDirectRead) {
+                val estBytes = if (File(sourcePath).isDirectory) store.calculateDirectorySize(File(sourcePath)) else File(sourcePath).length()
+                store.checkFreeSpaceBytes(estBytes).exceptionOrNull()
+            } else null
 
             val res: Result<PathBackupRecord> = when {
+                preflightErr != null -> Result.failure(preflightErr)
                 mode.equals("snapshot", ignoreCase = true) && (canDirectRead || (backend != null && isRooted)) -> runCatching {
-                    val repoDir = File(store.pathBackupsRoot, ".snapshot_repos/$slug")
-                    val createdAt = store.nowIso()
+                    val repoDir = File(store.unifiedStore.scopeRoot(BackupKind.FOLDER, folderId), ".snapshot_repo")
+                    val nowMs = System.currentTimeMillis()
+                    val createdAt = UnifiedManifestCodec.formatMsToIso(nowMs)
                     if (canDirectRead) {
                         val snap = RevSnapshotEngine.createSnapshot(
                             sourceDir = File(sourcePath),
@@ -160,15 +212,50 @@ internal class RevSpecialAndPathCoordinator(
                         if (dryRun) {
                             PathBackupRecord("dry-run://$slug", sourcePath, createdAt, snap.totalBytes, effectivePass.isNotBlank(), "snapshot")
                         } else {
-                            val outDir = File(store.pathBackupsRoot, "${slug}_${store.stampNow}").apply { mkdirs() }
-                            File(outDir, "manifest.json").writeText(
-                                JSONObject().put("source_path", sourcePath).put("created_at", createdAt)
-                                    .put("size_bytes", snap.totalBytes).put("encrypted", effectivePass.isNotBlank())
-                                    .put("compression", "snapshot").put("snapshot_id", snap.snapshotId)
+                            val outDir = store.unifiedStore.allocateBackupDir(BackupKind.FOLDER, folderId, "snap")
+                            val committed = store.unifiedStore.commitBackup(
+                                dir = outDir,
+                                manifest = UnifiedManifest(
+                                    backupId = outDir.name,
+                                    ref = outDir.absolutePath,
+                                    kind = BackupKind.FOLDER,
+                                    scopeId = folderId,
+                                    title = displayName,
+                                    createdAt = createdAt,
+                                    createdAtMs = nowMs,
+                                    mode = "snapshot",
+                                    compression = "snapshot",
+                                    encrypted = effectivePass.isNotBlank(),
+                                    sizeBytes = snap.totalBytes,
+                                    parts = listOf(
+                                        UnifiedBackupPart(
+                                            partId = "folder_snapshot",
+                                            sizeBytes = snap.totalBytes,
+                                            status = PartStatus.SUCCESS,
+                                            durationMs = System.currentTimeMillis() - startMs,
+                                            snapshotId = snap.snapshotId,
+                                            snapshotRepo = repoDir.absolutePath,
+                                            sourcePath = sourcePath
+                                        )
+                                    ),
+                                    folderMeta = UnifiedFolderMeta(
+                                        folderId = folderId,
+                                        displayName = displayName,
+                                        sourcePath = sourcePath,
+                                        backupType = FolderBackupType.BASE,
+                                        baseBackupId = outDir.name,
+                                        baseRef = outDir.absolutePath,
+                                        includeHidden = prefs.foldersIncludeHidden,
+                                        skipCache = prefs.foldersSkipCache,
+                                        preserveTimestamps = prefs.foldersPreserveTimestamps,
+                                        engine = "revcore-snapshot"
+                                    )
+                                ),
+                                extraRawFields = JSONObject()
+                                    .put("snapshot_id", snap.snapshotId)
                                     .put("snapshot_repo", repoDir.absolutePath)
-                                    .put("engine", "revcore-snapshot").toString(2)
                             )
-                            PathBackupRecord(outDir.absolutePath, sourcePath, createdAt, snap.totalBytes, effectivePass.isNotBlank(), "snapshot")
+                            committed.toPathBackupRecord()
                         }
                     } else {
                         val daemonRes = RevDaemonClient.createDaemonSnapshot(
@@ -182,43 +269,116 @@ internal class RevSpecialAndPathCoordinator(
                         )
                         if (!daemonRes.optBoolean("ok", false)) error(daemonRes.optString("message", "Snapshot folder backup failed"))
                         val bytes = daemonRes.optLong("bytes", 0L)
+                        val snapId = daemonRes.optString("snapshotId")
                         if (dryRun) {
                             PathBackupRecord("dry-run://$slug", sourcePath, createdAt, bytes, effectivePass.isNotBlank(), "snapshot")
                         } else {
-                            val outDir = File(store.pathBackupsRoot, "${slug}_${store.stampNow}").apply { mkdirs() }
-                            File(outDir, "manifest.json").writeText(
-                                JSONObject().put("source_path", sourcePath).put("created_at", createdAt)
-                                    .put("size_bytes", bytes).put("encrypted", effectivePass.isNotBlank())
-                                    .put("compression", "snapshot").put("snapshot_id", daemonRes.optString("snapshotId"))
+                            val outDir = store.unifiedStore.allocateBackupDir(BackupKind.FOLDER, folderId, "snap")
+                            val committed = store.unifiedStore.commitBackup(
+                                dir = outDir,
+                                manifest = UnifiedManifest(
+                                    backupId = outDir.name,
+                                    ref = outDir.absolutePath,
+                                    kind = BackupKind.FOLDER,
+                                    scopeId = folderId,
+                                    title = displayName,
+                                    createdAt = createdAt,
+                                    createdAtMs = nowMs,
+                                    mode = "snapshot",
+                                    compression = "snapshot",
+                                    encrypted = effectivePass.isNotBlank(),
+                                    sizeBytes = bytes,
+                                    parts = listOf(
+                                        UnifiedBackupPart(
+                                            partId = "folder_snapshot",
+                                            sizeBytes = bytes,
+                                            status = PartStatus.SUCCESS,
+                                            durationMs = System.currentTimeMillis() - startMs,
+                                            snapshotId = snapId,
+                                            snapshotRepo = repoDir.absolutePath,
+                                            sourcePath = sourcePath
+                                        )
+                                    ),
+                                    folderMeta = UnifiedFolderMeta(
+                                        folderId = folderId,
+                                        displayName = displayName,
+                                        sourcePath = sourcePath,
+                                        backupType = FolderBackupType.BASE,
+                                        baseBackupId = outDir.name,
+                                        baseRef = outDir.absolutePath,
+                                        includeHidden = prefs.foldersIncludeHidden,
+                                        skipCache = prefs.foldersSkipCache,
+                                        preserveTimestamps = prefs.foldersPreserveTimestamps,
+                                        engine = "revcore-snapshot"
+                                    )
+                                ),
+                                extraRawFields = JSONObject()
+                                    .put("snapshot_id", snapId)
                                     .put("snapshot_repo", repoDir.absolutePath)
-                                    .put("engine", "revcore-snapshot").toString(2)
                             )
-                            PathBackupRecord(outDir.absolutePath, sourcePath, createdAt, bytes, effectivePass.isNotBlank(), "snapshot")
+                            committed.toPathBackupRecord()
                         }
                     }
                 }
 
                 mode.equals("mirror", ignoreCase = true) && (canDirectRead || (backend != null && isRooted)) -> runCatching {
-                    val mirrorDir = File(store.pathBackupsRoot, "${slug}_mirror")
-                    val createdAt = store.nowIso()
+                    val mirrorDir = File(store.unifiedStore.scopeRoot(BackupKind.FOLDER, folderId), "mirror_latest")
+                    val nowMs = System.currentTimeMillis()
+                    val createdAt = UnifiedManifestCodec.formatMsToIso(nowMs)
                     if (canDirectRead) {
                         val mir = RevMirrorEngine.syncTree(File(sourcePath), mirrorDir, excludeCache = prefs.foldersSkipCache, dryRun = dryRun)
                         if (dryRun) {
                             PathBackupRecord("dry-run://$slug", sourcePath, createdAt, mir.bytesCopied, false, "mirror")
                         } else {
                             val size = store.calculateDirectorySize(mirrorDir)
-                            File(mirrorDir, "manifest.json").writeText(
-                                JSONObject().put("source_path", sourcePath).put("created_at", createdAt)
-                                    .put("size_bytes", size).put("encrypted", false)
-                                    .put("compression", "mirror").put("engine", "revcore-mirror").toString(2)
+                            val committed = store.unifiedStore.commitBackup(
+                                dir = mirrorDir,
+                                manifest = UnifiedManifest(
+                                    backupId = mirrorDir.name,
+                                    ref = mirrorDir.absolutePath,
+                                    kind = BackupKind.FOLDER,
+                                    scopeId = folderId,
+                                    title = displayName,
+                                    createdAt = createdAt,
+                                    createdAtMs = nowMs,
+                                    mode = "mirror",
+                                    compression = "mirror",
+                                    encrypted = false,
+                                    sizeBytes = size,
+                                    parts = listOf(
+                                        UnifiedBackupPart(
+                                            partId = "folder_mirror",
+                                            sizeBytes = size,
+                                            status = PartStatus.SUCCESS,
+                                            durationMs = System.currentTimeMillis() - startMs,
+                                            mirrorDir = mirrorDir.absolutePath,
+                                            sourcePath = sourcePath
+                                        )
+                                    ),
+                                    folderMeta = UnifiedFolderMeta(
+                                        folderId = folderId,
+                                        displayName = displayName,
+                                        sourcePath = sourcePath,
+                                        backupType = FolderBackupType.BASE,
+                                        baseBackupId = mirrorDir.name,
+                                        baseRef = mirrorDir.absolutePath,
+                                        changedCount = mir.copiedFiles,
+                                        unchangedSkipped = mir.skippedUnchanged,
+                                        includeHidden = prefs.foldersIncludeHidden,
+                                        skipCache = prefs.foldersSkipCache,
+                                        preserveTimestamps = prefs.foldersPreserveTimestamps,
+                                        engine = "revcore-mirror"
+                                    )
+                                )
                             )
-                            PathBackupRecord(mirrorDir.absolutePath, sourcePath, createdAt, size, false, "mirror")
+                            committed.toPathBackupRecord()
                         }
                     } else {
+                        val resolvedSource = RevPathResolver.resolvePrivilegedPath(sourcePath, userId = 0, isRooted = (backend == RevDaemonClient.Backend.ROOT))
                         val daemonRes = RevDaemonClient.syncDaemonMirror(
                             context = env.appContext,
                             backend = backend!!,
-                            sourceDir = sourcePath,
+                            sourceDir = resolvedSource,
                             mirrorDir = mirrorDir.absolutePath,
                             excludeCache = prefs.foldersSkipCache,
                             deleteExtraneous = true,
@@ -230,71 +390,141 @@ internal class RevSpecialAndPathCoordinator(
                             PathBackupRecord("dry-run://$slug", sourcePath, createdAt, bytes, false, "mirror")
                         } else {
                             val size = store.calculateDirectorySize(mirrorDir)
-                            File(mirrorDir, "manifest.json").writeText(
-                                JSONObject().put("source_path", sourcePath).put("created_at", createdAt)
-                                    .put("size_bytes", size).put("encrypted", false)
-                                    .put("compression", "mirror").put("engine", "revcore-mirror").toString(2)
+                            val committed = store.unifiedStore.commitBackup(
+                                dir = mirrorDir,
+                                manifest = UnifiedManifest(
+                                    backupId = mirrorDir.name,
+                                    ref = mirrorDir.absolutePath,
+                                    kind = BackupKind.FOLDER,
+                                    scopeId = folderId,
+                                    title = displayName,
+                                    createdAt = createdAt,
+                                    createdAtMs = nowMs,
+                                    mode = "mirror",
+                                    compression = "mirror",
+                                    encrypted = false,
+                                    sizeBytes = size,
+                                    parts = listOf(
+                                        UnifiedBackupPart(
+                                            partId = "folder_mirror",
+                                            sizeBytes = size,
+                                            status = PartStatus.SUCCESS,
+                                            durationMs = System.currentTimeMillis() - startMs,
+                                            mirrorDir = mirrorDir.absolutePath,
+                                            sourcePath = sourcePath
+                                        )
+                                    ),
+                                    folderMeta = UnifiedFolderMeta(
+                                        folderId = folderId,
+                                        displayName = displayName,
+                                        sourcePath = sourcePath,
+                                        backupType = FolderBackupType.BASE,
+                                        baseBackupId = mirrorDir.name,
+                                        baseRef = mirrorDir.absolutePath,
+                                        includeHidden = prefs.foldersIncludeHidden,
+                                        skipCache = prefs.foldersSkipCache,
+                                        preserveTimestamps = prefs.foldersPreserveTimestamps,
+                                        engine = "revcore-mirror"
+                                    )
+                                )
                             )
-                            PathBackupRecord(mirrorDir.absolutePath, sourcePath, createdAt, size, false, "mirror")
+                            committed.toPathBackupRecord()
                         }
                     }
                 }
 
                 mode.equals("incremental", ignoreCase = true) && canDirectRead -> runCatching {
-                    val inc = RevFolderIncrementalEngine.createIncrementalBackup(
+                    val inc = RevFolderIncrementalEngine.createUnifiedIncrementalBackup(
                         sourceDir = File(sourcePath),
-                        pathBackupsRoot = store.pathBackupsRoot,
-                        slug = slug,
+                        unifiedStore = store.unifiedStore,
                         passphrase = effectivePass,
                         includeHidden = prefs.foldersIncludeHidden,
                         excludeCache = prefs.foldersSkipCache
                     ) { pct, item ->
                         tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-backup", percent = pct, phase = "incremental", item = item))
                     }
-                    PathBackupRecord(
+                    inc.manifest?.toPathBackupRecord() ?: PathBackupRecord(
                         ref = inc.outDir.absolutePath,
                         sourcePath = sourcePath,
                         createdAt = store.nowIso(),
                         sizeBytes = inc.archiveFile?.length() ?: 0L,
                         encrypted = effectivePass.isNotBlank(),
-                        compression = "zstd"
+                        compression = "zstd",
+                        mode = if (inc.isDelta) "incremental" else "base",
+                        chainId = inc.baseRef
                     )
                 }
 
                 backend != null && isRooted && !canDirectRead -> runCatching {
-                    val stamp = store.stampNow
-                    val outDir = File(store.pathBackupsRoot, "${slug}_$stamp").apply { mkdirs() }
+                    val outDir = store.unifiedStore.allocateBackupDir(BackupKind.FOLDER, folderId)
                     val enc = effectivePass.isNotBlank()
                     val codec = RevArchiveEngine.resolveCodecName(compression)
                     val ext = RevArchiveEngine.archiveExtensionForCodec(codec, enc)
                     val archiveFile = File(outDir, "path.$ext")
-                    // Stream TAR -> selected codec -> Chunked RVB2 directly inside RevDaemon with zero plaintext temp file
+                    val resolvedSource = RevPathResolver.resolvePrivilegedPath(sourcePath, userId = 0, isRooted = (backend == RevDaemonClient.Backend.ROOT))
                     val daemonRes = RevDaemonClient.packDirectory(
                         context = env.appContext,
                         backend = backend,
-                        sourceDir = sourcePath,
+                        sourceDir = resolvedSource,
                         outArchivePath = archiveFile.absolutePath,
                         excludeCache = prefs.foldersSkipCache,
                         passphrase = effectivePass
                     )
                     if (!daemonRes.optBoolean("ok", false)) {
-                        archiveFile.delete()
+                        runCatching { outDir.deleteRecursively() }
                         error(daemonRes.optString("message", "RevCore folder archive failed"))
                     }
-                    RevRecoveryKit.writeRecoveryKit(outDir, File(sourcePath).name, codec, encrypted = enc)
-                    val createdAt = store.nowIso()
-                    File(outDir, "manifest.json").writeText(
-                        JSONObject().put("source_path", sourcePath).put("created_at", createdAt)
-                            .put("size_bytes", archiveFile.length()).put("encrypted", enc)
-                            .put("compression", codec).put("archive_file", archiveFile.name)
-                            .put("engine", "revcore-path").toString(2)
+                    RevRecoveryKit.writeRecoveryKit(outDir, displayName, codec, encrypted = enc)
+                    val nowMs = System.currentTimeMillis()
+                    val createdAt = UnifiedManifestCodec.formatMsToIso(nowMs)
+                    val sha = daemonRes.optString("sha256", "").ifBlank { store.sha256Public(archiveFile) }
+                    val committed = store.unifiedStore.commitBackup(
+                        dir = outDir,
+                        manifest = UnifiedManifest(
+                            backupId = outDir.name,
+                            ref = outDir.absolutePath,
+                            kind = BackupKind.FOLDER,
+                            scopeId = folderId,
+                            title = displayName,
+                            createdAt = createdAt,
+                            createdAtMs = nowMs,
+                            mode = "base",
+                            compression = codec,
+                            encrypted = enc,
+                            sizeBytes = archiveFile.length(),
+                            parts = listOf(
+                                UnifiedBackupPart(
+                                    partId = "folder_payload",
+                                    archiveFile = archiveFile.name,
+                                    sha256 = sha,
+                                    sizeBytes = archiveFile.length(),
+                                    status = PartStatus.SUCCESS,
+                                    durationMs = System.currentTimeMillis() - startMs,
+                                    sourcePath = sourcePath
+                                )
+                            ),
+                            folderMeta = UnifiedFolderMeta(
+                                folderId = folderId,
+                                displayName = displayName,
+                                sourcePath = sourcePath,
+                                backupType = FolderBackupType.BASE,
+                                baseBackupId = outDir.name,
+                                baseRef = outDir.absolutePath,
+                                includeHidden = prefs.foldersIncludeHidden,
+                                skipCache = prefs.foldersSkipCache,
+                                preserveTimestamps = prefs.foldersPreserveTimestamps,
+                                engine = "revcore-path"
+                            )
+                        )
                     )
-                    PathBackupRecord(outDir.absolutePath, sourcePath, createdAt, archiveFile.length(), enc, codec)
+                    committed.toPathBackupRecord()
                 }
 
                 else -> browser.backupPath(
-                    sourcePath = sourcePath, passphrase = effectivePass,
-                    includeHidden = prefs.foldersIncludeHidden, skipCache = prefs.foldersSkipCache,
+                    sourcePath = sourcePath,
+                    passphrase = effectivePass,
+                    includeHidden = prefs.foldersIncludeHidden,
+                    skipCache = prefs.foldersSkipCache,
                     preserveTimestamps = prefs.foldersPreserveTimestamps
                 ) { pct, phase, item ->
                     tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-backup", percent = pct, phase = phase, item = item))
@@ -308,12 +538,46 @@ internal class RevSpecialAndPathCoordinator(
                     val upRes = cloudCoordinator.uploadDirToDestination(uploadTarget.first, uploadTarget.second, "_paths", File(rec.ref))
                     if (upRes.isSuccess) cloudNote = " & synced to ${uploadTarget.first.name}"
                 }
-                tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-backup", percent = 100, phase = "verified", done = true, ok = true, summaryDetail = "${rec.sourcePath}$cloudNote"))
-                tracker.emitMessage("Backed up ${File(sourcePath).name}$cloudNote")
+                val elapsedMs = System.currentTimeMillis() - startMs
+                val timing = rec.timingSpans.ifEmpty { mapOf("folder_backup" to elapsedMs) }
+                val parts = rec.partResults.ifEmpty {
+                    listOf(
+                        PartOutcome(
+                            partId = "folder_payload",
+                            label = displayName,
+                            status = PartOutcomeStatus.SUCCESS,
+                            bytesProcessed = rec.sizeBytes,
+                            durationMs = elapsedMs
+                        )
+                    )
+                }
+                val finalPhase = if (rec.runStatus == OperationRunStatus.COMPLETED_WITH_ISSUES) "completed_with_issues" else "verified"
+                store.appendAudit("path-backup", sourcePath, rec.runStatus.name, "${rec.sourcePath}$cloudNote", "ERR_NONE", timing)
+                tracker.upsertOp(
+                    OperationProgress(
+                        opid = opid, title = title, type = "path-backup", percent = 100,
+                        phase = finalPhase, done = true, ok = rec.runStatus != OperationRunStatus.FAILED,
+                        runStatus = rec.runStatus,
+                        partResults = parts,
+                        timingSpans = timing,
+                        summaryDetail = "${rec.sourcePath}$cloudNote"
+                    )
+                )
+                tracker.emitMessage("Backed up $displayName$cloudNote")
                 onRefreshVault()
             }.onFailure { err ->
-                tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-backup", percent = 100, phase = "failed", done = true, ok = false, errorMessage = err.message.orEmpty()))
-                tracker.emitMessage(err.message ?: "Folder backup failed")
+                val friendly = FriendlyErrorTranslator.humanize("ERR_PATH_BACKUP", err.message.orEmpty())
+                store.appendAudit("path-backup", sourcePath, "FAILED", friendly, "ERR_PATH_BACKUP")
+                tracker.upsertOp(
+                    OperationProgress(
+                        opid = opid, title = title, type = "path-backup", percent = 100,
+                        phase = "failed", done = true, ok = false,
+                        runStatus = OperationRunStatus.FAILED,
+                        errorCode = "ERR_PATH_BACKUP",
+                        errorMessage = friendly
+                    )
+                )
+                tracker.emitMessage(friendly)
             }
             tracker.runningJobs.remove(opid)
             tracker.notifyForegroundStopIfIdle()
@@ -328,27 +592,37 @@ internal class RevSpecialAndPathCoordinator(
         tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-restore", percent = 10))
         tracker.notifyForegroundStart(title)
         val job = tracker.scope.launch {
+            val startMs = System.currentTimeMillis()
+            val effectivePass = password.ifBlank { store.readGlobalPassphrase() }
+            val unifiedMf = store.unifiedStore.inspectBackup(ref, effectivePass)
             val mfFile = File(ref, "manifest.json")
             val mfObj = runCatching { if (mfFile.exists()) JSONObject(mfFile.readText()) else null }.getOrNull()
-            val hasSafUri = mfObj?.optString("saf_tree_uri", "").orEmpty().isNotBlank()
-            val engineKind = mfObj?.optString("engine", "").orEmpty()
-            val isRevCorePath = engineKind == "revcore-path"
-            val effectivePass = password.ifBlank { store.readGlobalPassphrase() }
+            val hasSafUri = unifiedMf?.folderMeta?.safTreeUri.orEmpty().isNotBlank() ||
+                mfObj?.optString("saf_tree_uri", "").orEmpty().isNotBlank()
+            val engineKind = unifiedMf?.folderMeta?.engine.orEmpty().ifBlank {
+                mfObj?.optString("engine", "").orEmpty()
+            }
+            val srcPath = unifiedMf?.folderMeta?.sourcePath.orEmpty().ifBlank {
+                mfObj?.optString("source_path", "").orEmpty()
+            }
+            val primaryPart = unifiedMf?.parts?.firstOrNull()
             val res = when {
-                hasSafUri -> phoneDataEngine.restoreSafFolderTree(ref, null, effectivePass) { pct, phase, item ->
+                hasSafUri -> phoneDataEngine.restoreSafFolderTree(ref, null, password) { pct, phase, item ->
                     tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-restore", percent = pct, phase = phase, item = item))
                 }
                 engineKind == "revcore-incremental" -> runCatching {
-                    val srcPath = mfObj?.optString("source_path").orEmpty()
+                    val validation = RevFolderIncrementalEngine.validateChain(File(ref))
+                    if (!validation.valid) {
+                        error("ERR_CHAIN_INVALID: ${validation.message}")
+                    }
                     val count = RevFolderIncrementalEngine.restoreIncrementalChain(ref, File(srcPath), effectivePass) { pct, item ->
                         tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-restore", percent = pct, phase = "restoring", item = item))
                     }
-                    "Restored incremental folder chain ($count entries) to $srcPath"
+                    "Restored incremental folder chain (${validation.chain.size} steps, $count entries) to $srcPath"
                 }
                 engineKind == "revcore-snapshot" -> runCatching {
-                    val srcPath = mfObj?.optString("source_path").orEmpty()
-                    val repoDir = mfObj?.optString("snapshot_repo").orEmpty()
-                    val snapId = mfObj?.optString("snapshot_id").orEmpty()
+                    val repoDir = primaryPart?.snapshotRepo.orEmpty().ifBlank { mfObj?.optString("snapshot_repo").orEmpty() }
+                    val snapId = primaryPart?.snapshotId.orEmpty().ifBlank { mfObj?.optString("snapshot_id").orEmpty() }
                     val dstFile = File(srcPath)
                     if (dstFile.canWrite() || (dstFile.parentFile?.canWrite() == true)) {
                         val count = RevSnapshotEngine.restoreSnapshot(File(repoDir), snapId, dstFile, effectivePass)
@@ -364,15 +638,14 @@ internal class RevSpecialAndPathCoordinator(
                     }
                 }
                 engineKind == "revcore-mirror" -> runCatching {
-                    val srcPath = mfObj?.optString("source_path").orEmpty()
-                    val mirrorDir = File(ref)
+                    val mirrorDir = File(primaryPart?.mirrorDir.orEmpty().ifBlank { ref })
                     val dstFile = File(srcPath)
                     if (dstFile.canWrite() || (dstFile.parentFile?.canWrite() == true)) {
                         val stats = RevMirrorEngine.syncTree(mirrorDir, dstFile, excludeGlobs = listOf("manifest.json"), deleteExtraneous = false)
                         "Restored mirror (${stats.copiedFiles} copied, ${stats.skippedUnchanged} unchanged) to $srcPath"
                     } else if (isRooted) {
                         val d = RevDaemonClient.syncDaemonMirror(
-                            env.appContext, RevDaemonClient.Backend.ROOT, ref, srcPath,
+                            env.appContext, RevDaemonClient.Backend.ROOT, mirrorDir.absolutePath, srcPath,
                             excludeGlobs = listOf("manifest.json"), deleteExtraneous = false, restoreSelinux = false
                         )
                         if (!d.optBoolean("ok", false)) error(d.optString("message", "Mirror restore failed"))
@@ -381,27 +654,50 @@ internal class RevSpecialAndPathCoordinator(
                         error("Cannot write to $srcPath without root")
                     }
                 }
-                isRevCorePath && isRooted -> runCatching {
-                    val srcPath = mfObj?.optString("source_path").orEmpty()
-                    val archName = mfObj?.optString("archive_file", "path.tar.zst").orEmpty()
-                    val enc = mfObj?.optBoolean("encrypted", false) == true
+                engineKind == "revcore-path" && isRooted -> runCatching {
+                    val archName = primaryPart?.archiveFile.orEmpty().ifBlank {
+                        mfObj?.optString("archive_file", "path.tar.zst").orEmpty()
+                    }
+                    val enc = unifiedMf?.encrypted ?: (mfObj?.optBoolean("encrypted", false) == true)
                     val archFile = File(ref, archName)
                     val passForUnpack = if (enc) effectivePass else ""
-                    // Decrypt + decompress + untar in RAM inside RevDaemon without writing any temp plaintext file
-                    val d = RevDaemonClient.unpackDirectory(env.appContext, RevDaemonClient.Backend.ROOT, archFile.absolutePath, srcPath, passForUnpack)
+                    val resolvedTarget = RevPathResolver.resolvePrivilegedPath(srcPath, userId = 0, isRooted = true)
+                    val d = RevDaemonClient.unpackDirectory(env.appContext, RevDaemonClient.Backend.ROOT, archFile.absolutePath, resolvedTarget, passForUnpack)
                     if (!d.optBoolean("ok", false)) error(d.optString("message", "RevCore folder restore failed"))
                     "Restored folder to $srcPath"
                 }
-                else -> browser.restorePathBackup(ref, password) { pct, phase, item ->
+                else -> browser.restorePathBackup(ref, effectivePass) { pct, phase, item ->
                     tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-restore", percent = pct, phase = phase, item = item))
                 }
             }
             res.onSuccess { msg ->
-                tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-restore", percent = 100, phase = "restored", done = true, ok = true, summaryDetail = msg))
+                val elapsedMs = System.currentTimeMillis() - startMs
+                val timing = mapOf("folder_restore" to elapsedMs)
+                store.appendAudit("path-restore", srcPath.ifBlank { ref }, "SUCCESS", msg, "ERR_NONE", timing)
+                tracker.upsertOp(
+                    OperationProgress(
+                        opid = opid, title = title, type = "path-restore", percent = 100,
+                        phase = "restored", done = true, ok = true,
+                        runStatus = OperationRunStatus.SUCCESS,
+                        partResults = listOf(PartOutcome("folder_restore", "Folder Restore", PartOutcomeStatus.SUCCESS, durationMs = elapsedMs)),
+                        timingSpans = timing,
+                        summaryDetail = msg
+                    )
+                )
                 tracker.emitMessage(msg)
             }.onFailure { err ->
-                tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-restore", percent = 100, phase = "failed", done = true, ok = false, errorMessage = err.message.orEmpty()))
-                tracker.emitMessage(err.message ?: "Folder restore failed")
+                val friendly = FriendlyErrorTranslator.humanize("ERR_PATH_RESTORE", err.message.orEmpty())
+                store.appendAudit("path-restore", srcPath.ifBlank { ref }, "FAILED", friendly, "ERR_PATH_RESTORE")
+                tracker.upsertOp(
+                    OperationProgress(
+                        opid = opid, title = title, type = "path-restore", percent = 100,
+                        phase = "failed", done = true, ok = false,
+                        runStatus = OperationRunStatus.FAILED,
+                        errorCode = "ERR_PATH_RESTORE",
+                        errorMessage = friendly
+                    )
+                )
+                tracker.emitMessage(friendly)
             }
             tracker.runningJobs.remove(opid)
             tracker.notifyForegroundStopIfIdle()
@@ -449,7 +745,8 @@ internal class RevSpecialAndPathCoordinator(
         tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-restore", percent = 10))
         tracker.notifyForegroundStart(title)
         val job = tracker.scope.launch {
-            val res = phoneDataEngine.restoreSafFolderTree(ref, targetTreeUri, password) { pct, phase, item ->
+            val effectivePass = password.ifBlank { store.readGlobalPassphrase() }
+            val res = phoneDataEngine.restoreSafFolderTree(ref, targetTreeUri, effectivePass) { pct, phase, item ->
                 tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-restore", percent = pct, phase = phase, item = item))
             }
             res.onSuccess { msg ->
@@ -482,6 +779,7 @@ internal class RevSpecialAndPathCoordinator(
             res.onSuccess { rec ->
                 tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "adb-backup", percent = 100, phase = "verified", done = true, ok = true, summaryDetail = "Saved ${rec.paths.size} paths (${RevVaultStore.formatBytes(rec.sizeBytes)})"))
                 tracker.emitMessage("Backed up ${rec.paths.size} /data/adb paths")
+                onRefreshVault()
             }.onFailure { err ->
                 tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "adb-backup", percent = 100, phase = "failed", done = true, ok = false, errorMessage = err.message.orEmpty()))
                 tracker.emitMessage(err.message ?: "/data/adb backup failed")

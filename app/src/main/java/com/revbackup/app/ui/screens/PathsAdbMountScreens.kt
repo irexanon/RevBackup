@@ -49,7 +49,7 @@ internal fun PathsExplorerScreen(
     onBack: () -> Unit,
     onBrowse: (String) -> Unit,
     onCreateDir: (String) -> Unit,
-    onStartBackup: (String, String, String) -> Unit,
+    onStartBackup: (String, String, String, String) -> Unit,
     onStartRestore: (String, String) -> Unit,
     onDeleteBackup: (String) -> Unit = {},
     onShareBackup: (String) -> Unit = {},
@@ -67,6 +67,7 @@ internal fun PathsExplorerScreen(
     var pendingSafBackupUri by remember { mutableStateOf<Uri?>(null) }
     var pendingBookmarkBackup by remember { mutableStateOf<FolderBookmark?>(null) }
     var showRawRootBrowser by remember { mutableStateOf(false) }
+    var showHiddenEntries by remember { mutableStateOf(false) }
     var pendingRestore by remember { mutableStateOf<PathBackupRecord?>(null) }
     var pendingDeleteBackup by remember { mutableStateOf<PathBackupRecord?>(null) }
     var pendingRestoreTargetUri by remember { mutableStateOf<Uri?>(null) }
@@ -461,10 +462,10 @@ internal fun PathsExplorerScreen(
                                     modifier = Modifier
                                         .size(42.dp)
                                         .clip(RoundedCornerShape(14.dp))
-                                        .background(vault.tintPaths.copy(alpha = 0.14f)),
+                                        .background(cs.tertiaryContainer),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(Icons.Rounded.Bookmark, contentDescription = null, tint = vault.tintPaths, modifier = Modifier.size(20.dp))
+                                    Icon(Icons.Rounded.Bookmark, contentDescription = null, tint = cs.onTertiaryContainer, modifier = Modifier.size(20.dp))
                                 }
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
@@ -529,20 +530,21 @@ internal fun PathsExplorerScreen(
                             }
                         }
                     }
-                } else {
-                    // Collapsible Raw Device Browser (Rooted devices only)
+                }
+                if (volumes.isNotEmpty()) {
+                    // Clean Device Storage Browser (clickable breadcrumbs + folders & files + hidden toggle)
                     item {
                         ConnectedGroupItem(
-                            title = "Browse raw device paths (Root)",
-                            subtitle = if (showRawRootBrowser) "Browsing $currentPath" else "Tap to browse internal / SD folders directly",
-                            icon = Icons.Rounded.Terminal,
+                            title = "Device storage browser",
+                            subtitle = if (showRawRootBrowser) "Browsing $currentPath" else "Browse device folders directly & create incremental chains",
+                            icon = Icons.Rounded.FolderOpen,
                             iconBg = MaterialTheme.colorScheme.secondaryContainer,
                             iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
                             position = ConnectedGroupPosition.SINGLE,
                             trailing = {
                                 Icon(
                                     if (showRawRootBrowser) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                    contentDescription = if (showRawRootBrowser) "Collapse raw paths" else "Expand raw paths"
+                                    contentDescription = if (showRawRootBrowser) "Collapse storage browser" else "Expand storage browser"
                                 )
                             },
                             onClick = { showRawRootBrowser = !showRawRootBrowser }
@@ -705,27 +707,48 @@ internal fun PathsExplorerScreen(
                         }
                     }
 
-                    if (entries.isEmpty()) {
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Show hidden files (.*)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = cs.onSurfaceVariant
+                            )
+                            RevBackupSwitch(
+                                checked = showHiddenEntries,
+                                onCheckedChange = { showHiddenEntries = it },
+                                modifier = Modifier.testTag("paths_hidden_toggle")
+                            )
+                        }
+                    }
+                    val visibleEntries = entries.filter { showHiddenEntries || !it.name.startsWith(".") }
+                    if (visibleEntries.isEmpty()) {
                         item {
                             EmptyVaultState(
                                 icon = Icons.Rounded.FolderOpen,
                                 title = "Empty folder",
-                                subtitle = "No files or subfolders inside this directory."
+                                subtitle = if (entries.isNotEmpty()) "Only hidden entries exist here. Enable 'Show hidden files' above." else "No files or subfolders inside this directory."
                             )
                         }
                     } else {
                         items(
-                            count = entries.size,
-                            key = { idx -> "dir_${entries[idx].path}" }
+                            count = visibleEntries.size,
+                            key = { idx -> "dir_${visibleEntries[idx].path}" }
                         ) { idx ->
-                            val entry = entries[idx]
+                            val entry = visibleEntries[idx]
                             ConnectedGroupItem(
                                 title = entry.name,
                                 subtitle = if (entry.isDirectory) "Folder · Tap to open" else RevFormatters.formatBytes(entry.sizeBytes),
                                 icon = if (entry.isDirectory) Icons.Rounded.Folder else Icons.AutoMirrored.Rounded.InsertDriveFile,
                                 iconBg = if (entry.isDirectory) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
                                 iconTint = if (entry.isDirectory) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                position = groupPositionFor(idx, entries.size),
+                                position = groupPositionFor(idx, visibleEntries.size),
                                 trailing = {
                                     SwiftTonalPillButton(
                                         text = "Save",
@@ -827,23 +850,44 @@ internal fun PathsExplorerScreen(
                                         modifier = Modifier
                                             .size(44.dp)
                                             .clip(RoundedCornerShape(14.dp))
-                                            .background(vault.tintPaths.copy(alpha = 0.14f)),
+                                            .background(cs.tertiaryContainer),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
                                             imageVector = if (rec.encrypted) Icons.Rounded.Lock else Icons.Rounded.Inventory2,
                                             contentDescription = null,
-                                            tint = vault.tintPaths,
+                                            tint = cs.onTertiaryContainer,
                                             modifier = Modifier.size(22.dp)
                                         )
                                     }
-                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text(
-                                            text = title,
-                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = title,
+                                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            val modeUpper = rec.mode.lowercase()
+                                            val (modeLabel, modeFg, modeBg) = when (modeUpper) {
+                                                "base" -> Triple("BASE", cs.onPrimaryContainer, cs.primaryContainer)
+                                                "incremental" -> Triple("INCREMENTAL", cs.onSecondaryContainer, cs.secondaryContainer)
+                                                "mirror" -> Triple("MIRROR", cs.onTertiaryContainer, cs.tertiaryContainer)
+                                                else -> Triple("FULL", cs.onSurfaceVariant, cs.surfaceContainerHighest)
+                                            }
+                                            StatusPill(text = modeLabel, color = modeFg, containerColor = modeBg)
+                                            if (rec.runStatus == OperationRunStatus.COMPLETED_WITH_ISSUES) {
+                                                StatusPill(
+                                                    text = "Issues",
+                                                    color = vault.onWarningContainer,
+                                                    containerColor = vault.warningContainer
+                                                )
+                                            }
+                                        }
                                         Text(
                                             text = buildString {
                                                 append(RevFormatters.formatBytes(rec.sizeBytes))
@@ -929,12 +973,34 @@ internal fun PathsExplorerScreen(
 
     showBackupPathDialog?.let { targetPath ->
         var pass by remember { mutableStateOf("") }
+        var backupMode by remember { mutableStateOf("incremental") }
         AlertDialog(
             onDismissRequest = { showBackupPathDialog = null },
             title = { Text("Back Up Folder") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(targetPath, style = MaterialTheme.typography.labelSmall, fontFamily = MonoFontFamily)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = backupMode == "incremental",
+                            onClick = { backupMode = "incremental" },
+                            label = { Text("Incremental") }
+                        )
+                        FilterChip(
+                            selected = backupMode == "full",
+                            onClick = { backupMode = "full" },
+                            label = { Text("Full archive") }
+                        )
+                    }
+                    Text(
+                        text = if (backupMode == "incremental") {
+                            "Creates a BASE archive on first backup and compact INCREMENTAL deltas afterwards."
+                        } else {
+                            "Saves a standalone full archive of this folder."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant
+                    )
                     SecretTextField(
                         value = pass,
                         onValueChange = { pass = it },
@@ -944,7 +1010,7 @@ internal fun PathsExplorerScreen(
                 }
             },
             confirmButton = {
-                Button(onClick = { onStartBackup(targetPath, "zstd:10", pass); showBackupPathDialog = null }) { Text("Start Backup") }
+                Button(onClick = { onStartBackup(targetPath, "zstd:10", pass, backupMode); showBackupPathDialog = null }) { Text("Start Backup") }
             },
             dismissButton = { TextButton(onClick = { showBackupPathDialog = null }) { Text("Cancel") } }
         )

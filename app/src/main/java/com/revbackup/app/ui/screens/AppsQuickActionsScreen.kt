@@ -20,6 +20,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.revbackup.core.model.AppEngineConfig
+import com.revbackup.core.model.BackupPreset
+import com.revbackup.core.model.BackupRequest
 import com.revbackup.core.model.DestinationConfig
 import com.revbackup.app.ui.components.ConnectedGroupPosition
 import com.revbackup.app.ui.components.ConnectedSplitButtons
@@ -47,13 +50,15 @@ fun AppsQuickActionsScreen(
     isRooted: Boolean,
     shizukuReady: Boolean,
     destinations: List<DestinationConfig>,
+    engineConfig: AppEngineConfig = AppEngineConfig(),
+    presets: List<BackupPreset> = emptyList(),
     unbackedCount: Int,
     updatedCount: Int,
     backedUpCount: Int,
     missingBackedUpCount: Int,
     onBack: () -> Unit,
     onOpenBackupAllApps: () -> Unit,
-    onRunQuickBackup: (scope: QuickAppsActionScope, destId: String) -> Unit,
+    onRunQuickBackup: (scope: QuickAppsActionScope, destId: String, template: BackupRequest?) -> Unit,
     onRunQuickRestore: (scope: QuickRestoreScope, fromCloud: Boolean) -> Unit,
     onDeleteMissingBackups: (fromCloud: Boolean) -> Unit,
     onOpenAppsList: () -> Unit,
@@ -66,6 +71,7 @@ fun AppsQuickActionsScreen(
     var pinnedKeys by rememberSaveable { mutableStateOf(setOf("backup_all", "restore_all")) }
     var menuExpanded by remember { mutableStateOf(false) }
     var confirmDeleteMissingCloud by remember { mutableStateOf<Boolean?>(null) }
+    var pendingQuickBackup by remember { mutableStateOf<Pair<QuickAppsActionScope, String>?>(null) }
 
     fun togglePin(key: String) {
         pinnedKeys = if (pinnedKeys.contains(key)) pinnedKeys - key else pinnedKeys + key
@@ -213,9 +219,9 @@ fun AppsQuickActionsScreen(
                             onTogglePin = { togglePin("backup_pending") },
                             leftLabel = "To device",
                             rightLabel = "To cloud",
-                            onLeftClick = { onRunQuickBackup(QuickAppsActionScope.PENDING, "local") },
+                            onLeftClick = { pendingQuickBackup = QuickAppsActionScope.PENDING to "local" },
                             onRightClick = {
-                                if (remoteDest != null) onRunQuickBackup(QuickAppsActionScope.PENDING, remoteDest.id)
+                                if (remoteDest != null) pendingQuickBackup = QuickAppsActionScope.PENDING to remoteDest.id
                                 else onOpenCloudSetup()
                             },
                             leftTag = "qa_backup_pending_device",
@@ -231,9 +237,9 @@ fun AppsQuickActionsScreen(
                             onTogglePin = { togglePin("backup_updated") },
                             leftLabel = "To device",
                             rightLabel = "To cloud",
-                            onLeftClick = { onRunQuickBackup(QuickAppsActionScope.UPDATED, "local") },
+                            onLeftClick = { pendingQuickBackup = QuickAppsActionScope.UPDATED to "local" },
                             onRightClick = {
-                                if (remoteDest != null) onRunQuickBackup(QuickAppsActionScope.UPDATED, remoteDest.id)
+                                if (remoteDest != null) pendingQuickBackup = QuickAppsActionScope.UPDATED to remoteDest.id
                                 else onOpenCloudSetup()
                             },
                             leftTag = "qa_backup_updated_device",
@@ -249,9 +255,9 @@ fun AppsQuickActionsScreen(
                             onTogglePin = { togglePin("redo_existing") },
                             leftLabel = "To device",
                             rightLabel = "To cloud",
-                            onLeftClick = { onRunQuickBackup(QuickAppsActionScope.REDO_EXISTING, "local") },
+                            onLeftClick = { pendingQuickBackup = QuickAppsActionScope.REDO_EXISTING to "local" },
                             onRightClick = {
-                                if (remoteDest != null) onRunQuickBackup(QuickAppsActionScope.REDO_EXISTING, remoteDest.id)
+                                if (remoteDest != null) pendingQuickBackup = QuickAppsActionScope.REDO_EXISTING to remoteDest.id
                                 else onOpenCloudSetup()
                             }
                         )
@@ -265,7 +271,7 @@ fun AppsQuickActionsScreen(
                             highlighted = false,
                             onTogglePin = { togglePin("sync_cloud") },
                             onClick = {
-                                if (remoteDest != null) onRunQuickBackup(QuickAppsActionScope.REDO_EXISTING, remoteDest.id)
+                                if (remoteDest != null) pendingQuickBackup = QuickAppsActionScope.REDO_EXISTING to remoteDest.id
                                 else onOpenCloudSetup()
                             },
                             modifier = Modifier.testTag("qa_sync_cloud")
@@ -473,6 +479,29 @@ fun AppsQuickActionsScreen(
                 }
             }
         }
+    }
+
+    pendingQuickBackup?.let { (scope, targetDestId) ->
+        val approxCount = when (scope) {
+            QuickAppsActionScope.PENDING -> unbackedCount
+            QuickAppsActionScope.UPDATED -> updatedCount
+            QuickAppsActionScope.REDO_EXISTING -> backedUpCount
+            QuickAppsActionScope.ALL_USER -> unbackedCount + backedUpCount
+        }.coerceAtLeast(1)
+        BatchBackupOptionsSheet(
+            count = approxCount,
+            estimatedSizeBytes = 0L,
+            destinations = destinations,
+            isRooted = isRooted,
+            engineConfig = engineConfig,
+            presets = presets,
+            initialDestId = targetDestId,
+            onConfirm = { template ->
+                pendingQuickBackup = null
+                onRunQuickBackup(scope, template.destId.ifBlank { targetDestId }, template)
+            },
+            onDismiss = { pendingQuickBackup = null }
+        )
     }
 
     confirmDeleteMissingCloud?.let { isCloud ->

@@ -244,6 +244,31 @@ internal object RevDaemonSystemOps {
         return code == 0
     }
 
+    fun getDeviceConfig(namespace: String, key: String): JSONObject {
+        if (!RevSecurityGuards.isValidDeviceConfigNamespace(namespace) || !RevSecurityGuards.isValidDeviceConfigKey(key)) {
+            return JSONObject().put("ok", false).put("value", "")
+        }
+        val (code, out) = runFixedProcess(listOf("device_config", "get", namespace, key), 6)
+        return JSONObject().put("ok", code == 0).put("value", out.trim())
+    }
+
+    fun putDeviceConfig(namespace: String, key: String, value: String): Boolean {
+        if (!RevSecurityGuards.isValidDeviceConfigNamespace(namespace) || !RevSecurityGuards.isValidDeviceConfigKey(key)) {
+            return false
+        }
+        if (value.isBlank() || value.length > 256 || value.indexOf('\u0000') >= 0) return false
+        val (code, _) = runFixedProcess(listOf("device_config", "put", namespace, key, value), 6)
+        return code == 0
+    }
+
+    fun deleteDeviceConfig(namespace: String, key: String): Boolean {
+        if (!RevSecurityGuards.isValidDeviceConfigNamespace(namespace) || !RevSecurityGuards.isValidDeviceConfigKey(key)) {
+            return false
+        }
+        val (code, _) = runFixedProcess(listOf("device_config", "delete", namespace, key), 6)
+        return code == 0
+    }
+
     fun backupSystemPhoneData(
         category: String,
         outArchivePath: String,
@@ -259,14 +284,22 @@ internal object RevDaemonSystemOps {
         val srcDir = resolvePhoneCategoryDir(category)
             ?: return JSONObject().put("ok", false).put("code", "ERR_NOT_FOUND").put("message", "Source directory not found for $category")
         return runCatching {
+            val outFile = File(outArchivePath)
             val stats = RevArchiveEngine.packTreesToArchive(
                 sources = listOf(RevArchiveEngine.TreeSource(srcDir, category, excludeCache = true)),
-                outArchiveFile = File(outArchivePath),
+                outArchiveFile = outFile,
                 passphrase = passphrase,
                 onProgress = { pct, item, done, total ->
                     runCatching { callback?.onProgress(pct, "packing-$category", item, done, total) }
                 }
             )
+            if (stats.entriesProcessed <= 0) {
+                outFile.delete()
+                return@runCatching JSONObject()
+                    .put("ok", false)
+                    .put("code", "ERR_EMPTY")
+                    .put("message", "No readable files found in ${srcDir.absolutePath}")
+            }
             JSONObject()
                 .put("ok", true)
                 .put("entries", stats.entriesProcessed)
@@ -309,6 +342,13 @@ internal object RevDaemonSystemOps {
                 }
             )
             RevPosixFs.restoreconRecursive(targetDir)
+            if (category == "wifi") {
+                runCatching {
+                    runFixedProcess(listOf("cmd", "wifi", "set-wifi-enabled", "disabled"), 5)
+                    Thread.sleep(600L)
+                    runFixedProcess(listOf("cmd", "wifi", "set-wifi-enabled", "enabled"), 5)
+                }
+            }
             JSONObject()
                 .put("ok", true)
                 .put("entries", stats.entriesProcessed)

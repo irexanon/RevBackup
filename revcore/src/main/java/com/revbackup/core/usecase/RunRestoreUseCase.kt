@@ -6,6 +6,9 @@ import com.revbackup.core.daemon.RevDaemonClient
 import com.revbackup.core.engine.RevAppBackupEngine
 import com.revbackup.core.engine.RevPrivilegedAppEngine
 import com.revbackup.core.installer.LocalPackageInstaller
+import com.revbackup.core.model.OperationRunStatus
+import com.revbackup.core.model.PartOutcome
+import com.revbackup.core.model.PartOutcomeStatus
 import com.revbackup.core.model.RestoreRequest
 import com.revbackup.core.privilege.PrivilegeMode
 import com.revbackup.core.privilege.PrivilegeProvider
@@ -32,6 +35,18 @@ class RunRestoreUseCase(
         daemonBackend: RevDaemonClient.Backend?,
         onProgress: (percent: Int, phase: String, item: String) -> Unit
     ): RevResult<String> {
+        return when (val out = invokeWithOutcomes(request, privilege, daemonBackend, onProgress)) {
+            is RevResult.Ok -> RevResult.Ok(out.value.summary)
+            is RevResult.Err -> out
+        }
+    }
+
+    suspend fun invokeWithOutcomes(
+        request: RestoreRequest,
+        privilege: PrivilegeProvider,
+        daemonBackend: RevDaemonClient.Backend?,
+        onProgress: (percent: Int, phase: String, item: String) -> Unit
+    ): RevResult<RevPrivilegedAppEngine.RestoreExecutionOutcome> {
         val manifestFile = File(request.ref, "manifest.json")
         val resolvedPkg = request.packageName.ifBlank {
             runCatching { JSONObject(manifestFile.readText()).optString("package", "") }.getOrDefault("")
@@ -53,7 +68,7 @@ class RunRestoreUseCase(
             daemonBackend != null &&
             (isRevCoreManifest || privilege.mode == PrivilegeMode.ROOT)
         ) {
-            privilegedAppEngine.restoreAppWithRevCore(
+            privilegedAppEngine.restoreAppWithOutcomes(
                 ref = request.ref,
                 passphrase = request.passphrase,
                 selectedItems = request.items,
@@ -69,13 +84,30 @@ class RunRestoreUseCase(
                 onProgress = onProgress
             )
         } else {
+            val t0 = System.currentTimeMillis()
             appEngine.restoreAppLocal(
                 ref = request.ref,
                 passphrase = request.passphrase,
                 selectedItems = request.items,
                 installer = installer,
+                silentBackend = daemonBackend,
                 onProgress = onProgress
-            )
+            ).map { msg ->
+                val dt = System.currentTimeMillis() - t0
+                RevPrivilegedAppEngine.RestoreExecutionOutcome(
+                    summary = msg,
+                    partResults = listOf(
+                        PartOutcome(
+                            partId = "apk",
+                            label = "APK",
+                            status = PartOutcomeStatus.SUCCESS,
+                            durationMs = dt
+                        )
+                    ),
+                    runStatus = OperationRunStatus.SUCCESS,
+                    timingSpans = mapOf("apk_restore" to dt)
+                )
+            }
         }
 
         return res.fold(

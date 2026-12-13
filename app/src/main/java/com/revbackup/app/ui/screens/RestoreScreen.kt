@@ -323,7 +323,7 @@ fun MigrateScreen(
                                             modifier = Modifier
                                                 .size(40.dp)
                                                 .clip(CircleShape)
-                                                .background(vault.warning.copy(alpha = 0.18f)),
+                                                .background(vault.warningContainer),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Icon(

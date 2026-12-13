@@ -59,6 +59,63 @@ interface SnapshotIndexDao {
 }
 
 @Dao
+interface UnifiedBackupDao {
+    @Query("SELECT * FROM unified_backups ORDER BY createdAtMs DESC")
+    fun observeAll(): Flow<List<UnifiedBackupEntity>>
+
+    @Query("SELECT * FROM unified_backups WHERE kind = :kind ORDER BY createdAtMs DESC")
+    fun observeByKind(kind: String): Flow<List<UnifiedBackupEntity>>
+
+    @Query("SELECT * FROM unified_backups ORDER BY createdAtMs DESC")
+    suspend fun getAll(): List<UnifiedBackupEntity>
+
+    @Query("SELECT * FROM unified_backups WHERE kind = :kind ORDER BY createdAtMs DESC")
+    suspend fun getByKind(kind: String): List<UnifiedBackupEntity>
+
+    @Query("SELECT * FROM unified_backups WHERE kind = :kind AND scopeId = :scopeId ORDER BY createdAtMs DESC")
+    suspend fun getByKindAndScope(kind: String, scopeId: String): List<UnifiedBackupEntity>
+
+    @Query("SELECT * FROM unified_backups WHERE ref = :ref LIMIT 1")
+    suspend fun getByRef(ref: String): UnifiedBackupEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: UnifiedBackupEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(items: List<UnifiedBackupEntity>)
+
+    @Query("DELETE FROM unified_backups WHERE ref = :ref")
+    suspend fun deleteByRef(ref: String)
+
+    @Query("DELETE FROM unified_backups WHERE kind = :kind")
+    suspend fun deleteByKind(kind: String)
+
+    @Query("DELETE FROM unified_backups")
+    suspend fun clearAll()
+
+    @Transaction
+    suspend fun replaceAll(items: List<UnifiedBackupEntity>) {
+        clearAll()
+        if (items.isNotEmpty()) upsertAll(items)
+    }
+}
+
+@Dao
+interface FolderItemDao {
+    @Query("SELECT * FROM folder_items ORDER BY displayName COLLATE NOCASE ASC")
+    fun observeAll(): Flow<List<FolderItemEntity>>
+
+    @Query("SELECT * FROM folder_items ORDER BY displayName COLLATE NOCASE ASC")
+    suspend fun getAll(): List<FolderItemEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: FolderItemEntity)
+
+    @Query("DELETE FROM folder_items WHERE folderId = :folderId")
+    suspend fun delete(folderId: String)
+}
+
+@Dao
 interface ScheduleNoticeDao {
     @Query("SELECT * FROM schedule_notices ORDER BY createdAtMs DESC LIMIT 50")
     fun observeRecent(): Flow<List<ScheduleNoticeEntity>>

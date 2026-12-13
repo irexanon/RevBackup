@@ -47,6 +47,10 @@ class RevVaultStore(val env: EngineEnvironment) {
         RevIndexRepository(RevIndexDatabase.getInstance(context))
     }
 
+    val unifiedStore: com.revbackup.core.store.UnifiedBackupStore by lazy {
+        com.revbackup.core.store.UnifiedBackupStore(this)
+    }
+
     val legacyBackupsRoot: File get() = File(stateDir, "backups").apply { mkdirs() }
 
     fun hasAllFilesAccess(): Boolean =
@@ -574,16 +578,45 @@ class RevVaultStore(val env: EngineEnvironment) {
         schedulesFile.writeText(arr.toString(2))
     }
 
-    suspend fun appendAudit(op: String, target: String, status: String, detail: String, code: String = "") =
+    fun checkFreeSpaceBytes(requiredBytes: Long, minReserveBytes: Long = 32L * 1024L * 1024L): Result<Long> {
+        val (freeBytes, _) = getStorageStats()
+        if (freeBytes <= 0L) return Result.success(freeBytes)
+        val needed = requiredBytes.coerceAtLeast(0L) + minReserveBytes
+        return if (freeBytes < needed) {
+            Result.failure(
+                IllegalStateException(
+                    "ERR_LOW_SPACE: Need ${formatBytes(needed)} free space, only ${formatBytes(freeBytes)} available"
+                )
+            )
+        } else {
+            Result.success(freeBytes)
+        }
+    }
+
+    suspend fun appendAudit(
+        op: String,
+        target: String,
+        status: String,
+        detail: String,
+        code: String = "",
+        timingSpans: Map<String, Long> = emptyMap()
+    ) =
         withContext(Dispatchers.IO) {
             runCatching {
+                val spanSuffix = if (timingSpans.isNotEmpty()) {
+                    " [" + timingSpans.entries.joinToString(", ") { "${it.key}=${it.value}ms" } + "]"
+                } else ""
+                val fullDetail = detail + spanSuffix
                 val obj = JSONObject().apply {
                     put("ts", nowIso())
                     put("op", op)
                     put("target", target)
                     put("status", status)
-                    put("detail", detail)
+                    put("detail", fullDetail)
                     put("code", code)
+                    if (timingSpans.isNotEmpty()) {
+                        put("timing_spans", JSONObject(timingSpans))
+                    }
                 }
                 auditFile.appendText(obj.toString() + "\n")
             }

@@ -44,11 +44,14 @@ class RevRootPhoneAndRcloneManager(
                 outArchivePath = wifiArchive.absolutePath,
                 passphrase = usePass
             )
-            if (res.optBoolean("ok", false) && wifiArchive.exists()) {
+            val entries = res.optInt("entries", 0)
+            if (res.optBoolean("ok", false) && wifiArchive.exists() && entries > 0) {
                 backedCats.add("wifi")
-                notes.add("Wi-Fi configs (${res.optInt("entries")} files)")
+                notes.add("Wi-Fi configs ($entries files)")
             } else {
                 wifiArchive.delete()
+                val msg = res.optString("message", "").ifBlank { "No saved Wi-Fi config files found" }
+                notes.add("wifi failed: $msg")
             }
         }
 
@@ -62,11 +65,14 @@ class RevRootPhoneAndRcloneManager(
                 outArchivePath = btArchive.absolutePath,
                 passphrase = usePass
             )
-            if (res.optBoolean("ok", false) && btArchive.exists()) {
+            val entries = res.optInt("entries", 0)
+            if (res.optBoolean("ok", false) && btArchive.exists() && entries > 0) {
                 backedCats.add("bluetooth")
-                notes.add("Bluetooth pairings (${res.optInt("entries")} files)")
+                notes.add("Bluetooth pairings ($entries files)")
             } else {
                 btArchive.delete()
+                val msg = res.optString("message", "").ifBlank { "No Bluetooth pairing database found" }
+                notes.add("bluetooth failed: $msg")
             }
         }
 
@@ -82,11 +88,14 @@ class RevRootPhoneAndRcloneManager(
                 outArchivePath = rcsArchive.absolutePath,
                 passphrase = usePass
             )
-            if (res.optBoolean("ok", false) && rcsArchive.exists()) {
+            val entries = res.optInt("entries", 0)
+            if (res.optBoolean("ok", false) && rcsArchive.exists() && entries > 0) {
                 backedCats.add("rcs")
                 notes.add("RCS databases")
             } else {
                 rcsArchive.delete()
+                val msg = res.optString("message", "").ifBlank { "Google Messages database not found" }
+                notes.add("rcs failed: $msg")
             }
         }
 
@@ -145,7 +154,8 @@ class RevRootPhoneAndRcloneManager(
                 .firstOrNull { it.exists() && it.isFile }
 
         if ("wifi" in categories) {
-            findRootArchive("root_wifi")?.let { arc ->
+            val arc = findRootArchive("root_wifi")
+            if (arc != null) {
                 onProgress(82, "restoring", "wifi")
                 val res = RevDaemonClient.restoreSystemPhoneData(
                     context = context,
@@ -155,13 +165,18 @@ class RevRootPhoneAndRcloneManager(
                     passphrase = usePass
                 )
                 if (res.optBoolean("ok", false)) {
-                    summary.add("Wi-Fi networks (reboot to reload)")
+                    summary.add("Wi-Fi networks (toggle Wi-Fi or reboot to reload)")
+                } else {
+                    summary.add("Wi-Fi restore failed: ${res.optString("message", "root service error")}")
                 }
+            } else {
+                summary.add("Wi-Fi archive missing in backup")
             }
         }
 
         if ("bluetooth" in categories) {
-            findRootArchive("root_bluetooth")?.let { arc ->
+            val arc = findRootArchive("root_bluetooth")
+            if (arc != null) {
                 onProgress(86, "restoring", "bluetooth")
                 val res = RevDaemonClient.restoreSystemPhoneData(
                     context = context,
@@ -172,7 +187,11 @@ class RevRootPhoneAndRcloneManager(
                 )
                 if (res.optBoolean("ok", false)) {
                     summary.add("Bluetooth pairings (reboot recommended)")
+                } else {
+                    summary.add("Bluetooth restore failed: ${res.optString("message", "root service error")}")
                 }
+            } else {
+                summary.add("Bluetooth archive missing in backup")
             }
         }
 

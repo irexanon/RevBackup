@@ -314,13 +314,71 @@ object RevPosixFs {
         return runCatching { Files.deleteIfExists(file.toPath()) }.getOrElse { file.delete() }
     }
 
-    fun restoreconRecursive(targetDir: File): Boolean {
+    fun restoreconRecursive(targetDir: File): Boolean =
+        restoreconBatch(listOf(targetDir))
+
+    /**
+     * Runs `restorecon -RF` across multiple target directories in a SINGLE process invocation
+     * rather than spawning a process per directory.
+     */
+    fun restoreconBatch(targetDirs: List<File>): Boolean {
+        val validPaths = targetDirs.filter { it.exists() }.map { it.absolutePath }.distinct()
+        if (validPaths.isEmpty()) return true
         return runCatching {
-            val proc = ProcessBuilder("restorecon", "-RF", targetDir.absolutePath)
+            val cmd = mutableListOf("restorecon", "-RF").apply { addAll(validPaths) }
+            val proc = ProcessBuilder(cmd)
                 .redirectErrorStream(true)
                 .start()
             proc.waitFor() == 0
         }.getOrDefault(false)
+    }
+
+    /**
+     * Detects non-hole data extents `[start, end)` via Linux `SEEK_DATA` / `SEEK_HOLE`
+     * when supported by the filesystem/kernel. Returns `null` if sparse probing is unavailable
+     * or if the file has no sparse holes.
+     */
+    fun detectSparseDataExtents(file: File): List<LongRange>? {
+        if (!file.isFile || file.length() < 64L * 1024L) return null
+        val seekData = runCatching { OsConstants::class.java.getField("SEEK_DATA").getInt(null) }.getOrNull() ?: 3
+        val seekHole = runCatching { OsConstants::class.java.getField("SEEK_HOLE").getInt(null) }.getOrNull() ?: 4
+        return runCatching {
+            val fd = Os.open(file.absolutePath, OsConstants.O_RDONLY, 0)
+            try {
+                val totalLen = file.length()
+                val firstHole = Os.lseek(fd, 0L, seekHole)
+                if (firstHole >= totalLen && firstHole >= 0L) {
+                    // Wait: if offset 0 is already a hole, firstHole == 0.
+                    return@runCatching null
+                }
+                val extents = ArrayList<LongRange>()
+                var pos = 0L
+                while (pos < totalLen) {
+                    val dataStart = try {
+                        Os.lseek(fd, pos, seekData)
+                    } catch (_: Throwable) {
+                        break
+                    }
+                    if (dataStart >= totalLen) break
+                    val holeStart = try {
+                        Os.lseek(fd, dataStart, seekHole)
+                    } catch (_: Throwable) {
+                        totalLen
+                    }.coerceAtMost(totalLen)
+                    if (holeStart > dataStart) {
+                        extents.add(dataStart until holeStart)
+                    }
+                    pos = holeStart
+                }
+                if (extents.size == 1 && extents[0].first == 0L && extents[0].last == totalLen - 1) {
+                    null
+                } else {
+                    extents
+                }
+            } finally {
+                runCatching { Os.close(fd) }
+            }
+        }.getOrNull()
     }
 
     fun isSymlink(file: File): Boolean {

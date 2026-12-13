@@ -9,7 +9,10 @@ import com.revbackup.core.api.EngineEnvironment
 import com.revbackup.core.api.ForegroundOperationBridge
 import com.revbackup.core.api.PhoneDataEnginePrefs
 import com.revbackup.core.model.OperationProgress
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import java.io.File
 
 /**
@@ -44,6 +47,7 @@ object AppEngineEnvironmentFactory {
 
             override fun onOperationsIdle() {
                 runCatching {
+                    CoroutineScope(Dispatchers.IO).launch { FgsTimeoutOverrideManager.revertIfActive(appCtx) }
                     BackupForegroundService.cancelOngoingNotification(appCtx)
                     ContextCompat.startForegroundService(
                         appCtx,
@@ -52,6 +56,10 @@ object AppEngineEnvironmentFactory {
                         }
                     )
                 }
+            }
+
+            override fun onScheduleNotice(title: String, detail: String) {
+                BackupForegroundService.postNoticeNotification(appCtx, title, detail)
             }
         }
 
@@ -67,6 +75,7 @@ object AppEngineEnvironmentFactory {
                 val ui = runCatching { prefsRepo.preferencesFlow.first() }.getOrDefault(UiPreferences())
                 PhoneDataEnginePrefs(
                     messagesIncludeMms = ui.messagesIncludeMms,
+                    messagesIncludeRcs = ui.messagesIncludeRcs,
                     messagesMaxCount = ui.messagesMaxCount,
                     messagesPortableJson = ui.messagesPortableJson,
                     messagesEncrypt = ui.messagesEncrypt,
@@ -80,7 +89,8 @@ object AppEngineEnvironmentFactory {
                     autoCloudUpload = ui.autoCloudUpload,
                     autoCloudWifiOnly = ui.autoCloudWifiOnly,
                     appTags = ui.appTags,
-                    notificationSoundsEnabled = ui.notificationSounds
+                    notificationSoundsEnabled = ui.notificationSounds,
+                    preferredAccessMode = ui.preferredAccessMode
                 )
             }
         )

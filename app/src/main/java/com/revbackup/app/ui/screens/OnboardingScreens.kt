@@ -32,6 +32,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -536,6 +537,7 @@ fun AccessModeVerificationScreen(
     overview: EnvironmentOverview,
     shizukuStatus: ShizukuStatus = ShizukuStatus(),
     onRequestShizukuPermission: () -> Unit = {},
+    onSelectMode: (String) -> Unit = {},
     onRecheck: () -> Unit,
     onBack: () -> Unit,
     onComplete: (selectedMode: String) -> Unit
@@ -544,33 +546,42 @@ fun AccessModeVerificationScreen(
     val vault = LocalVaultColors.current
     val scope = rememberCoroutineScope()
 
-    var selectedMode by remember { mutableStateOf<String?>(null) }
+    var selectedMode by rememberSaveable { mutableStateOf<String?>("auto") }
     var isDetecting by remember { mutableStateOf(false) }
-    var hasDetectedForMode by remember { mutableStateOf<String?>(null) }
+    var hasDetectedForMode by rememberSaveable { mutableStateOf<String?>(null) }
 
     BackHandler(onBack = onBack)
 
     fun runDetectionFor(mode: String) {
         selectedMode = mode
-        if (mode == "standard") {
+        onSelectMode(mode)
+        if (mode == "local") {
             isDetecting = false
-            hasDetectedForMode = "standard"
+            hasDetectedForMode = "local"
             return
         }
         scope.launch {
             isDetecting = true
             hasDetectedForMode = null
             onRecheck()
-            delay(550L)
+            delay(450L)
             isDetecting = false
             hasDetectedForMode = mode
         }
     }
 
+    LaunchedEffect(Unit) {
+        if (hasDetectedForMode == null && selectedMode != null) {
+            runDetectionFor(selectedMode ?: "auto")
+        }
+    }
+
+    val shizukuReady = shizukuStatus.running && shizukuStatus.permissionGranted
     val modeReady = when (selectedMode) {
+        "auto" -> true
         "root" -> overview.isRooted
-        "shizuku" -> shizukuStatus.running && shizukuStatus.permissionGranted
-        "standard" -> true
+        "shizuku" -> shizukuReady
+        "local", "standard" -> true
         else -> false
     }
 
@@ -584,12 +595,12 @@ fun AccessModeVerificationScreen(
                     .padding(horizontal = 20.dp, vertical = 14.dp),
                 contentAlignment = Alignment.Center
             ) {
-                val ctaEnabled = selectedMode != null && !isDetecting && (selectedMode == "standard" || modeReady)
+                val ctaEnabled = selectedMode != null && !isDetecting && (selectedMode == "auto" || selectedMode == "local" || modeReady)
                 val ctaLabel = when {
                     selectedMode == null -> "Select a mode to continue"
                     isDetecting -> "Detecting ${selectedMode?.replaceFirstChar { it.uppercase() }}..."
                     selectedMode == "root" && !overview.isRooted -> "Root not detected"
-                    selectedMode == "shizuku" && !modeReady -> "Shizuku not ready"
+                    selectedMode == "shizuku" && !shizukuReady -> "Shizuku not ready"
                     else -> "Finish setup"
                 }
                 Button(
@@ -700,8 +711,18 @@ fun AccessModeVerificationScreen(
                     )
                 }
 
-                // 3 Clean Mode Selection Cards
+                // 4 Clean Mode Selection Cards (Auto / Root / Shizuku / Local)
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ModeSelectionCard(
+                        title = "Auto mode",
+                        subtitle = "Automatically uses Root or Shizuku when granted, or Local mode",
+                        badge = "Recommended",
+                        icon = Icons.Rounded.AutoAwesome,
+                        selected = selectedMode == "auto",
+                        onClick = { runDetectionFor("auto") },
+                        testTag = "mode_option_auto"
+                    )
+
                     ModeSelectionCard(
                         title = "Root mode",
                         subtitle = "Full apps + private data, permissions, Wi-Fi & system backups",
@@ -723,12 +744,12 @@ fun AccessModeVerificationScreen(
                     )
 
                     ModeSelectionCard(
-                        title = "Standard mode",
+                        title = "Local mode",
                         subtitle = "Apps (APKs), messages, contacts, wallpapers & folders",
                         badge = "No root",
                         icon = Icons.Rounded.PhoneAndroid,
-                        selected = selectedMode == "standard",
-                        onClick = { runDetectionFor("standard") },
+                        selected = selectedMode == "local",
+                        onClick = { runDetectionFor("local") },
                         testTag = "mode_option_standard"
                     )
                 }
@@ -780,6 +801,12 @@ fun AccessModeVerificationScreen(
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     val statusTitle = when {
                                         isDetecting -> "Checking ${mode.replaceFirstChar { it.uppercase() }} access..."
+                                        mode == "auto" && overview.isRooted ->
+                                            "Auto selected Root (${overview.rootBackend.displayName})"
+                                        mode == "auto" && shizukuReady ->
+                                            "Auto selected Shizuku"
+                                        mode == "auto" ->
+                                            "Auto selected Local mode"
                                         mode == "root" && overview.isRooted ->
                                             "Root ready (${overview.rootBackend.displayName})"
                                         mode == "root" ->
@@ -791,20 +818,26 @@ fun AccessModeVerificationScreen(
                                         mode == "shizuku" ->
                                             "Shizuku service not running"
                                         else ->
-                                            "Standard mode ready"
+                                            "Local mode ready"
                                     }
                                     val statusDesc = when {
                                         isDetecting -> "Verifying permissions and system bridge..."
+                                        mode == "auto" && overview.isRooted ->
+                                            "Full app data, permissions, and system backups are unlocked."
+                                        mode == "auto" && shizukuReady ->
+                                            "Shizuku bridge active for silent installs & batch jobs."
+                                        mode == "auto" ->
+                                            "Ready for APKs, phone data, and folders. Root or Shizuku will auto-enable if granted later."
                                         mode == "root" && overview.isRooted ->
                                             "Full app data, permissions, and system backups are unlocked."
                                         mode == "root" ->
-                                            "Approve RevBackup in Magisk, KernelSU, or APatch and tap Retry, or switch to Standard mode."
+                                            "Approve RevBackup in Magisk, KernelSU, or APatch and tap Retry, or choose Local mode."
                                         mode == "shizuku" && modeReady ->
                                             "Shizuku bridge verified for silent app restores and batch jobs."
                                         mode == "shizuku" && shizukuStatus.running ->
                                             "Grant permission to RevBackup inside Shizuku."
                                         mode == "shizuku" ->
-                                            "Start Shizuku first, then tap Retry — or choose Standard mode."
+                                            "Start Shizuku first, then tap Retry — or choose Local mode."
                                         else ->
                                             "Ready to back up APKs, messages, contacts, wallpapers, and folders."
                                     }
@@ -853,11 +886,11 @@ fun AccessModeVerificationScreen(
                                         }
                                     }
                                     FilledTonalButton(
-                                        onClick = { runDetectionFor("standard") },
+                                        onClick = { runDetectionFor("local") },
                                         shape = CircleShape,
                                         modifier = Modifier.weight(1f)
                                     ) {
-                                        Text("Use Standard", fontWeight = FontWeight.Medium)
+                                        Text("Use Local", fontWeight = FontWeight.Medium)
                                     }
                                 }
                             }
