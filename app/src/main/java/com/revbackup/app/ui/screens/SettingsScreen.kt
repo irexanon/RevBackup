@@ -69,6 +69,7 @@ fun SettingsScreen(
     onOpenUnbackedApps: () -> Unit = {},
     onOpenCloud: () -> Unit = {},
     onRequestShizuku: () -> Unit = {},
+    onSetPreferredAccessMode: (String) -> Unit = {},
     onOpenActivityLog: () -> Unit = {},
     onOpenSysMount: () -> Unit = {},
     onOpenAdvancedSettings: () -> Unit = {},
@@ -108,6 +109,7 @@ fun SettingsScreen(
     }
 
     var showThemeModeDialog by remember { mutableStateOf(false) }
+    var showAccessModeDialog by remember { mutableStateOf(false) }
     var showAppRulesSheet by remember { mutableStateOf(false) }
     var showMessagesSettingsSheet by remember { mutableStateOf(false) }
     var showCallLogsSettingsSheet by remember { mutableStateOf(false) }
@@ -139,7 +141,7 @@ fun SettingsScreen(
         modifier = Modifier
             .fillMaxSize()
             .testTag("settings_screen_list"),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = navBottom + 24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         // Header
@@ -292,7 +294,56 @@ fun SettingsScreen(
             }
         }
 
-        // 2. Backup content
+        // 2. Access & privileges
+        item {
+            val activeModeLabel = when {
+                overview.isRooted -> "Root"
+                shizukuStatus.running && shizukuStatus.permissionGranted -> "Shizuku"
+                else -> "Local"
+            }
+            val preferredLabel = when (uiPreferences.preferredAccessMode.lowercase()) {
+                "root" -> "Root"
+                "shizuku" -> "Shizuku"
+                "local" -> "Local only"
+                else -> "Auto"
+            }
+            val needsShizukuGrant = shizukuStatus.running && !shizukuStatus.permissionGranted
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                SettingsGroupHeader("Access & privileges")
+
+                ConnectedGroupItem(
+                    title = "Operation mode",
+                    subtitle = "Preferred: $preferredLabel · Active: $activeModeLabel",
+                    icon = Icons.Rounded.AdminPanelSettings,
+                    iconBg = if (overview.isRooted) vault.verifiedContainer else MaterialTheme.colorScheme.primaryContainer,
+                    iconTint = if (overview.isRooted) vault.onVerifiedContainer else MaterialTheme.colorScheme.onPrimaryContainer,
+                    position = if (needsShizukuGrant) ConnectedGroupPosition.TOP else ConnectedGroupPosition.SINGLE,
+                    trailing = {
+                        StatusPill(
+                            text = activeModeLabel,
+                            color = if (overview.isRooted) vault.onVerifiedContainer else MaterialTheme.colorScheme.onPrimaryContainer,
+                            containerColor = if (overview.isRooted) vault.verifiedContainer else MaterialTheme.colorScheme.primaryContainer
+                        )
+                    },
+                    onClick = { showAccessModeDialog = true },
+                    modifier = Modifier.testTag("settings_access_mode")
+                )
+                if (needsShizukuGrant) {
+                    ConnectedGroupItem(
+                        title = "Authorize Shizuku",
+                        subtitle = "Shizuku is running · Grant permission to enable enhanced access",
+                        icon = Icons.Rounded.Key,
+                        iconBg = vault.warningContainer,
+                        iconTint = vault.onWarningContainer,
+                        position = ConnectedGroupPosition.BOTTOM,
+                        onClick = onRequestShizuku,
+                        modifier = Modifier.testTag("settings_authorize_shizuku")
+                    )
+                }
+            }
+        }
+
+        // 3. Backup content
         item {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 SettingsGroupHeader("Backup content")
@@ -364,9 +415,15 @@ fun SettingsScreen(
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 SettingsGroupHeader("Storage and security")
 
+                val effectiveBackupDir = config.backupsDir.ifBlank { overview.backupsDirectory.ifBlank { "/sdcard/RevBackup" } }
+                val storageKindLabel = when {
+                    effectiveBackupDir.startsWith("/sdcard") || effectiveBackupDir.startsWith("/storage/emulated") -> "Internal storage"
+                    effectiveBackupDir.startsWith("/storage/") -> "External storage"
+                    else -> "Custom folder"
+                }
                 ConnectedGroupItem(
                     title = "Storage for your local backups",
-                    subtitle = "Internal storage · ${config.backupsDir.ifBlank { overview.backupsDirectory.ifBlank { "/sdcard/RevBackup" } }}",
+                    subtitle = "$storageKindLabel · $effectiveBackupDir",
                     icon = Icons.Rounded.Storage,
                     iconBg = vault.verifiedContainer,
                     iconTint = vault.onVerifiedContainer,
@@ -440,10 +497,10 @@ fun SettingsScreen(
             }
         }
 
-        // 5. Advanced tools (diagnostics, migration, verification & root power utilities)
+        // 5. Tools & diagnostics
         item {
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                SettingsGroupHeader("Advanced")
+                SettingsGroupHeader("Tools & diagnostics")
 
                 ConnectedGroupItem(
                     title = "Backup health check",
@@ -470,17 +527,6 @@ fun SettingsScreen(
                     modifier = Modifier.testTag("settings_health_check")
                 )
                 ConnectedGroupItem(
-                    title = "Verify saved snapshots",
-                    subtitle = if (backedUpAppsCount > 0) "Check SHA-256 integrity across $backedUpAppsCount backed-up apps"
-                    else "Check SHA-256 integrity across local backups",
-                    icon = Icons.Rounded.Verified,
-                    iconBg = vault.verifiedContainer,
-                    iconTint = vault.onVerifiedContainer,
-                    position = ConnectedGroupPosition.MIDDLE,
-                    onClick = onVerifyAllBackups,
-                    modifier = Modifier.testTag("settings_verify_snapshots")
-                )
-                ConnectedGroupItem(
                     title = "Import & migrate",
                     subtitle = "Swift Backup, Neo-Backup & APK bundles",
                     icon = Icons.Rounded.MoveUp,
@@ -499,18 +545,6 @@ fun SettingsScreen(
                     position = ConnectedGroupPosition.MIDDLE,
                     onClick = { showConfigPortabilityDialog = true }
                 )
-                if (overview.isRooted) {
-                    ConnectedGroupItem(
-                        title = "Device settings & Bluetooth",
-                        subtitle = "Paired gear, permissions & Private DNS",
-                        icon = Icons.Rounded.Tune,
-                        iconBg = vault.dangerContainer,
-                        iconTint = vault.onDangerContainer,
-                        position = ConnectedGroupPosition.MIDDLE,
-                        onClick = onOpenDeviceBt,
-                        modifier = Modifier.testTag("settings_device_bt")
-                    )
-                }
                 ConnectedGroupItem(
                     title = "Activity log",
                     subtitle = if (auditLogs.isNotEmpty()) "${auditLogs.size} events · History & diagnostics" else "History & diagnostics",
@@ -523,8 +557,8 @@ fun SettingsScreen(
                 )
                 ConnectedGroupItem(
                     title = "Advanced settings",
-                    subtitle = if (overview.isRooted) "Root modules, stealth mount, cloud CLI & verifier" else "Cloud CLI status, verifier & vault diagnostics",
-                    icon = Icons.Rounded.AdminPanelSettings,
+                    subtitle = if (overview.isRooted) "Root tools, snapshot verify, cloud CLI & verifier" else "Snapshot verify, cloud CLI & vault diagnostics",
+                    icon = Icons.Rounded.Tune,
                     iconBg = MaterialTheme.colorScheme.secondaryContainer,
                     iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
                     position = ConnectedGroupPosition.BOTTOM,
@@ -611,7 +645,6 @@ fun SettingsScreen(
             },
             onDismiss = {
                 showHealthSheet = false
-                onClearHealthReport()
             }
         )
     }
@@ -649,6 +682,46 @@ fun SettingsScreen(
                 }
             },
             confirmButton = { TextButton(onClick = { showThemeModeDialog = false }) { Text("Close") } }
+        )
+    }
+
+    if (showAccessModeDialog) {
+        val accessModes = listOf(
+            Triple("auto", "Auto (Recommended)", "Uses Root if available, then Shizuku, else Local mode"),
+            Triple("root", "Root", "Full app data, SSAID, permissions, Wi-Fi & device settings"),
+            Triple("shizuku", "Shizuku", "Enhanced non-root installs and system queries via Shizuku"),
+            Triple("local", "Local only", "Standard Android permissions without Root or Shizuku")
+        )
+        AlertDialog(
+            onDismissRequest = { showAccessModeDialog = false },
+            title = { Text("Operation mode") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    accessModes.forEach { (key, title, desc) ->
+                        val selected = uiPreferences.preferredAccessMode.equals(key, ignoreCase = true)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    onSetPreferredAccessMode(key)
+                                    showAccessModeDialog = false
+                                }
+                                .padding(horizontal = 8.dp, vertical = 8.dp)
+                                .testTag("access_mode_option_$key"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            RadioButton(selected = selected, onClick = null)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                                Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showAccessModeDialog = false }) { Text("Close") } }
         )
     }
 

@@ -75,10 +75,24 @@ fun StorageLocationScreen(
                 .padding(pad)
         ) {
             val ctx = androidx.compose.ui.platform.LocalContext.current
-            val hasAllFiles = remember {
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                    runCatching { android.os.Environment.isExternalStorageManager() }.getOrDefault(false)
-                } else true
+            val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+            var hasAllFiles by remember {
+                mutableStateOf(
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                        runCatching { android.os.Environment.isExternalStorageManager() }.getOrDefault(false)
+                    } else true
+                )
+            }
+            DisposableEffect(lifecycleOwner) {
+                val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                    if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME &&
+                        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R
+                    ) {
+                        hasAllFiles = runCatching { android.os.Environment.isExternalStorageManager() }.getOrDefault(false)
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(obs)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
             }
             LazyColumn(
                 modifier = Modifier
@@ -430,7 +444,7 @@ fun UpdatesAboutScreen(
 
                     ConnectedGroupItem(
                         title = "Backup & archive engine",
-                        subtitle = "Built-in tar, GZIP, SQLite & JSON · ${overview.abi}",
+                        subtitle = "Built-in Zstd, LZ4, GZIP, TAR, SQLite & JSON · ${overview.abi}",
                         icon = Icons.Rounded.Inventory2,
                         iconBg = vault.verifiedContainer,
                         iconTint = vault.onVerifiedContainer,
@@ -439,33 +453,24 @@ fun UpdatesAboutScreen(
                         trailing = { StatusPill("Built-in", vault.onVerifiedContainer, vault.verifiedContainer) }
                     )
                     ConnectedGroupItem(
-                        title = "Cloud & encryption engine",
-                        subtitle = "AES-256-GCM / age · Tap for manifest & optional CLI",
+                        title = "Encryption & build manifest",
+                        subtitle = "AES-256-GCM / age · Tap for provenance & build info",
                         icon = Icons.Rounded.Shield,
                         iconBg = MaterialTheme.colorScheme.primaryContainer,
                         iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        position = if (overview.isRooted && verifierHealth != null) ConnectedGroupPosition.MIDDLE else ConnectedGroupPosition.BOTTOM,
+                        position = ConnectedGroupPosition.MIDDLE,
                         onClick = { showProvenanceDialog = true },
-                        trailing = { StatusPill("Built-in", vault.onVerifiedContainer, vault.verifiedContainer) }
+                        trailing = { StatusPill("Verified", vault.onVerifiedContainer, vault.verifiedContainer) }
                     )
-
-                    if (overview.isRooted && verifierHealth != null) {
-                        ConnectedGroupItem(
-                            title = "Play Protect verifier status",
-                            subtitle = if (verifierHealth.hasTell) "Flag detected · Tap Reset" else "Clean (${verifierHealth.packageVerifierEnable.ifBlank { "default" }})",
-                            icon = Icons.Rounded.VerifiedUser,
-                            iconBg = if (verifierHealth.hasTell) vault.warningContainer else vault.verifiedContainer,
-                            iconTint = if (verifierHealth.hasTell) vault.onWarningContainer else vault.onVerifiedContainer,
-                            position = ConnectedGroupPosition.BOTTOM,
-                            trailing = {
-                                if (verifierHealth.hasTell) {
-                                    TextButton(onClick = onCleanVerifier) { Text("Reset") }
-                                } else {
-                                    StatusPill("Clean", vault.onVerifiedContainer, vault.verifiedContainer)
-                                }
-                            }
-                        )
-                    }
+                    ConnectedGroupItem(
+                        title = "Open-source licenses",
+                        subtitle = "RevBackup & third-party library attributions",
+                        icon = Icons.Rounded.Description,
+                        iconBg = MaterialTheme.colorScheme.secondaryContainer,
+                        iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        position = ConnectedGroupPosition.BOTTOM,
+                        onClick = { showLicenseDialog = true }
+                    )
                 }
             }
 
@@ -484,7 +489,7 @@ fun UpdatesAboutScreen(
                         ) {
                             Text("RevBackup", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                             Text(
-                                text = "RevCore ${overview.engineVersion.ifBlank { "2.5.0" }}",
+                                text = "RevCore ${overview.engineVersion.ifBlank { "2.5.1" }}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -723,6 +728,35 @@ fun ActivityLogScreen(
                     }
                 }
             }
+            if (logs.isNotEmpty()) {
+                item {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val filters = listOf(
+                            "all" to "All",
+                            "backups" to "Backups",
+                            "restores" to "Restores",
+                            "cloud" to "Cloud",
+                            "error" to "Failed"
+                        )
+                        items(filters.size) { i ->
+                            val (key, label) = filters[i]
+                            val selected = logFilter == key
+                            Surface(
+                                onClick = { logFilter = key },
+                                shape = CircleShape,
+                                color = if (selected) cs.primary else cs.surfaceContainerHigh
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (selected) cs.onPrimary else cs.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             if (showRawLogs && filteredLogs.isNotEmpty()) {
                 item(key = "raw_logs") {
                     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
@@ -769,35 +803,6 @@ fun ActivityLogScreen(
                                         )
                                     }
                                 }
-                            }
-                        }
-                    }
-                }
-            }
-            if (logs.isNotEmpty()) {
-                item {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val filters = listOf(
-                            "all" to "All",
-                            "backups" to "Backups",
-                            "restores" to "Restores",
-                            "cloud" to "Cloud",
-                            "error" to "Failed"
-                        )
-                        items(filters.size) { i ->
-                            val (key, label) = filters[i]
-                            val selected = logFilter == key
-                            Surface(
-                                onClick = { logFilter = key },
-                                shape = CircleShape,
-                                color = if (selected) cs.primary else cs.surfaceContainerHigh
-                            ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = if (selected) cs.onPrimary else cs.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                                )
                             }
                         }
                     }
@@ -994,22 +999,14 @@ fun AdvancedSettingsScreen(
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                     ConnectedGroupItem(
-                        title = "Backup store location",
-                        subtitle = config.backupsDir.ifBlank { "Default RevBackup unified vault" },
-                        icon = Icons.Rounded.FolderSpecial,
-                        iconBg = cs.secondaryContainer,
-                        iconTint = cs.onSecondaryContainer,
-                        position = ConnectedGroupPosition.TOP,
-                        onClick = onOpenStoragePicker
-                    )
-                    ConnectedGroupItem(
                         title = "Verify all unified snapshots",
                         subtitle = "Validate SHA-256 checksums and folder chains",
                         icon = Icons.Rounded.Verified,
                         iconBg = vault.verifiedContainer,
                         iconTint = vault.onVerifiedContainer,
-                        position = ConnectedGroupPosition.MIDDLE,
-                        onClick = onVerifyAllBackups
+                        position = ConnectedGroupPosition.TOP,
+                        onClick = onVerifyAllBackups,
+                        modifier = Modifier.testTag("advanced_verify_snapshots")
                     )
                     ConnectedGroupItem(
                         title = "Verifier status",

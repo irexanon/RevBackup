@@ -1574,9 +1574,13 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun updateEngineConfig(transform: (AppEngineConfig) -> AppEngineConfig) {
         safeLaunch {
-            val updated = transform(_automateState.value.config)
+            val previous = _automateState.value.config
+            val updated = transform(previous)
             _automateState.update { it.copy(config = updated) }
             engine.system.saveConfig(updated)
+            if (updated.backupsDir != previous.backupsDir) {
+                refreshAll()
+            }
             engine.emitMessage("Configuration saved")
         }
     }

@@ -1070,6 +1070,7 @@ when (tab) {
                                                         onOpenUnbackedApps = { handleHomeDestination(HomeDestination.APPS_UNBACKED) },
                                                         onOpenCloud = { currentTab = 1 },
                                                         onRequestShizuku = vm::requestShizukuPermission,
+                                                        onSetPreferredAccessMode = vm::setPreferredAccessMode,
                                                         onOpenStoragePicker = { navigate(ActiveSubScreen.STORAGE_LOCATION) },
                                                         onOpenActivityLog = { navigate(ActiveSubScreen.ACTIVITY_LOG) },
                                                         onOpenSysMount = { navigate(ActiveSubScreen.SYS_MOUNT) },
