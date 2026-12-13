@@ -42,6 +42,21 @@ fun AppBackupRulesSheet(
     var newPresetName by remember { mutableStateOf("") }
     var newPresetItems by remember { mutableStateOf(setOf("apk", "data", "permissions")) }
     var newProfileName by remember { mutableStateOf("") }
+    // (name, delete action) awaiting confirmation
+    var pendingDelete by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+
+    pendingDelete?.let { (name, delete) ->
+        DestructiveConfirmDialog(
+            title = "Delete $name?",
+            message = "This cannot be undone. Your backups are not affected.",
+            confirmLabel = "Delete",
+            onConfirm = {
+                delete()
+                pendingDelete = null
+            },
+            onDismiss = { pendingDelete = null }
+        )
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -144,7 +159,7 @@ fun AppBackupRulesSheet(
                                         }
                                     }
                                 ) { Text("Apply") }
-                                IconButton(onClick = { onDeleteProfile(prof.id) }) {
+                                IconButton(onClick = { pendingDelete = "this profile" to { onDeleteProfile(prof.id) } }) {
                                     Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete profile", tint = vault.danger)
                                 }
                             }
@@ -213,7 +228,7 @@ fun AppBackupRulesSheet(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                IconButton(onClick = { onDeletePreset(preset.id) }) {
+                                IconButton(onClick = { pendingDelete = "this preset" to { onDeletePreset(preset.id) } }) {
                                     Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete preset", tint = vault.danger)
                                 }
                             }

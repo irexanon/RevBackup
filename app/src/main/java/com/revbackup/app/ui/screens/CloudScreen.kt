@@ -75,6 +75,7 @@ fun CloudScreen(
     var showProviderGallery by remember { mutableStateOf(false) }
     var activeProviderSetup by remember { mutableStateOf<CloudProviderOption?>(null) }
     var editingDestination by remember { mutableStateOf<DestinationConfig?>(null) }
+    var pendingDeleteOrphan by remember { mutableStateOf<CloudOrphanEntry?>(null) }
     var pendingDeleteDest by remember { mutableStateOf<DestinationConfig?>(null) }
     var pendingDeleteRcloneEntry by remember { mutableStateOf<RcloneBackupEntry?>(null) }
     var pendingDeleteGdriveEntry by remember { mutableStateOf<GdriveBackupEntry?>(null) }
@@ -776,6 +777,19 @@ fun CloudScreen(
                 }
             }
         }
+    }
+
+    pendingDeleteOrphan?.let { orphan ->
+        DestructiveConfirmDialog(
+            title = "Delete orphaned file?",
+            message = "${orphan.remoteRef} will be permanently removed from cloud storage.",
+            confirmLabel = "Delete",
+            onConfirm = {
+                onDeleteCloudOrphans(orphan.destId, listOf(orphan))
+                pendingDeleteOrphan = null
+            },
+            onDismiss = { pendingDeleteOrphan = null }
+        )
     }
 
     CloudScreenDialogs(
