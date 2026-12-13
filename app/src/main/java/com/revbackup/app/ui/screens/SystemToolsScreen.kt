@@ -355,10 +355,8 @@ private fun SpecialDataScreen(
     }
 
     fun runWithPermissions(cats: Collection<String>, action: () -> Unit) {
-        if (isRooted) {
-            action()
-            return
-        }
+        // Root does not exempt RevBackup from runtime permissions: contacts/SMS/call-log/calendar
+        // are read through ContentProviders, which still check the app's own grants.
         val needed = buildList {
             if ("contacts" in cats) {
                 add(Manifest.permission.READ_CONTACTS)
