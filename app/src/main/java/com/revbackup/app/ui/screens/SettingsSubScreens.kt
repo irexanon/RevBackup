@@ -321,6 +321,7 @@ fun UpdatesAboutScreen(
 ) {
     BackHandler(onBack = onBack)
     val vault = LocalVaultColors.current
+    var showAdvancedAbout by rememberSaveable { mutableStateOf(false) }
     var showToolsDialog by remember { mutableStateOf(false) }
     var showProvenanceDialog by remember { mutableStateOf(false) }
     var showLicenseDialog by remember { mutableStateOf(false) }
@@ -399,8 +400,13 @@ fun UpdatesAboutScreen(
                 }
             }
 
-            // Built-in tools & engine status (connected M3E cards)
+            // Technical details are tucked behind a toggle so normal users see a clean page.
             item {
+                TextButton(onClick = { showAdvancedAbout = !showAdvancedAbout }) {
+                    Text(if (showAdvancedAbout) "Hide advanced details" else "Advanced details (engines, build info)")
+                }
+            }
+            if (showAdvancedAbout) item {
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Row(
                         modifier = Modifier
