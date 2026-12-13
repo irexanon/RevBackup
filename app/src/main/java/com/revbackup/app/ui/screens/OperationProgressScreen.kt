@@ -221,14 +221,6 @@ fun OperationProgressScreen(
                             .clip(RoundedCornerShape(28.dp))
                             .background(heroBrush)
                     ) {
-                        BentoCornerWatermark(
-                            type = WatermarkType.SCALLOP,
-                            color = heroAccent.copy(alpha = 0.14f),
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .offset(x = 24.dp, y = (-20).dp)
-                                .size(112.dp)
-                        )
                         Column(
                             modifier = Modifier.padding(22.dp),
                             verticalArrangement = Arrangement.spacedBy(18.dp)
@@ -283,13 +275,13 @@ fun OperationProgressScreen(
                             WavyProgressBar(
                                 progress = frac.coerceAtLeast(0.04f),
                                 waveColor = heroAccent,
-                                trackColor = cs.surfaceContainerHighest.copy(alpha = 0.90f),
+                                trackColor = cs.surfaceContainerHighest,
                                 animated = true
                             )
 
                             Surface(
                                 shape = RoundedCornerShape(18.dp),
-                                color = cs.surfaceContainerHigh.copy(alpha = 0.92f),
+                                color = cs.surfaceContainerHigh,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
@@ -344,7 +336,7 @@ fun OperationProgressScreen(
                         )
                         ops.forEachIndexed { idx, op ->
                             val isCurrent = !op.done && op.opid == primaryOp.opid
-                            val rowBg = if (isCurrent) cs.primaryContainer.copy(alpha = 0.92f) else cs.surfaceContainerHigh
+                            val rowBg = if (isCurrent) cs.primaryContainer else cs.surfaceContainerHigh
                             val (icon, iconBg, iconTint) = when {
                                 op.done && op.ok -> Triple(Icons.Rounded.Check, vault.verifiedContainer, vault.onVerifiedContainer)
                                 op.done -> Triple(Icons.Rounded.Close, vault.dangerContainer, vault.onDangerContainer)
@@ -432,16 +424,7 @@ fun OperationProgressScreen(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(28.dp))
                             .background(completeBrush)
-                            .border(1.dp, badgeBg.copy(alpha = 0.22f), RoundedCornerShape(28.dp))
                     ) {
-                        BentoCornerWatermark(
-                            type = WatermarkType.SCALLOP,
-                            color = badgeBg.copy(alpha = 0.12f),
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .offset(x = 20.dp, y = (-16).dp)
-                                .size(110.dp)
-                        )
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -473,7 +456,7 @@ fun OperationProgressScreen(
                             if (!nextStepTip.isNullOrBlank()) {
                                 Surface(
                                     shape = RoundedCornerShape(16.dp),
-                                    color = cs.surfaceContainerHigh.copy(alpha = 0.92f),
+                                    color = cs.surfaceContainerHigh,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Row(
@@ -501,7 +484,7 @@ fun OperationProgressScreen(
                             ) {
                                 Surface(
                                     shape = CircleShape,
-                                    color = cs.surfaceContainerHigh.copy(alpha = 0.92f)
+                                    color = cs.surfaceContainerHigh
                                 ) {
                                     Text(
                                         text = "${ops.count { it.ok }}/${ops.size.coerceAtLeast(1)} succeeded",
@@ -513,7 +496,7 @@ fun OperationProgressScreen(
                                 if (totalFails > 0) {
                                     Surface(
                                         shape = CircleShape,
-                                        color = cs.surfaceContainerHigh.copy(alpha = 0.92f)
+                                        color = cs.surfaceContainerHigh
                                     ) {
                                         Text(
                                             text = "$totalFails warning(s)",

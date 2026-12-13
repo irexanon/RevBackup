@@ -91,8 +91,8 @@ fun StorageLocationScreen(
                     item {
                         Surface(
                             shape = RoundedCornerShape(20.dp),
-                            color = if (hasAllFiles) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f)
-                            else MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.92f),
+                            color = if (hasAllFiles) MaterialTheme.colorScheme.secondaryContainer
+                            else MaterialTheme.colorScheme.errorContainer,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -298,7 +298,7 @@ private fun StorageOptionCard(
                 StatusPill(
                     text = "Selected",
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f)
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                 )
             }
         }

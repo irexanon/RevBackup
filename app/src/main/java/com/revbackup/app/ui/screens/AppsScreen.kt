@@ -204,8 +204,11 @@ fun AppsScreen(
                                 AppsScreenMode.LOCAL_APPS -> "LOCAL APPS"
                             }
                             val headerSub = when {
-                                inSelectionMode || state.selectedPackages.isNotEmpty() ->
-                                    "${state.selectedPackages.size}/${filtered.size} selected"
+                                inSelectionMode || state.selectedPackages.isNotEmpty() -> {
+                                        val shown = filtered.count { it.packageName in state.selectedPackages }
+                                        val hidden = state.selectedPackages.size - shown
+                                        "$shown/${filtered.size} selected" + if (hidden > 0) " · +$hidden hidden" else ""
+                                }
                                 isRestoreMode -> "${filtered.size} saved backup${if (filtered.size == 1) "" else "s"}"
                                 else -> "${filtered.size} apps"
                             }
@@ -616,7 +619,7 @@ fun AppsScreen(
 
                                 val segShape = connectedGroupShape(groupPositionFor(index, filtered.size))
                                 val rowBg by animateColorAsState(
-                                    targetValue = if (isSelected) cs.secondaryContainer.copy(alpha = 0.94f) else cs.surfaceContainer,
+                                    targetValue = if (isSelected) cs.secondaryContainer else cs.surfaceContainer,
                                     animationSpec = tween(durationMillis = 140),
                                     label = "app_row_bg"
                                 )
@@ -626,6 +629,7 @@ fun AppsScreen(
                                     shape = segShape,
                                     color = rowBg,
                                     modifier = Modifier
+                                        .animateItem()
                                         .fillMaxWidth()
                                         .clip(segShape)
                                         .combinedClickable(
@@ -745,7 +749,7 @@ fun AppsScreen(
                                                     tagsForApp.take(2).forEach { tag ->
                                                         Surface(
                                                             shape = CircleShape,
-                                                            color = cs.primaryContainer.copy(alpha = 0.65f)
+                                                            color = cs.primaryContainer
                                                         ) {
                                                             Text(
                                                                 text = "#$tag",
@@ -1209,7 +1213,10 @@ fun AppsScreen(
         }
         AlertDialog(
             onDismissRequest = { showBatchRestoreDialog = false },
-            title = { Text("Restore ${state.selectedPackages.size} apps") },
+            title = {
+                val restorable = state.backups.map { it.packageName }.toSet().count { it in state.selectedPackages }
+                Text("Restore $restorable app${if (restorable == 1) "" else "s"}")
+            },
             text = {
                 LazyColumn(
                     modifier = Modifier.heightIn(max = 380.dp),

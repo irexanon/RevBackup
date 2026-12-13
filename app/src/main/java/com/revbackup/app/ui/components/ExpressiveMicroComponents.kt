@@ -33,6 +33,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.SolidColor
+import com.revbackup.app.ui.theme.RevMotion
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -99,31 +102,13 @@ enum class WatermarkType {
 }
 
 /**
- * Atmospheric tonal gradient brush for Expressive Hero cards (.hero-glow, .cloud-glow, .sched-glow, .rest-glow).
+ * Fill for hero cards. Material 3 uses solid tonal containers, so this is a single opaque color.
  */
 fun expressiveHeroBrush(
-    glowAccent: Color,
+    @Suppress("UNUSED_PARAMETER") glowAccent: Color,
     containerBase: Color,
-    deepEdge: Color
-): Brush = Brush.linearGradient(
-    colors = listOf(
-        lerpColor(containerBase, glowAccent, 0.16f),
-        containerBase,
-        lerpColor(containerBase, deepEdge, 0.24f)
-    ),
-    start = Offset(0f, 0f),
-    end = Offset(960f, 960f)
-)
-
-private fun lerpColor(start: Color, stop: Color, fraction: Float): Color {
-    val t = fraction.coerceIn(0f, 1f)
-    return Color(
-        red = start.red + (stop.red - start.red) * t,
-        green = start.green + (stop.green - start.green) * t,
-        blue = start.blue + (stop.blue - start.blue) * t,
-        alpha = start.alpha + (stop.alpha - start.alpha) * t
-    )
-}
+    @Suppress("UNUSED_PARAMETER") deepEdge: Color
+): Brush = SolidColor(containerBase)
 
 /**
  * Expressive icon badge supporting 8-lobe Scallop, 4-lobe Clover, Arch, Leaf, Squircle, and Circle.
@@ -294,6 +279,21 @@ fun WavyDivider(
     }
 }
 
+/** Spring "squish" while a surface is held down; pass the same source to the clickable. */
+@Composable
+fun Modifier.pressScale(source: MutableInteractionSource): Modifier {
+    val pressed by source.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.97f else 1f,
+        animationSpec = RevMotion.fastSpatial(),
+        label = "press_scale"
+    )
+    return graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
+}
+
 /**
  * Tactile connected group item with circular tinted icon badge, press spring feedback,
  * 48dp+ touch target, and responsive ellipsis handling.
@@ -365,14 +365,14 @@ fun ConnectedGroupItem(
         }
     }
 
-    val itemBorder = BorderStroke(0.9.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.50f))
     if (onClick != null) {
+        val source = remember { MutableInteractionSource() }
         Surface(
             onClick = onClick,
             shape = shape,
             color = containerColor,
-            border = itemBorder,
-            modifier = modifier.fillMaxWidth()
+            interactionSource = source,
+            modifier = modifier.pressScale(source).fillMaxWidth()
         ) {
             rowContent()
         }
@@ -380,7 +380,6 @@ fun ConnectedGroupItem(
         Surface(
             shape = shape,
             color = containerColor,
-            border = itemBorder,
             modifier = modifier.fillMaxWidth()
         ) {
             rowContent()
@@ -447,12 +446,12 @@ fun ConnectedSplitButtons(
     val rightPressed by rightInteraction.collectIsPressedAsState()
     val leftScale by animateFloatAsState(
         targetValue = if (leftPressed) 0.968f else 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        animationSpec = RevMotion.fastSpatial(),
         label = "split_left_scale"
     )
     val rightScale by animateFloatAsState(
         targetValue = if (rightPressed) 0.968f else 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        animationSpec = RevMotion.fastSpatial(),
         label = "split_right_scale"
     )
 

@@ -14,11 +14,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import com.revbackup.app.ui.theme.RevMotion
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
@@ -26,7 +23,6 @@ import androidx.compose.material.icons.outlined.CloudQueue
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Schedule
@@ -150,14 +146,22 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
     var showSplash by rememberSaveable { mutableStateOf(true) }
     var onboardingStep by rememberSaveable { mutableIntStateOf(0) }
     var currentTab by rememberSaveable { mutableIntStateOf(0) }
-    var activeSubScreen by rememberSaveable { mutableStateOf<ActiveSubScreen?>(null) }
+    // Back stack of sub screens, so Back returns to where the user actually came from.
+    var subStack by rememberSaveable { mutableStateOf(ArrayList<ActiveSubScreen>()) }
+    val activeSubScreen = subStack.lastOrNull()
+    fun navigate(sub: ActiveSubScreen) {
+        val at = subStack.indexOf(sub)
+        subStack = ArrayList(if (at >= 0) subStack.take(at + 1) else subStack + sub)
+    }
+    fun popSub() { subStack = ArrayList(subStack.dropLast(1)) }
+    fun clearSubs() { subStack = ArrayList() }
     var specialFocus by rememberSaveable { mutableStateOf(SpecialFocusPreset.ALL) }
     var toolInitialTab by rememberSaveable { mutableIntStateOf(0) }
     // Keeps scroll positions / per-screen rememberSaveable state alive while a screen is
     // off-composition (e.g. Settings -> sub page -> back).
     val saveableHolder = rememberSaveableStateHolder()
-    // Remember the last real sub-screen so the exiting layer keeps saving under its own key
-    // while the transition animates (activeSubScreen is already null by then).
+    // Keeps the outgoing layer drawing its own screen while the back transition runs
+    // (activeSubScreen is already null by then).
     var lastSubScreen by remember { mutableStateOf(ActiveSubScreen.APPS) }
     activeSubScreen?.let { if (lastSubScreen != it) lastSubScreen = it }
     var lastPausedMs by remember { mutableLongStateOf(0L) }
@@ -167,111 +171,111 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
             HomeDestination.APPS -> {
                 vm.updateAppFilter(AppFilter.USER)
                 vm.enterAppsMode(AppsScreenMode.LOCAL_APPS, openSearch = false)
-                activeSubScreen = ActiveSubScreen.APPS
+                navigate(ActiveSubScreen.APPS)
             }
             HomeDestination.APPS_QUICK_ACTIONS -> {
-                activeSubScreen = ActiveSubScreen.APPS_QUICK_ACTIONS
+                navigate(ActiveSubScreen.APPS_QUICK_ACTIONS)
             }
             HomeDestination.APPS_SEARCH -> {
                 vm.updateAppFilter(AppFilter.USER)
                 vm.enterAppsMode(AppsScreenMode.LOCAL_APPS, openSearch = true)
-                activeSubScreen = ActiveSubScreen.APPS
+                navigate(ActiveSubScreen.APPS)
             }
             HomeDestination.APPS_UPDATED -> {
                 vm.updateAppFilter(AppFilter.UPDATED)
                 vm.enterAppsMode(AppsScreenMode.LOCAL_APPS, openSearch = false)
-                activeSubScreen = ActiveSubScreen.APPS
+                navigate(ActiveSubScreen.APPS)
             }
             HomeDestination.APPS_UNBACKED -> {
                 vm.updateAppFilter(AppFilter.NOT_BACKED_UP)
                 vm.enterAppsMode(AppsScreenMode.LOCAL_APPS, openSearch = false)
-                activeSubScreen = ActiveSubScreen.APPS
+                navigate(ActiveSubScreen.APPS)
             }
             HomeDestination.APPS_NOT_INSTALLED -> {
                 vm.updateAppFilter(AppFilter.NOT_INSTALLED)
                 vm.enterAppsMode(AppsScreenMode.LOCAL_APPS, openSearch = false)
-                activeSubScreen = ActiveSubScreen.APPS
+                navigate(ActiveSubScreen.APPS)
             }
             HomeDestination.GLOBAL_SEARCH -> {
-                activeSubScreen = ActiveSubScreen.GLOBAL_SEARCH
+                navigate(ActiveSubScreen.GLOBAL_SEARCH)
             }
             HomeDestination.BACKUP_ALL_APPS -> {
                 vm.enterAppsMode(AppsScreenMode.BACKUP_ALL_APPS)
-                activeSubScreen = ActiveSubScreen.APPS
+                navigate(ActiveSubScreen.APPS)
             }
             HomeDestination.RESTORE_ALL_DEVICE -> {
                 vm.enterAppsMode(AppsScreenMode.RESTORE_ALL_APPS)
-                activeSubScreen = ActiveSubScreen.APPS
+                navigate(ActiveSubScreen.APPS)
             }
             HomeDestination.RESTORE_ALL_CLOUD, HomeDestination.CLOUD -> {
-                activeSubScreen = null
+                clearSubs()
                 currentTab = 1
             }
             HomeDestination.SPECIAL_MESSAGES -> {
                 specialFocus = SpecialFocusPreset.MESSAGES
                 toolInitialTab = 0
-                activeSubScreen = ActiveSubScreen.SPECIAL
+                navigate(ActiveSubScreen.SPECIAL)
             }
             HomeDestination.SPECIAL_CONTACTS -> {
                 specialFocus = SpecialFocusPreset.CONTACTS
                 toolInitialTab = 0
-                activeSubScreen = ActiveSubScreen.SPECIAL
+                navigate(ActiveSubScreen.SPECIAL)
             }
             HomeDestination.SPECIAL_CALENDAR -> {
                 specialFocus = SpecialFocusPreset.CALENDAR
                 toolInitialTab = 0
-                activeSubScreen = ActiveSubScreen.SPECIAL
+                navigate(ActiveSubScreen.SPECIAL)
             }
             HomeDestination.SPECIAL_WALLPAPER -> {
                 specialFocus = SpecialFocusPreset.WALLPAPERS
                 toolInitialTab = 0
-                activeSubScreen = ActiveSubScreen.SPECIAL
+                navigate(ActiveSubScreen.SPECIAL)
             }
             HomeDestination.SPECIAL_WIFI -> {
                 specialFocus = SpecialFocusPreset.WIFI
                 toolInitialTab = 0
-                activeSubScreen = ActiveSubScreen.SPECIAL
+                navigate(ActiveSubScreen.SPECIAL)
             }
             HomeDestination.SPECIAL_DEVICE_BT -> {
                 specialFocus = SpecialFocusPreset.DEVICE_BT
                 toolInitialTab = 0
-                activeSubScreen = ActiveSubScreen.SPECIAL
+                navigate(ActiveSubScreen.SPECIAL)
             }
             HomeDestination.RESTORE_MESSAGES -> {
                 specialFocus = SpecialFocusPreset.MESSAGES
                 toolInitialTab = 1
-                activeSubScreen = ActiveSubScreen.SPECIAL
+                navigate(ActiveSubScreen.SPECIAL)
             }
             HomeDestination.RESTORE_CONTACTS -> {
                 specialFocus = SpecialFocusPreset.CONTACTS
                 toolInitialTab = 1
-                activeSubScreen = ActiveSubScreen.SPECIAL
+                navigate(ActiveSubScreen.SPECIAL)
             }
             HomeDestination.RESTORE_WALLPAPER -> {
                 specialFocus = SpecialFocusPreset.WALLPAPERS
                 toolInitialTab = 1
-                activeSubScreen = ActiveSubScreen.SPECIAL
+                navigate(ActiveSubScreen.SPECIAL)
             }
             HomeDestination.RESTORE_WIFI -> {
                 specialFocus = SpecialFocusPreset.WIFI
                 toolInitialTab = 1
-                activeSubScreen = ActiveSubScreen.SPECIAL
+                navigate(ActiveSubScreen.SPECIAL)
             }
             HomeDestination.PATHS -> {
                 toolInitialTab = 0
-                activeSubScreen = ActiveSubScreen.PATHS
+                navigate(ActiveSubScreen.PATHS)
             }
             HomeDestination.RESTORE_FOLDERS -> {
                 toolInitialTab = 1
-                activeSubScreen = ActiveSubScreen.PATHS
+                navigate(ActiveSubScreen.PATHS)
             }
-            HomeDestination.ADB_TREE -> activeSubScreen = ActiveSubScreen.ADB
-            HomeDestination.SYS_MOUNT -> activeSubScreen = ActiveSubScreen.SYS_MOUNT
-            HomeDestination.MIGRATE -> activeSubScreen = ActiveSubScreen.MIGRATE
-            HomeDestination.STORAGE_LOCATION -> activeSubScreen = ActiveSubScreen.STORAGE_LOCATION
-            HomeDestination.ACTIVITY_LOG -> activeSubScreen = ActiveSubScreen.ACTIVITY_LOG
+            HomeDestination.ADB_TREE -> navigate(ActiveSubScreen.ADB)
+            HomeDestination.SYS_MOUNT -> navigate(ActiveSubScreen.SYS_MOUNT)
+            HomeDestination.MIGRATE -> navigate(ActiveSubScreen.MIGRATE)
+            HomeDestination.STORAGE_LOCATION -> navigate(ActiveSubScreen.STORAGE_LOCATION)
+            HomeDestination.ACTIVITY_LOG -> navigate(ActiveSubScreen.ACTIVITY_LOG)
             HomeDestination.SETTINGS -> {
-                activeSubScreen = null
+                clearSubs()
                 currentTab = 3
             }
         }
@@ -297,7 +301,7 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
     BackHandler(enabled = activeSubScreen != null || appsState.inspectedApp != null || currentTab != 0) {
         when {
             appsState.inspectedApp != null -> vm.inspectApp(null)
-            activeSubScreen != null -> activeSubScreen = null
+            activeSubScreen != null -> popSub()
             currentTab != 0 -> currentTab = 0
         }
     }
@@ -354,7 +358,7 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
     LaunchedEffect(overview.isRooted) {
         if (!overview.isRooted) {
             if (activeSubScreen in setOf(ActiveSubScreen.ADB, ActiveSubScreen.SYS_MOUNT)) {
-                activeSubScreen = null
+                clearSubs()
             }
         }
     }
@@ -411,15 +415,20 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
     AnimatedContent(
         targetState = activeLayer,
         transitionSpec = {
-            fadeIn(animationSpec = tween(180)) togetherWith fadeOut(animationSpec = tween(140))
+            when {
+                targetState == ShellLayer.OP_PROGRESS -> RevMotion.riseIn()
+                initialState == ShellLayer.OP_PROGRESS -> RevMotion.sinkOut()
+                else -> RevMotion.sharedAxisX(forward = targetState.ordinal > initialState.ordinal)
+            }
         },
+        modifier = Modifier.background(MaterialTheme.colorScheme.background),
         label = "shell_layer_transition"
     ) { layer ->
         saveableHolder.SaveableStateProvider(
             when (layer) {
             ShellLayer.OP_PROGRESS -> "layer_op"
             ShellLayer.APP_DETAIL -> "layer_app_" + (appsState.inspectedApp?.packageName ?: "")
-            ShellLayer.SUB_SCREEN -> "layer_sub_" + (activeSubScreen ?: lastSubScreen).name
+            ShellLayer.SUB_SCREEN -> "layer_sub"
             else -> "layer_main"
         }
         ) {
@@ -448,7 +457,7 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                                 },
                                 onOpenLogs = {
                                     vm.closeOperationProgressOverlay()
-                                    activeSubScreen = ActiveSubScreen.ACTIVITY_LOG
+                                    navigate(ActiveSubScreen.ACTIVITY_LOG)
                                 }
                             )
                         }
@@ -519,7 +528,7 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                                     onShareBackupBundle = vm::exportBackupForShare,
                                     onOpenCloudSetup = {
                                         vm.inspectApp(null)
-                                        activeSubScreen = null
+                                        clearSubs()
                                         currentTab = 1
                                     }
                                 )
@@ -536,7 +545,7 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
             }
 
             ShellLayer.SUB_SCREEN -> {
-                val sub = activeSubScreen ?: ActiveSubScreen.APPS
+                val sub = activeSubScreen ?: lastSubScreen
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
@@ -548,6 +557,13 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                                 .widthIn(max = 840.dp)
                                 .fillMaxWidth()
                         ) {
+                            AnimatedContent(
+                                targetState = sub to subStack.size,
+                                transitionSpec = { RevMotion.sharedAxisX(forward = targetState.second >= initialState.second) },
+                                contentKey = { it.first },
+                                label = "sub_screen_transition"
+                            ) { (sub, _) ->
+                            saveableHolder.SaveableStateProvider("sub_" + sub.name) {
                             when (sub) {
                         ActiveSubScreen.GLOBAL_SEARCH -> GlobalSearchScreen(
                             apps = appsState.apps,
@@ -560,13 +576,13 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                             isRooted = overview.isRooted,
                             getCachedAppIcon = vm::getCachedAppIcon,
                             loadAppIconAsync = vm::loadAppIconAsync,
-                            onBack = { activeSubScreen = null },
+                            onBack = { popSub() },
                             onInspectApp = { app ->
                                 vm.inspectApp(app)
                             },
                             onNavigateHomeDest = ::handleHomeDestination,
                             onOpenSchedules = {
-                                activeSubScreen = null
+                                clearSubs()
                                 currentTab = 2
                             }
                         )
@@ -582,7 +598,7 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                             loadAppIconAsync = vm::loadAppIconAsync,
                             onBackFromMode = {
                                 vm.clearSelection()
-                                activeSubScreen = null
+                                popSub()
                             },
                             onWorkModeTabChange = { tab ->
                                 if (tab == 0) {
@@ -620,26 +636,26 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                             updatedCount = appsState.updatedSinceBackupPackages.size,
                             backedUpCount = appsState.backedUpAppsCount,
                             missingBackedUpCount = appsState.notInstalledBackedUpCount,
-                            onBack = { activeSubScreen = null },
+                            onBack = { popSub() },
                             onOpenBackupAllApps = { handleHomeDestination(HomeDestination.BACKUP_ALL_APPS) },
                             onRunQuickBackup = { scope, destId ->
                                 vm.startQuickAppActionBackup(scope, destId)
                             },
                             onRunQuickRestore = { scope, fromCloud ->
                                 if (fromCloud) {
-                                    activeSubScreen = null
+                                    clearSubs()
                                     currentTab = 1
                                 } else {
-                                    val count = vm.prepareQuickRestoreApps(scope)
-                                    if (count == 0) {
+                                    if (vm.prepareQuickRestoreApps(scope) == 0) {
                                         vm.emitMessage("No matching backups found on this device.")
+                                    } else {
+                                        navigate(ActiveSubScreen.APPS)
                                     }
-                                    activeSubScreen = ActiveSubScreen.APPS
                                 }
                             },
                             onDeleteMissingBackups = { fromCloud ->
                                 if (fromCloud) {
-                                    activeSubScreen = null
+                                    clearSubs()
                                     currentTab = 1
                                 } else {
                                     vm.deleteMissingAppBackups()
@@ -647,7 +663,7 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                             },
                             onOpenAppsList = { handleHomeDestination(HomeDestination.APPS) },
                             onOpenCloudSetup = {
-                                activeSubScreen = null
+                                clearSubs()
                                 currentTab = 1
                             }
                         )
@@ -671,10 +687,10 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                                 isRooted = overview.isRooted,
                                 hasCloudConnected = cloudState.destinations.any { it.id != "local" } || cloudState.telegram.loggedIn,
                                 onOpenCloudSetup = {
-                                    activeSubScreen = null
+                                    clearSubs()
                                     currentTab = 1
                                 },
-                                onBack = { activeSubScreen = null },
+                                onBack = { popSub() },
                                 onRefresh = vm::refreshSystemTools,
                                 onStartSpecialBackup = vm::startSpecialBackup,
                                 onStartSpecialRestore = vm::startSpecialRestore,
@@ -727,23 +743,23 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                                 contactsBackupsCount = contactsBackupsCount,
                                 notInstalledCount = appsState.notInstalledBackedUpCount,
                                 isRooted = overview.isRooted,
-                                onBack = { activeSubScreen = null },
+                                onBack = { popSub() },
                                 onOpenRestoreApps = {
                                     vm.enterAppsMode(AppsScreenMode.RESTORE_ALL_APPS)
-                                    activeSubScreen = ActiveSubScreen.APPS
+                                    navigate(ActiveSubScreen.APPS)
                                 },
                                 onOpenUninstalledApps = { handleHomeDestination(HomeDestination.APPS_NOT_INSTALLED) },
                                 onOpenRestoreMessages = { handleHomeDestination(HomeDestination.RESTORE_MESSAGES) },
                                 onOpenRestoreContacts = { handleHomeDestination(HomeDestination.RESTORE_CONTACTS) },
                                 onOpenRestoreFolders = { handleHomeDestination(HomeDestination.RESTORE_FOLDERS) },
                                 onOpenCloud = {
-                                    activeSubScreen = null
+                                    clearSubs()
                                     currentTab = 1
                                 },
                                 onOpenPhoneData = {
                                     specialFocus = SpecialFocusPreset.ALL
                                     toolInitialTab = 1
-                                    activeSubScreen = ActiveSubScreen.SPECIAL
+                                    navigate(ActiveSubScreen.SPECIAL)
                                 },
                                 onBatchRestoreLatest = { pass, spoof, newPhoneSafe ->
                                     val backedPkgs = appsState.backups.map { it.packageName }.toSet()
@@ -754,7 +770,7 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                                         includeSsaid = overview.isRooted && !newPhoneSafe,
                                         includeNetpolicy = overview.isRooted && !newPhoneSafe
                                     )
-                                    activeSubScreen = null
+                                    clearSubs()
                                 },
                                 onUpdateConfig = vm::updateImportConfig,
                                 onScan = vm::scanImports,
@@ -765,7 +781,7 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                         }
                         ActiveSubScreen.ACTIVITY_LOG -> ActivityLogScreen(
                             logs = automateState.auditLogs,
-                            onBack = { activeSubScreen = null },
+                            onBack = { popSub() },
                             onExport = vm::exportAuditReport,
                             onPrune = { vm.runMaintenance("log-prune") },
                             onClearLogs = vm::clearAuditLogs
@@ -773,7 +789,7 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                         ActiveSubScreen.TELEGRAM -> TelegramCloudScreen(
                             session = cloudState.telegram,
                             backups = cloudState.telegramBackups,
-                            onBack = { activeSubScreen = null },
+                            onBack = { popSub() },
                             onDetectChat = vm::detectTelegramChat,
                             onConnect = vm::connectTelegramBot,
                             onLogout = vm::logoutTelegram,
@@ -785,7 +801,7 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                             currentPath = automateState.config.backupsDir,
                             freeBytes = overview.freeStorageBytes,
                             volumes = systemState.volumes,
-                            onBack = { activeSubScreen = null },
+                            onBack = { popSub() },
                             onSelectPath = { path ->
                                 vm.updateEngineConfig { it.copy(backupsDir = path) }
                             }
@@ -796,10 +812,12 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                             moduleUpdateInfo = automateState.moduleUpdateInfo,
                             provenanceJson = automateState.provenanceJson,
                             licenseText = licenseText,
-                            onBack = { activeSubScreen = null },
+                            onBack = { popSub() },
                             onCheckUpdate = vm::checkModuleUpdate,
                             onCleanVerifier = vm::cleanVerifierHealth
                         )
+                            }
+                            }
                             }
                         }
                         SnackbarHost(
@@ -828,55 +846,7 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                                 )
                             }
                         },
-                        snackbarHost = {
-                            SnackbarHost(
-                                hostState = snackbarHostState,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                            ) { data ->
-                                Surface(
-                                    shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    contentColor = MaterialTheme.colorScheme.onSurface,
-                                    border = androidx.compose.foundation.BorderStroke(
-                                        1.dp,
-                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                                    ),
-                                    shadowElevation = 6.dp,
-                                    modifier = Modifier.widthIn(max = 460.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.CheckCircleOutline,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(19.dp)
-                                        )
-                                        Text(
-                                            text = data.visuals.message,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        val actionLabel = data.visuals.actionLabel
-                                        if (actionLabel != null) {
-                                            TextButton(onClick = { data.performAction() }) {
-                                                Text(
-                                                    text = actionLabel,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
                     ) { innerPadding ->
                         Row(
                             modifier = Modifier
@@ -927,10 +897,10 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                                         }
 
                                         Box(modifier = Modifier.weight(1f)) {
-                                            Crossfade(
+                                            AnimatedContent(
                                                 targetState = currentTab,
-                                                animationSpec = androidx.compose.animation.core.tween(durationMillis = 220),
-                                                label = "tab_crossfade"
+                                                transitionSpec = { RevMotion.fadeThrough() },
+                                                label = "tab_fade_through"
                                             ) { tab ->
                                                 saveableHolder.SaveableStateProvider("tab_$tab") {
 when (tab) {
@@ -982,8 +952,8 @@ when (tab) {
                                                         onListGdriveBackups = vm::loadGdriveBackups,
                                                         onPullGdriveBackup = vm::pullGdriveBackup,
                                                         onDeleteGdriveBackup = vm::deleteGdriveBackup,
-                                                        onOpenTelegram = { activeSubScreen = ActiveSubScreen.TELEGRAM },
-                                                        onOpenMigrate = { activeSubScreen = ActiveSubScreen.MIGRATE },
+                                                        onOpenTelegram = { navigate(ActiveSubScreen.TELEGRAM) },
+                                                        onOpenMigrate = { navigate(ActiveSubScreen.MIGRATE) },
                                                         autoCloudUpload = uiPrefs.autoCloudUpload,
                                                         autoCloudWifiOnly = uiPrefs.autoCloudWifiOnly,
                                                         onToggleAutoCloudUpload = vm::setAutoCloudUpload,
@@ -1025,25 +995,30 @@ when (tab) {
                                                         onRunHealthScan = vm::runBackupHealthScan,
                                                         onClearHealthReport = vm::clearHealthReport,
                                                         onVerifyAllBackups = vm::startVerifyAllBackups,
-                                                        onOpenMigrate = { activeSubScreen = ActiveSubScreen.MIGRATE },
+                                                        onOpenMigrate = { navigate(ActiveSubScreen.MIGRATE) },
                                                         onOpenDeviceBt = {
+                                                            toolInitialTab = 0
                                                             specialFocus = SpecialFocusPreset.DEVICE_BT
-                                                            activeSubScreen = ActiveSubScreen.SPECIAL
+                                                            navigate(ActiveSubScreen.SPECIAL)
                                                         },
-                                                        onOpenAdbTree = { activeSubScreen = ActiveSubScreen.ADB },
+                                                        onOpenAdbTree = { navigate(ActiveSubScreen.ADB) },
                                                         onOpenUnbackedApps = { handleHomeDestination(HomeDestination.APPS_UNBACKED) },
                                                         onOpenCloud = { currentTab = 1 },
                                                         onRequestShizuku = vm::requestShizukuPermission,
-                                                        onOpenStoragePicker = { activeSubScreen = ActiveSubScreen.STORAGE_LOCATION },
-                                                        onOpenActivityLog = { activeSubScreen = ActiveSubScreen.ACTIVITY_LOG },
-                                                        onOpenSysMount = { activeSubScreen = ActiveSubScreen.SYS_MOUNT },
-                                                        onOpenUpdatesAbout = { activeSubScreen = ActiveSubScreen.UPDATES_ABOUT },
+                                                        onOpenStoragePicker = { navigate(ActiveSubScreen.STORAGE_LOCATION) },
+                                                        onOpenActivityLog = { navigate(ActiveSubScreen.ACTIVITY_LOG) },
+                                                        onOpenSysMount = { navigate(ActiveSubScreen.SYS_MOUNT) },
+                                                        onOpenUpdatesAbout = { navigate(ActiveSubScreen.UPDATES_ABOUT) },
                                                         onOpenMessagesBackup = {
+                                                            toolInitialTab = 0
                                                             specialFocus = SpecialFocusPreset.MESSAGES
-                                                            activeSubScreen = ActiveSubScreen.SPECIAL
+                                                            navigate(ActiveSubScreen.SPECIAL)
                                                         },
-                                                        onOpenFoldersBackup = { activeSubScreen = ActiveSubScreen.PATHS },
-                                                        onOpenTelegramCloud = { activeSubScreen = ActiveSubScreen.TELEGRAM },
+                                                        onOpenFoldersBackup = {
+                                                            toolInitialTab = 0
+                                                            navigate(ActiveSubScreen.PATHS)
+                                                        },
+                                                        onOpenTelegramCloud = { navigate(ActiveSubScreen.TELEGRAM) },
                                                         onUpdateConfig = vm::updateEngineConfig,
                                                         onSetGlobalPassphrase = vm::setGlobalPassphrase,
                                                         onGenerateKeypair = vm::generateKeypair,

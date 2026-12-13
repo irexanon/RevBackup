@@ -124,7 +124,7 @@ fun HealthScanModalSheet(
                 val uncoveredTotal = report.missingAppsCount + report.updatedAppsCount
                 Surface(
                     shape = RoundedCornerShape(22.dp),
-                    color = if (isHealthy) vault.verifiedContainer.copy(alpha = 0.72f) else vault.warningContainer.copy(alpha = 0.78f),
+                    color = if (isHealthy) vault.verifiedContainer else vault.warningContainer,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -149,7 +149,7 @@ fun HealthScanModalSheet(
                         StatusPill(
                             text = if (isHealthy) "Healthy" else "Needs attention",
                             color = if (isHealthy) vault.onVerifiedContainer else vault.onWarningContainer,
-                            containerColor = cs.surfaceContainerHigh.copy(alpha = 0.92f)
+                            containerColor = cs.surfaceContainerHigh
                         )
                     }
                 }

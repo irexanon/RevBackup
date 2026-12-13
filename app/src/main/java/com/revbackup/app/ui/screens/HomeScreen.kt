@@ -144,7 +144,6 @@ fun HomeScreen(
         String.format(java.util.Locale.US, "%.1f%% used", storageStats.third * 100f)
     }
     val pendingCount = (unbackedUserAppsCount + updatedAppsCount).coerceAtLeast(0)
-    val cardBorder = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.60f))
 
     PullToRefreshBox(
         isRefreshing = isRefreshing,
@@ -1264,7 +1263,6 @@ private fun ModeGuideBottomSheet(
                 OutlinedButton(
                     onClick = { onSetPreferredAccessMode(if (overview.isRooted) "standard" else "root") },
                     shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, cs.outlineVariant),
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)

@@ -143,8 +143,6 @@ fun SplashScreen(
                 Surface(
                     shape = RoundedCornerShape(30.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shadowElevation = 14.dp,
-                    border = BorderStroke(1.dp, primary.copy(alpha = 0.35f)),
                     modifier = Modifier.size(112.dp)
                 ) {
                     Image(
@@ -359,7 +357,6 @@ fun GettingStartedScreen(
                 Surface(
                     shape = RoundedCornerShape(26.dp),
                     color = cs.surfaceContainer,
-                    border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.60f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -883,7 +880,7 @@ private fun ModeSelectionCard(
     val border = if (selected) {
         BorderStroke(1.8.dp, cs.primary)
     } else {
-        BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.60f))
+        BorderStroke(1.dp, cs.outlineVariant)
     }
     val container = if (selected) cs.secondaryContainer else cs.surfaceContainer
 

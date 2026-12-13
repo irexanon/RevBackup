@@ -144,7 +144,6 @@ fun CloudScreen(
                 Surface(
                     shape = RoundedCornerShape(22.dp),
                     color = cs.surfaceContainer,
-                    border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.60f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -203,7 +202,6 @@ fun CloudScreen(
                     Surface(
                         shape = RoundedCornerShape(18.dp),
                         color = cs.surfaceContainer,
-                        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.60f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -525,7 +523,7 @@ fun CloudScreen(
                     val destLabel = state.destinations.firstOrNull { it.id == report.destId }?.name ?: report.destId
                     Surface(
                         shape = RoundedCornerShape(22.dp),
-                        color = if (isHealthy) cs.secondaryContainer.copy(alpha = 0.6f) else cs.errorContainer.copy(alpha = 0.65f),
+                        color = if (isHealthy) cs.secondaryContainer else cs.errorContainer,
                         modifier = Modifier.fillMaxWidth().testTag("cloud_diagnostics_card")
                     ) {
                         Column(
@@ -616,7 +614,7 @@ fun CloudScreen(
                                         )
                                     }
                                     IconButton(
-                                        onClick = { onDeleteCloudOrphans(orphan.destId, listOf(orphan)) },
+                                        onClick = { pendingDeleteOrphan = orphan },
                                         modifier = Modifier.minimumInteractiveComponentSize()
                                     ) {
                                         Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete ${orphan.remoteRef}", tint = vault.danger)

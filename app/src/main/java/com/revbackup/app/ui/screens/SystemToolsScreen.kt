@@ -17,6 +17,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -265,8 +266,7 @@ private fun SpecialDataScreen(
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
     val vault = LocalVaultColors.current
-    @Suppress("UNUSED_VARIABLE")
-    val initialTabUnused = initialTab
+    val listState = rememberLazyListState()
     var showOverflowMenu by remember { mutableStateOf(false) }
     val scopedCategories = remember(categories, focusPreset) {
         val filtered = if (focusPreset.scopedIds.isEmpty()) {
@@ -581,7 +581,21 @@ private fun SpecialDataScreen(
             }
         }
     ) { pad ->
+        // "Restore ..." entry points open this page scrolled to the saved backups.
+        LaunchedEffect(initialTab, focusPreset) {
+            if (initialTab == 1) {
+                val cardsAbove = listOf(
+                    focusPreset == SpecialFocusPreset.WIFI,
+                    focusPreset == SpecialFocusPreset.WALLPAPERS ||
+                        (focusPreset == SpecialFocusPreset.WIFI && wallpaperPreview != null),
+                    focusPreset == SpecialFocusPreset.DEVICE_BT,
+                    focusPreset == SpecialFocusPreset.MESSAGES && !isRooted && !isDefaultSmsApp()
+                ).count { it }
+                listState.animateScrollToItem(cardsAbove)
+            }
+        }
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(pad),
@@ -795,7 +809,7 @@ private fun SpecialDataScreen(
                                                 .align(Alignment.BottomStart)
                                                 .padding(8.dp)
                                                 .clip(CircleShape)
-                                                .background(cs.surface.copy(alpha = 0.78f))
+                                                .background(cs.surface)
                                                 .padding(horizontal = 10.dp, vertical = 3.dp)
                                         ) {
                                             Text(
@@ -1033,7 +1047,6 @@ private fun SpecialDataScreen(
                                     Surface(
                                         shape = RoundedCornerShape(18.dp),
                                         color = cs.surfaceContainerHigh,
-                                        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.55f)),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Column(

@@ -894,7 +894,7 @@ internal fun PathsExplorerScreen(
                                     FilledTonalIconButton(
                                         onClick = { pendingDeleteBackup = rec },
                                         colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                            containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.94f),
+                                            containerColor = MaterialTheme.colorScheme.errorContainer,
                                             contentColor = MaterialTheme.colorScheme.onErrorContainer
                                         ),
                                         modifier = Modifier

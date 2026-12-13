@@ -405,7 +405,7 @@ fun AppDetailScreen(
                                     Surface(
                                         onClick = { showEditTagsDialog = true },
                                         shape = CircleShape,
-                                        color = cs.primaryContainer.copy(alpha = 0.92f)
+                                        color = cs.primaryContainer
                                     ) {
                                         Text(
                                             text = "#$tag",

@@ -213,7 +213,6 @@ fun SchedulesScreen(
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = cs.surfaceContainerLow,
-                    border = BorderStroke(0.75.dp, cs.outlineVariant.copy(alpha = 0.35f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -275,7 +274,6 @@ fun SchedulesScreen(
                     Surface(
                         shape = RoundedCornerShape(18.dp),
                         color = cs.surfaceContainerLow,
-                        border = BorderStroke(0.75.dp, cs.outlineVariant.copy(alpha = 0.35f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(

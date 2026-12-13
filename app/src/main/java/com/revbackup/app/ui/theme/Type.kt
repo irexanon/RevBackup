@@ -28,98 +28,35 @@ val MonoFontFamily = FontFamily(
     Font(R.font.jetbrains_mono, FontWeight.Bold)
 )
 
+private fun role(
+    family: FontFamily,
+    weight: FontWeight,
+    size: Int,
+    line: Int,
+    tracking: Double = 0.0
+) = TextStyle(
+    fontFamily = family,
+    fontWeight = weight,
+    fontSize = size.sp,
+    lineHeight = line.sp,
+    letterSpacing = tracking.sp
+)
+
+/** The Material 3 type scale (all 15 roles, spec sizes and line heights). */
 val Typography = Typography(
-    displayLarge = TextStyle(
-        fontFamily = DisplayFontFamily,
-        fontWeight = FontWeight.Bold,
-        fontSize = 40.sp,
-        lineHeight = 46.sp,
-        letterSpacing = (-0.8).sp
-    ),
-    displaySmall = TextStyle(
-        fontFamily = DisplayFontFamily,
-        fontWeight = FontWeight.Bold,
-        fontSize = 32.sp,
-        lineHeight = 38.sp,
-        letterSpacing = (-0.5).sp
-    ),
-    headlineLarge = TextStyle(
-        fontFamily = DisplayFontFamily,
-        fontWeight = FontWeight.Bold,
-        fontSize = 26.sp,
-        lineHeight = 32.sp,
-        letterSpacing = (-0.4).sp
-    ),
-    headlineMedium = TextStyle(
-        fontFamily = DisplayFontFamily,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 20.sp,
-        lineHeight = 26.sp,
-        letterSpacing = (-0.2).sp
-    ),
-    headlineSmall = TextStyle(
-        fontFamily = DisplayFontFamily,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 18.sp,
-        lineHeight = 24.sp
-    ),
-    titleLarge = TextStyle(
-        fontFamily = DisplayFontFamily,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 18.sp,
-        lineHeight = 24.sp
-    ),
-    titleMedium = TextStyle(
-        fontFamily = BodyFontFamily,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 16.sp,
-        lineHeight = 22.sp,
-        letterSpacing = 0.sp
-    ),
-    titleSmall = TextStyle(
-        fontFamily = BodyFontFamily,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 14.sp,
-        lineHeight = 19.sp,
-        letterSpacing = 0.05.sp
-    ),
-    bodyLarge = TextStyle(
-        fontFamily = BodyFontFamily,
-        fontWeight = FontWeight.Normal,
-        fontSize = 16.sp,
-        lineHeight = 24.sp
-    ),
-    bodyMedium = TextStyle(
-        fontFamily = BodyFontFamily,
-        fontWeight = FontWeight.Normal,
-        fontSize = 14.sp,
-        lineHeight = 21.sp
-    ),
-    bodySmall = TextStyle(
-        fontFamily = BodyFontFamily,
-        fontWeight = FontWeight.Normal,
-        fontSize = 12.5.sp,
-        lineHeight = 18.sp
-    ),
-    labelLarge = TextStyle(
-        fontFamily = BodyFontFamily,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
-        letterSpacing = 0.1.sp
-    ),
-    labelMedium = TextStyle(
-        fontFamily = BodyFontFamily,
-        fontWeight = FontWeight.Medium,
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
-        letterSpacing = 0.2.sp
-    ),
-    labelSmall = TextStyle(
-        fontFamily = MonoFontFamily,
-        fontWeight = FontWeight.Medium,
-        fontSize = 11.sp,
-        lineHeight = 15.sp,
-        letterSpacing = 0.15.sp
-    )
+    displayLarge = role(DisplayFontFamily, FontWeight.Normal, 57, 64, -0.25),
+    displayMedium = role(DisplayFontFamily, FontWeight.Normal, 45, 52),
+    displaySmall = role(DisplayFontFamily, FontWeight.Medium, 36, 44),
+    headlineLarge = role(DisplayFontFamily, FontWeight.SemiBold, 32, 40),
+    headlineMedium = role(DisplayFontFamily, FontWeight.SemiBold, 28, 36),
+    headlineSmall = role(DisplayFontFamily, FontWeight.SemiBold, 24, 32),
+    titleLarge = role(DisplayFontFamily, FontWeight.SemiBold, 22, 28),
+    titleMedium = role(BodyFontFamily, FontWeight.SemiBold, 16, 24, 0.15),
+    titleSmall = role(BodyFontFamily, FontWeight.SemiBold, 14, 20, 0.1),
+    bodyLarge = role(BodyFontFamily, FontWeight.Normal, 16, 24, 0.5),
+    bodyMedium = role(BodyFontFamily, FontWeight.Normal, 14, 20, 0.25),
+    bodySmall = role(BodyFontFamily, FontWeight.Normal, 12, 16, 0.4),
+    labelLarge = role(BodyFontFamily, FontWeight.Medium, 14, 20, 0.1),
+    labelMedium = role(BodyFontFamily, FontWeight.Medium, 12, 16, 0.5),
+    labelSmall = role(BodyFontFamily, FontWeight.Medium, 11, 16, 0.5)
 )

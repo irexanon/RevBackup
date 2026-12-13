@@ -425,7 +425,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
                     selectedPackages = emptySet()
                 )
                 AppsScreenMode.BACKUP_ALL_APPS -> {
-                    val userPkgs = st.apps.filter { !it.isSystem && !it.excluded }.map { it.packageName }.toSet()
+                    val userPkgs = st.apps.filter { !it.isSystem && it.isInstalled && !it.excluded }.map { it.packageName }.toSet()
                     st.copy(
                         screenMode = AppsScreenMode.BACKUP_ALL_APPS,
                         filter = AppFilter.USER,
@@ -468,7 +468,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
     fun selectUnbackedUpApps() {
         _appsState.update { st ->
             val unbacked = st.apps
-                .filter { !it.isSystem && !it.excluded && it.backupCount == 0 }
+                .filter { !it.isSystem && it.isInstalled && !it.excluded && it.backupCount == 0 }
                 .map { it.packageName }
                 .toSet()
             st.copy(filter = AppFilter.NOT_BACKED_UP, selectedPackages = unbacked)
@@ -479,7 +479,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         val st = _appsState.value
         val updatedPkgs = if (onlyMissing) st.updatedSinceBackupPackages else emptySet()
         val targets = st.apps.filter { app ->
-            !app.isSystem && !app.excluded && (!onlyMissing || app.backupCount == 0 || updatedPkgs.contains(app.packageName))
+            !app.isSystem && app.isInstalled && !app.excluded && (!onlyMissing || app.backupCount == 0 || updatedPkgs.contains(app.packageName))
         }
         if (targets.isEmpty()) {
             engine.emitMessage(if (onlyMissing) "All user apps are already backed up & up to date!" else "No user apps found to back up.")
@@ -562,6 +562,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
                 app.isInstalled && savedCode > app.versionCode
             }.map { it.packageName }.toSet()
         }
+        if (targetPkgs.isEmpty()) return 0
         val targetFilter = if (scope == QuickRestoreScope.MISSING) AppFilter.NOT_INSTALLED else AppFilter.BACKED_UP
         _appsState.update {
             it.copy(

@@ -39,6 +39,11 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import com.revbackup.app.ui.theme.RevMotion
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -220,104 +225,38 @@ fun FloatingPillBottomBar(
     modifier: Modifier = Modifier
 ) {
     val haptics = LocalHapticFeedback.current
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Surface(
-            modifier = Modifier
-                .widthIn(max = 420.dp)
-                .fillMaxWidth()
-                .shadow(
-                    elevation = 12.dp,
-                    shape = CircleShape,
-                    ambientColor = Color.Black.copy(alpha = 0.24f),
-                    spotColor = Color.Black.copy(alpha = 0.28f)
+    val cs = MaterialTheme.colorScheme
+    NavigationBar(modifier = modifier, containerColor = cs.surfaceContainer, tonalElevation = 0.dp) {
+        tabs.forEach { tab ->
+            val selected = selectedIndex == tab.index
+            val iconScale by animateFloatAsState(
+                targetValue = if (selected) 1.1f else 1f,
+                animationSpec = RevMotion.fastSpatial(),
+                label = "nav_icon_scale"
+            )
+            NavigationBarItem(
+                selected = selected,
+                onClick = {
+                    if (!selected) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onSelect(tab.index)
+                },
+                icon = {
+                    Icon(
+                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                        contentDescription = null,
+                        modifier = Modifier.scale(iconScale)
+                    )
+                },
+                label = { Text(tab.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = cs.onSecondaryContainer,
+                    selectedTextColor = cs.onSurface,
+                    indicatorColor = cs.secondaryContainer,
+                    unselectedIconColor = cs.onSurfaceVariant,
+                    unselectedTextColor = cs.onSurfaceVariant
                 ),
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.98f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
-            tonalElevation = 4.dp
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 5.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                tabs.forEach { tab ->
-                    val selected = selectedIndex == tab.index
-                    val interaction = remember { MutableInteractionSource() }
-                    val pressed by interaction.collectIsPressedAsState()
-                    val pillColor by animateColorAsState(
-                        targetValue = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
-                        animationSpec = tween(durationMillis = 190),
-                        label = "nav_pill_bg"
-                    )
-                    val contentColor by animateColorAsState(
-                        targetValue = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        animationSpec = tween(durationMillis = 190),
-                        label = "nav_pill_fg"
-                    )
-                    val iconScale by animateFloatAsState(
-                        targetValue = when {
-                            pressed -> 0.90f
-                            selected -> 1.07f
-                            else -> 1f
-                        },
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                            stiffness = Spring.StiffnessMedium
-                        ),
-                        label = "nav_icon_scale"
-                    )
-                    Surface(
-                        onClick = {
-                            if (!selected) {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            }
-                            onSelect(tab.index)
-                        },
-                        interactionSource = interaction,
-                        shape = CircleShape,
-                        color = pillColor,
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = 50.dp)
-                            .testTag(tab.tag)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                contentDescription = tab.label,
-                                tint = contentColor,
-                                modifier = Modifier
-                                    .size(21.dp)
-                                    .scale(iconScale)
-                            )
-                            Text(
-                                text = tab.label,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = MaterialTheme.typography.labelMedium.fontFamily,
-                                    fontSize = 11.sp,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                                ),
-                                color = contentColor,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
+                modifier = Modifier.testTag(tab.tag)
+            )
         }
     }
 }
@@ -398,11 +337,13 @@ fun VaultCard(
     contentPadding: PaddingValues = PaddingValues(18.dp),
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val border = BorderStroke(1.dp, borderColor ?: MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+    val border = borderColor?.let { BorderStroke(1.dp, it) }
     if (onClick != null) {
+        val source = remember { MutableInteractionSource() }
         Surface(
             onClick = onClick,
-            modifier = modifier.fillMaxWidth(),
+            interactionSource = source,
+            modifier = modifier.pressScale(source).fillMaxWidth(),
             shape = shape,
             color = containerColor,
             border = border
@@ -425,14 +366,13 @@ fun VaultCard(
 fun GroupedListCard(
     modifier: Modifier = Modifier,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
-    shape: RoundedCornerShape = RoundedCornerShape(18.dp),
+    shape: RoundedCornerShape = RoundedCornerShape(20.dp),
     content: @Composable ColumnScope.() -> Unit
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = shape,
-        color = containerColor,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.60f))
+        color = containerColor
     ) {
         Column(content = content)
     }
@@ -461,7 +401,7 @@ fun GroupedListRow(
                 modifier = Modifier
                     .size(38.dp)
                     .clip(RoundedCornerShape(11.dp))
-                    .background(iconTint.copy(alpha = 0.13f)),
+                    .background(iconTint.copy(alpha = 0.13f).compositeOver(MaterialTheme.colorScheme.surfaceContainer)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(20.dp))
@@ -494,7 +434,7 @@ fun SubtleRowDivider(startIndent: Dp = 68.dp) {
     HorizontalDivider(
         modifier = Modifier.padding(start = startIndent),
         thickness = 0.5.dp,
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+        color = MaterialTheme.colorScheme.outlineVariant
     )
 }
 

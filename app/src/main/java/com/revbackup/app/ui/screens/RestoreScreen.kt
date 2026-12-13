@@ -216,7 +216,6 @@ fun MigrateScreen(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(28.dp))
                                 .background(emptyBrush)
-                                .border(1.dp, cs.secondary.copy(alpha = 0.16f), RoundedCornerShape(28.dp))
                         ) {
                             Column(
                                 modifier = Modifier
@@ -254,7 +253,7 @@ fun MigrateScreen(
                                     onRightClick = onOpenCloud,
                                     leftContainer = cs.secondary,
                                     leftContent = cs.onSecondary,
-                                    rightContainer = cs.surfaceContainerHigh.copy(alpha = 0.94f),
+                                    rightContainer = cs.surfaceContainerHigh,
                                     rightContent = cs.onSecondaryContainer,
                                     buttonHeight = 48.dp
                                 )
@@ -402,7 +401,7 @@ fun MigrateScreen(
                                         text = Build.MODEL ?: "This phone",
                                         icon = Icons.Rounded.Smartphone,
                                         color = heroInk,
-                                        containerColor = cs.surfaceContainerHigh.copy(alpha = 0.92f),
+                                        containerColor = cs.surfaceContainerHigh,
                                         modifier = Modifier.weight(1f, fill = false)
                                     )
                                     Spacer(Modifier.width(8.dp))
