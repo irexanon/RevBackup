@@ -77,12 +77,46 @@ private enum class ShellLayer {
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Crash recorder: store the stack trace so the next launch can show it (and the user can copy it).
+        val crashFile = java.io.File(filesDir, "last_crash.txt")
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            runCatching {
+                crashFile.writeText(
+                    "RevBackup ${runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull()} " +
+                        "Android ${Build.VERSION.SDK_INT} ${Build.MANUFACTURER} ${Build.MODEL}\n" +
+                        "thread=${t.name}\n" + android.util.Log.getStackTraceString(e)
+                )
+            }
+            previous?.uncaughtException(t, e)
+        }
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
         )
         setContent {
+            var crashText by remember { mutableStateOf(runCatching { crashFile.takeIf { it.exists() }?.readText() }.getOrNull()) }
+            if (crashText != null) {
+                val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+                AlertDialog(
+                    onDismissRequest = { runCatching { crashFile.delete() }; crashText = null },
+                    title = { Text("RevBackup crashed last time") },
+                    text = {
+                        androidx.compose.foundation.lazy.LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
+                            item { Text(crashText!!.take(6000), style = MaterialTheme.typography.labelSmall) }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            clipboard.setText(androidx.compose.ui.text.AnnotatedString(crashText!!))
+                        }) { Text("Copy error") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { runCatching { crashFile.delete() }; crashText = null }) { Text("Dismiss") }
+                    }
+                )
+            }
             val vm: RevBackupViewModel = viewModel()
             val uiPrefs by vm.uiPreferences.collectAsStateWithLifecycle()
             val systemDark = isSystemInDarkTheme()
