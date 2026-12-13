@@ -251,7 +251,11 @@ fun GettingStartedScreen(
         }
     }
 
-    val ignoringBattery = remember(resumeTick) {
+    var batteryTick by remember { mutableIntStateOf(0) }
+    val batteryLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) { batteryTick++ }
+    val ignoringBattery = remember(resumeTick, batteryTick) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             runCatching {
                 val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -461,18 +465,17 @@ fun GettingStartedScreen(
                         position = ConnectedGroupPosition.BOTTOM,
                         onGrant = {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                                // No NEW_TASK: the system dialog must stay inside our task so
-                                // pressing "Allow" returns straight to this screen.
-                                val direct = Intent(
-                                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                                    Uri.parse("package:${context.packageName}")
-                                )
-                                val ok = runCatching { context.startActivity(direct) }.isSuccess
-                                if (!ok) {
-                                    runCatching {
-                                        context.startActivity(
-                                            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                // Result-launcher keeps the dialog inside our task and refreshes on return.
+                                runCatching {
+                                    batteryLauncher.launch(
+                                        Intent(
+                                            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                            Uri.parse("package:${context.packageName}")
                                         )
+                                    )
+                                }.onFailure {
+                                    runCatching {
+                                        batteryLauncher.launch(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
                                     }
                                 }
                             }

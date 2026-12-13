@@ -257,6 +257,11 @@ class RevPhoneDataEngine(
                     notes.addAll(rootNotes)
                 }
 
+                if (backedCats.isEmpty()) {
+                    // Never report an empty "success": tell the user why nothing was saved.
+                    error("Nothing was backed up. " + notes.joinToString("; ").ifBlank { "No data was available for the selected items." })
+                }
+
                 if (stagingDir.listFiles().isNullOrEmpty()) {
                     File(stagingDir, "meta.json").writeText(JSONObject().put("engine", "revcore-special").toString())
                 }

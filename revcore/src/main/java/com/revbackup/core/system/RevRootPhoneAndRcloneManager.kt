@@ -123,6 +123,8 @@ class RevRootPhoneAndRcloneManager(
                 File(stagingDir, "system_settings.json").writeText(allSettings.toString(2))
                 backedCats.add("system_settings")
                 notes.add("$totalKeys system settings")
+            }            else {
+                notes.add("System settings could not be read (root service returned nothing)")
             }
         }
         backedCats to notes
