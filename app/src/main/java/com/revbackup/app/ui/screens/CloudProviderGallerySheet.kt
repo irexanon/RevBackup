@@ -71,7 +71,7 @@ internal fun CloudProviderGallerySheet(
                 .fillMaxWidth()
                 .heightIn(max = 680.dp)
                 .padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(bottom = 32.dp),
+            contentPadding = PaddingValues(top = 6.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item {
@@ -93,7 +93,7 @@ internal fun CloudProviderGallerySheet(
                 OutlinedTextField(
                     value = search,
                     onValueChange = { search = it },
-                    placeholder = { Text("Search Google Drive, Dropbox, S3, NAS…") },
+                    placeholder = { Text("Search cloud providers…", maxLines = 1) },
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                     trailingIcon = {
                         if (search.isNotBlank()) {

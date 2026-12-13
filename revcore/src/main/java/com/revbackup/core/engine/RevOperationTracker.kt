@@ -68,7 +68,9 @@ internal class RevOperationTracker(private val env: EngineEnvironment) {
         lastUiPhase[progress.opid] = progress.phase
 
         _activeOps.update { list ->
-            val filtered = list.filterNot { it.opid == progress.opid }
+            val isNewStart = !progress.done && list.none { it.opid == progress.opid }
+            val base = if (isNewStart) list.filterNot { it.done } else list
+            val filtered = base.filterNot { it.opid == progress.opid }
             (listOf(progress) + filtered).take(20)
         }
         if (progress.done) {

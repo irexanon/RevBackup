@@ -75,25 +75,27 @@ class RevSafTreeEngine(
                     }
                 }
             }
-            if (entries.isEmpty()) {
-                runCatching { outDir.deleteRecursively() }
-                error("ERR_EMPTY_FOLDER: Selected folder '$folderName' has no readable files.")
-            }
-
             onProgress(25, "archiving", folderName)
             ZipOutputStream(BufferedOutputStream(FileOutputStream(zipFile))).use { zos ->
-                entries.forEachIndexed { idx, (relPath, fileUri, lastModified) ->
-                    runCatching {
-                        resolver.openInputStream(fileUri)?.use { bis ->
-                            val ze = ZipEntry(relPath).apply {
-                                if (preserveTimestamps && lastModified > 0L) time = lastModified
+                if (entries.isEmpty()) {
+                    val ze = ZipEntry("${folderName.trimEnd('/')}/")
+                    zos.putNextEntry(ze)
+                    zos.closeEntry()
+                    onProgress(80, "archiving", folderName)
+                } else {
+                    entries.forEachIndexed { idx, (relPath, fileUri, lastModified) ->
+                        runCatching {
+                            resolver.openInputStream(fileUri)?.use { bis ->
+                                val ze = ZipEntry(relPath).apply {
+                                    if (preserveTimestamps && lastModified > 0L) time = lastModified
+                                }
+                                zos.putNextEntry(ze)
+                                bis.copyTo(zos, 64 * 1024)
+                                zos.closeEntry()
                             }
-                            zos.putNextEntry(ze)
-                            bis.copyTo(zos, 64 * 1024)
-                            zos.closeEntry()
                         }
+                        onProgress(25 + ((idx + 1) * 55 / entries.size), "archiving", relPath)
                     }
-                    onProgress(25 + ((idx + 1) * 55 / entries.size), "archiving", relPath)
                 }
             }
 

@@ -216,7 +216,7 @@ object BackupHealthScanner {
                 BackupHealthIssue(
                     id = "no_cloud",
                     title = "Local-only backups",
-                    detail = "Add a WebDAV or SAF cloud folder so backups survive device loss.",
+                    detail = "Add a cloud destination (Google Drive, WebDAV, S3, or Telegram) so backups survive device loss.",
                     severity = HealthSeverity.WARNING,
                     actionLabel = "Add Cloud",
                     actionKey = "open_cloud"

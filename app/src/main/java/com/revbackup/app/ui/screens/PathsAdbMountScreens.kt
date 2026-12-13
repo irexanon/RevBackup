@@ -63,6 +63,29 @@ internal fun PathsExplorerScreen(
     onRemoveBookmark: (String) -> Unit = {},
     onBackupBookmark: (FolderBookmark, String, String) -> Unit = { _, _, _ -> }
 ) {
+    SwiftFoldersScreen(
+        volumes = volumes,
+        currentPath = currentPath,
+        parentPath = parentPath,
+        entries = entries,
+        backups = backups,
+        bookmarks = bookmarks,
+        initialTab = initialTab,
+        hasCloudConnected = hasCloudConnected,
+        onOpenCloudSetup = onOpenCloudSetup,
+        onBack = onBack,
+        onBrowse = onBrowse,
+        onCreateDir = onCreateDir,
+        onStartBackup = onStartBackup,
+        onStartRestore = onStartRestore,
+        onDeleteBackup = onDeleteBackup,
+        onShareBackup = onShareBackup,
+        onAddLocalBookmark = onAddLocalBookmark,
+        onRemoveBookmark = onRemoveBookmark,
+        onBackupBookmark = onBackupBookmark
+    )
+    return
+    @Suppress("UNREACHABLE_CODE")
     val cs = MaterialTheme.colorScheme
     val vault = LocalVaultColors.current
     var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) }

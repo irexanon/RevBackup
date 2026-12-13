@@ -396,21 +396,21 @@ private val SwiftOrigDarkColorScheme = darkColorScheme(
     onPrimary = OrigSwiftOnGreen,
     primaryContainer = OrigSwiftGreenDarkContainer,
     onPrimaryContainer = OrigSwiftGreenPillText,
-    secondary = OrigSwiftCloud,
-    onSecondary = Color(0xFF062330),
-    secondaryContainer = Color(0xFF132C3A),
-    onSecondaryContainer = Color(0xFFC5ECFF),
+    secondary = OrigSwiftGreen,
+    onSecondary = OrigSwiftOnGreen,
+    secondaryContainer = OrigSwiftCardSelected,
+    onSecondaryContainer = Color(0xFFD5E8CF),
     tertiary = OrigSwiftWallpaper,
     onTertiary = Color(0xFF2B2100),
     tertiaryContainer = OrigSwiftWarningContainer,
     onTertiaryContainer = Color(0xFFFDE68A),
     background = OrigSwiftBlack,
     onBackground = OrigSwiftTextPrimary,
-    surface = OrigSwiftSurface,
+    surface = OrigSwiftBlack,
     onSurface = OrigSwiftTextPrimary,
     surfaceVariant = OrigSwiftCardHigh,
     onSurfaceVariant = OrigSwiftTextSecondary,
-    surfaceContainerLowest = OrigSwiftBlack,
+    surfaceContainerLowest = Color(0xFF141613),
     surfaceContainerLow = OrigSwiftSurface,
     surfaceContainer = OrigSwiftCard,
     surfaceContainerHigh = OrigSwiftCardHigh,
@@ -420,7 +420,7 @@ private val SwiftOrigDarkColorScheme = darkColorScheme(
     error = OrigSwiftDanger,
     onError = Color(0xFF450A0A),
     errorContainer = OrigSwiftDangerContainer,
-    onErrorContainer = Color(0xFFFFD8D6)
+    onErrorContainer = Color(0xFFFFB4AB)
 )
 
 private val SwiftOrigLightColorScheme = lightColorScheme(
@@ -768,7 +768,8 @@ private fun extendedColorsFor(
             tintWallpaper = OrigSwiftWallpaper,
             tintWifi = OrigSwiftWifi,
             tintCloud = OrigSwiftCloud,
-            tintAdb = OrigSwiftAdb
+            tintAdb = OrigSwiftAdb,
+            navBarContainer = OrigSwiftNavBar
         )
     } else {
         VaultExtendedColors(
@@ -923,7 +924,7 @@ fun RevBackupTheme(
     CompositionLocalProvider(LocalVaultColors provides extendedColors) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = Typography,
+            typography = if (themeStyle == AppThemeStyle.SWIFT) SwiftTypography else Typography,
             shapes = RevShapes,
             content = content
         )

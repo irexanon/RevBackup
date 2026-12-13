@@ -226,37 +226,75 @@ fun FloatingPillBottomBar(
 ) {
     val haptics = LocalHapticFeedback.current
     val cs = MaterialTheme.colorScheme
-    NavigationBar(modifier = modifier, containerColor = cs.surfaceContainer, tonalElevation = 0.dp) {
-        tabs.forEach { tab ->
-            val selected = selectedIndex == tab.index
-            val iconScale by animateFloatAsState(
-                targetValue = if (selected) 1.1f else 1f,
-                animationSpec = RevMotion.fastSpatial(),
-                label = "nav_icon_scale"
-            )
-            NavigationBarItem(
-                selected = selected,
-                onClick = {
-                    if (!selected) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onSelect(tab.index)
-                },
-                icon = {
-                    Icon(
-                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                        contentDescription = null,
-                        modifier = Modifier.scale(iconScale)
+    val vault = LocalVaultColors.current
+    val barColor = if (vault.navBarContainer != Color.Unspecified) vault.navBarContainer else cs.surfaceContainer
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = barColor,
+        tonalElevation = 0.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.navigationBars)
+                .height(64.dp)
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            tabs.forEach { tab ->
+                val selected = selectedIndex == tab.index
+                val iconScale by animateFloatAsState(
+                    targetValue = if (selected) 1.06f else 1f,
+                    animationSpec = RevMotion.fastSpatial(),
+                    label = "nav_icon_scale"
+                )
+                val interactionSource = remember { MutableInteractionSource() }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clickable(
+                            interactionSource = interactionSource,
+                            indication = null,
+                            role = androidx.compose.ui.semantics.Role.Tab,
+                            onClick = {
+                                if (!selected) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSelect(tab.index)
+                            }
+                        )
+                        .testTag(tab.tag),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(56.dp)
+                            .height(30.dp)
+                            .clip(CircleShape)
+                            .background(if (selected) cs.secondaryContainer else Color.Transparent),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                            contentDescription = tab.label,
+                            tint = if (selected) cs.onSecondaryContainer else cs.onSurfaceVariant,
+                            modifier = Modifier
+                                .size(21.dp)
+                                .scale(iconScale)
+                        )
+                    }
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = tab.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (selected) cs.onSurface else cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                },
-                label = { Text(tab.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                colors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = cs.onSecondaryContainer,
-                    selectedTextColor = cs.onSurface,
-                    indicatorColor = cs.secondaryContainer,
-                    unselectedIconColor = cs.onSurfaceVariant,
-                    unselectedTextColor = cs.onSurfaceVariant
-                ),
-                modifier = Modifier.testTag(tab.tag)
-            )
+                }
+            }
         }
     }
 }

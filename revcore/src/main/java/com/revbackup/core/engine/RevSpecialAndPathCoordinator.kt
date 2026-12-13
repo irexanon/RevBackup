@@ -710,7 +710,7 @@ internal class RevSpecialAndPathCoordinator(
 
     fun startSafPathBackup(treeUri: Uri, password: String, destId: String = "local"): String {
         val opid = "safbk-${UUID.randomUUID().toString().take(8)}"
-        val title = "Folder Backup (SAF)"
+        val title = "Folder Backup"
         tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-backup", percent = 8, phase = "scanning"))
         tracker.notifyForegroundStart(title)
         val job = tracker.scope.launch {
@@ -732,7 +732,7 @@ internal class RevSpecialAndPathCoordinator(
                 onRefreshVault()
             }.onFailure { err ->
                 tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-backup", percent = 100, phase = "failed", done = true, ok = false, errorMessage = err.message.orEmpty()))
-                tracker.emitMessage(err.message ?: "SAF folder backup failed")
+                tracker.emitMessage(err.message ?: "Folder backup failed")
             }
             tracker.runningJobs.remove(opid)
             tracker.notifyForegroundStopIfIdle()

@@ -1,136 +1,231 @@
 package com.revbackup.app.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
-import androidx.compose.material.icons.rounded.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Android
+import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Sms
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Wallpaper
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.revbackup.core.api.RevFormatters
+import com.revbackup.app.service.DefaultSmsRoleHelper
+import com.revbackup.app.ui.components.ExpressiveShapeBadge
 import com.revbackup.core.engine.FriendlyErrorTranslator
+import com.revbackup.app.ui.components.VaultCard
+import com.revbackup.app.ui.theme.LocalVaultColors
 import com.revbackup.core.model.OperationProgress
 import com.revbackup.core.model.OperationRunStatus
-import com.revbackup.core.model.PartOutcome
 import com.revbackup.core.model.PartOutcomeStatus
-import com.revbackup.app.ui.components.*
-import com.revbackup.app.ui.theme.LocalVaultColors
+import com.revbackup.core.api.RevFormatters
 
+/**
+ * Clean, calm Task Progress & Completion screen modelled directly after Swift Backup:
+ * - Animated progress ring while running, scalloped checkmark (or clean error badge) when done
+ * - Single uncluttered card with category, item name, and human status (never raw timing dumps)
+ * - Top-right details icon reveals optional per-part details / activity log when requested
+ * - Full-width bottom primary DONE button (or tonal red CANCEL while running)
+ */
 @Composable
 fun OperationProgressScreen(
     ops: List<OperationProgress>,
     failedBatchCount: Int = 0,
     onCancel: (String) -> Unit,
-    onCancelAll: () -> Unit = {},
+    onCancelAll: () -> Unit,
     onRetryFailed: () -> Unit = {},
     onDone: () -> Unit,
     onOpenLogs: () -> Unit
 ) {
-    val vault = LocalVaultColors.current
+    val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
-    val haptics = LocalHapticFeedback.current
-    val runningCount = ops.count { !it.done }
-    val primaryOp = ops.firstOrNull { !it.done } ?: ops.firstOrNull()
-    val allDone = ops.isEmpty() || ops.all { it.done }
-    val anyFailed = ops.any { !it.ok || it.runStatus == OperationRunStatus.FAILED }
-    val anyWarnings = ops.any {
-        it.runStatus == OperationRunStatus.COMPLETED_WITH_ISSUES ||
-            it.partResults.any { p -> p.status == PartOutcomeStatus.FAILED }
-    }
-    val allOk = !anyFailed && !anyWarnings
+    val vault = LocalVaultColors.current
+    BackHandler { onDone() }
 
-    LaunchedEffect(allDone, allOk) {
-        if (allDone && ops.isNotEmpty()) {
-            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-        }
-    }
-
-    BackHandler {
-        onDone()
-    }
-
+    val activeOps = ops.filter { !it.done }
+    val allDone = activeOps.isEmpty()
+    val primaryOp = activeOps.firstOrNull() ?: ops.firstOrNull()
     val isRestoreOp = primaryOp?.type?.contains("restore", ignoreCase = true) == true
     val isVerifyOp = primaryOp?.type?.contains("verify", ignoreCase = true) == true
-    val isImportOp = primaryOp?.type?.contains("import", ignoreCase = true) == true
 
-    val activePillText = when {
-        isRestoreOp -> "Restoring"
-        isVerifyOp -> "Verifying"
-        isImportOp -> "Importing"
-        else -> "Backing up"
+    val anyFailed = ops.any { it.done && !it.ok }
+    val anyWarnings = !anyFailed && ops.any { op ->
+        op.runStatus == OperationRunStatus.COMPLETED_WITH_ISSUES ||
+            op.partResults.any { it.status == PartOutcomeStatus.FAILED }
+    }
+    val allOk = ops.isNotEmpty() && !anyFailed && !anyWarnings
+
+    var showDetailsDialog by remember { mutableStateOf(false) }
+
+    val smsRoleLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { _ -> }
+
+    val screenTitle = when {
+        isRestoreOp -> "Restore"
+        isVerifyOp -> "Verify"
+        else -> "Backup"
+    }
+
+    val categoryMeta = remember(primaryOp?.type, primaryOp?.title) {
+        resolveCategoryMeta(primaryOp, vault)
     }
 
     Scaffold(
         containerColor = cs.background,
+        topBar = {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onDone,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back",
+                        tint = cs.onSurfaceVariant
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = { showDetailsDialog = true },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("operation_logs_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.BugReport,
+                            contentDescription = "Operation details & logs",
+                            tint = cs.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        },
         bottomBar = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (!allDone && primaryOp != null) {
-                    ConnectedSplitButtons(
-                        leftText = if (runningCount > 1) "Cancel all ($runningCount)" else "Cancel",
-                        leftIcon = Icons.Rounded.Close,
-                        onLeftClick = {
-                            if (runningCount > 1) onCancelAll() else onCancel(primaryOp.opid)
+                if (!allDone) {
+                    Button(
+                        onClick = {
+                            if (activeOps.size == 1) onCancel(activeOps.first().opid) else onCancelAll()
                         },
-                        rightText = "Minimize",
-                        rightIcon = Icons.Rounded.KeyboardArrowDown,
-                        onRightClick = onDone,
-                        leftContainer = cs.errorContainer,
-                        leftContent = cs.onErrorContainer,
-                        rightContainer = cs.surfaceContainerHigh,
-                        rightContent = cs.onSurface,
-                        leftTag = "operation_cancel_button",
-                        rightTag = "operation_minimize_button",
-                        leftWeight = 1f,
-                        rightWeight = 1f,
-                        buttonHeight = 50.dp
-                    )
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = cs.errorContainer,
+                            contentColor = cs.onErrorContainer
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("operation_cancel_button")
+                    ) {
+                        Text(
+                            text = "CANCEL",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                        )
+                    }
                 } else {
-                    if (!allOk && failedBatchCount > 0) {
-                        Button(
+                    if (failedBatchCount > 0) {
+                        FilledTonalButton(
                             onClick = onRetryFailed,
                             shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(
+                            colors = ButtonDefaults.filledTonalButtonColors(
                                 containerColor = cs.errorContainer,
                                 contentColor = cs.onErrorContainer
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(50.dp)
+                                .height(48.dp)
                                 .testTag("operation_retry_failed_button")
                         ) {
                             Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 text = "Retry failed ($failedBatchCount)",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
                             )
                         }
                     }
@@ -143,31 +238,12 @@ fun OperationProgressScreen(
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp)
+                            .height(52.dp)
                             .testTag("operation_done_button")
                     ) {
                         Text(
-                            text = "Done",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    Button(
-                        onClick = onOpenLogs,
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = cs.surfaceContainerHigh,
-                            contentColor = cs.onSurface
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .testTag("operation_logs_button")
-                    ) {
-                        Text(
-                            text = "View activity log",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold
+                            text = "DONE",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                         )
                     }
                 }
@@ -178,515 +254,261 @@ fun OperationProgressScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(pad),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            if (!allDone && primaryOp != null) {
-                // Live Progress Header
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CircularIconButton(
-                            icon = Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = "Minimize progress",
-                            onClick = onDone
+            // Hero Icon + Title (Exact Swift Backup centered calm aesthetic)
+            item {
+                Spacer(Modifier.height(4.dp))
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    if (!allDone) {
+                        val infinite = rememberInfiniteTransition(label = "op_spin")
+                        val startAngle by infinite.animateFloat(
+                            initialValue = 0f,
+                            targetValue = 360f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(durationMillis = 1200, easing = LinearEasing),
+                                repeatMode = RepeatMode.Restart
+                            ),
+                            label = "op_arc_angle"
                         )
-                        Surface(
-                            shape = CircleShape,
-                            color = if (isRestoreOp) cs.secondaryContainer else cs.primaryContainer
+                        val ringColor = cs.primary
+                        val trackColor = cs.surfaceContainerHighest
+                        Box(
+                            modifier = Modifier.size(64.dp),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = activePillText,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (isRestoreOp) cs.onSecondaryContainer else cs.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                            Canvas(modifier = Modifier.size(56.dp)) {
+                                drawArc(
+                                    color = trackColor,
+                                    startAngle = 0f,
+                                    sweepAngle = 360f,
+                                    useCenter = false,
+                                    style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round)
+                                )
+                                drawArc(
+                                    color = ringColor,
+                                    startAngle = startAngle,
+                                    sweepAngle = 115f,
+                                    useCenter = false,
+                                    style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round)
+                                )
+                            }
+                        }
+                    } else {
+                        val badgeScale = remember { Animatable(0.78f) }
+                        LaunchedEffect(allDone, allOk) {
+                            badgeScale.snapTo(0.78f)
+                            badgeScale.animateTo(
+                                targetValue = 1f,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                    stiffness = Spring.StiffnessMediumLow
+                                )
                             )
                         }
-                        CircularIconButton(
-                            icon = Icons.AutoMirrored.Rounded.ReceiptLong,
-                            contentDescription = "Open activity log",
-                            onClick = onOpenLogs
+                        val badgeBg = when {
+                            anyFailed -> cs.error
+                            anyWarnings -> vault.warning
+                            else -> cs.primary
+                        }
+                        val badgeOn = when {
+                            anyFailed -> cs.onError
+                            anyWarnings -> cs.onPrimary
+                            else -> cs.onPrimary
+                        }
+                        ExpressiveShapeBadge(
+                            icon = when {
+                                anyFailed -> Icons.Rounded.ErrorOutline
+                                anyWarnings -> Icons.Rounded.WarningAmber
+                                else -> Icons.Rounded.Check
+                            },
+                            containerColor = badgeBg,
+                            iconTint = badgeOn,
+                            size = 64.dp,
+                            iconSize = 30.dp,
+                            lobes = 10,
+                            modifier = Modifier.scale(badgeScale.value)
                         )
                     }
+
+                    Text(
+                        text = screenTitle,
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = cs.onSurface,
+                        textAlign = TextAlign.Center
+                    )
                 }
+            }
 
-                // Expressive Atmospheric Progress Hero (.hero-glow / .rest-glow)
+            // Primary Swift-style Task Card
+            if (primaryOp != null) {
                 item {
-                    val frac = (primaryOp.percent.coerceIn(0, 100)) / 100f
-                    val heroAccent = if (isRestoreOp) cs.secondary else cs.primary
-                    val heroContainer = if (isRestoreOp) cs.secondaryContainer else cs.primaryContainer
-                    val heroInk = if (isRestoreOp) cs.onSecondaryContainer else cs.onPrimaryContainer
-                    val heroOnAccent = if (isRestoreOp) cs.onSecondary else cs.onPrimary
-                    val heroBrush = remember(heroAccent, heroContainer, cs.surfaceContainerLowest) {
-                        expressiveHeroBrush(heroAccent, heroContainer, cs.surfaceContainerLowest)
-                    }
+                    val pct by animateIntAsState(
+                        targetValue = primaryOp.percent.coerceIn(0, 100),
+                        animationSpec = tween(durationMillis = 250),
+                        label = "op_pct"
+                    )
+                    val displayName = resolveDisplayItemName(primaryOp)
+                    val statusSubtitle = resolveHumanStatusLine(primaryOp, isRestoreOp)
+                    val needsSmsDefault = primaryOp.done && !primaryOp.ok && (
+                        primaryOp.errorCode.equals("ERR_SMS_DEFAULT_REQUIRED", ignoreCase = true) ||
+                            primaryOp.errorMessage.contains("Default SMS", ignoreCase = true)
+                        )
 
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(28.dp))
-                            .background(heroBrush)
+                    VaultCard(
+                        containerColor = cs.surfaceContainer,
+                        contentPadding = PaddingValues(18.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(
-                            modifier = Modifier.padding(22.dp),
-                            verticalArrangement = Arrangement.spacedBy(18.dp)
-                        ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            // Top uppercase label + optional percentage while running
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.Bottom
-                            ) {
-                                Column {
-                                    val animatedPct by animateIntAsState(
-                                        targetValue = primaryOp.percent.coerceIn(0, 100),
-                                        animationSpec = tween(durationMillis = 320),
-                                        label = "op_percent_roll"
-                                    )
-                                    Text(
-                                        text = "Overall progress",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = heroInk.copy(alpha = 0.82f)
-                                    )
-                                    Text(
-                                        text = "$animatedPct%",
-                                        style = MaterialTheme.typography.displayLarge.copy(fontWeight = FontWeight.Bold),
-                                        color = heroInk
-                                    )
-                                }
-                                Column(horizontalAlignment = Alignment.End) {
-                                    val countText = if (primaryOp.of > 0) {
-                                        "${primaryOp.n} of ${primaryOp.of} items"
-                                    } else {
-                                        primaryOp.phase.replaceFirstChar { it.uppercase() }
-                                    }
-                                    Text(
-                                        text = countText,
-                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = heroInk
-                                    )
-                                    val etaText = buildString {
-                                        if (primaryOp.eta.isNotBlank()) append("ETA ${primaryOp.eta}")
-                                        else if (primaryOp.rate.isNotBlank()) append(primaryOp.rate)
-                                        else if (primaryOp.of > 0) append(primaryOp.phase.replaceFirstChar { it.uppercase() })
-                                        else append(primaryOp.item.ifBlank { "Working…" })
-                                    }
-                                    Text(
-                                        text = etaText,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = heroInk.copy(alpha = 0.82f)
-                                    )
-                                }
-                            }
-
-                            WavyProgressBar(
-                                progress = frac.coerceAtLeast(0.04f),
-                                waveColor = heroAccent,
-                                trackColor = cs.surfaceContainerHighest,
-                                animated = true
-                            )
-
-                            Surface(
-                                shape = RoundedCornerShape(18.dp),
-                                color = cs.surfaceContainerHigh,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    ExpressiveIconBadge(
-                                        icon = if (isRestoreOp) Icons.Rounded.Download else Icons.Rounded.Upload,
-                                        shape = ExpressiveBadgeShape.SQUIRCLE,
-                                        containerColor = heroAccent,
-                                        iconTint = heroOnAccent,
-                                        size = 40.dp,
-                                        iconSize = 20.dp
-                                    )
-                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text(
-                                            text = primaryOp.title,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = heroInk,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        val subtitle = buildString {
-                                            append(primaryOp.phase.replaceFirstChar { it.uppercase() })
-                                            if (primaryOp.item.isNotBlank()) append(" · ${primaryOp.item}")
-                                            if (primaryOp.cur.isNotBlank()) append(" · ${primaryOp.cur}")
-                                        }
-                                        Text(
-                                            text = subtitle,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = heroInk.copy(alpha = 0.82f),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Connected M3E Backup / Restore Queue (matching live_backup_progress/code.html)
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Text(
-                            text = if (isRestoreOp) "Restore queue" else "Backup queue",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = cs.onSurface,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
-                        )
-                        ops.forEachIndexed { idx, op ->
-                            val isCurrent = !op.done && op.opid == primaryOp.opid
-                            val rowBg = if (isCurrent) cs.primaryContainer else cs.surfaceContainerHigh
-                            val opPartial = op.done && op.ok && op.runStatus == OperationRunStatus.COMPLETED_WITH_ISSUES
-                            val (icon, iconBg, iconTint) = when {
-                                opPartial -> Triple(Icons.Rounded.WarningAmber, vault.warningContainer, vault.onWarningContainer)
-                                op.done && op.ok -> Triple(Icons.Rounded.Check, vault.verifiedContainer, vault.onVerifiedContainer)
-                                op.done -> Triple(Icons.Rounded.Close, vault.dangerContainer, vault.onDangerContainer)
-                                isCurrent -> Triple(Icons.Rounded.Sync, cs.primary, cs.onPrimary)
-                                else -> Triple(Icons.Rounded.Schedule, cs.surfaceContainerHighest, cs.onSurfaceVariant)
-                            }
-                            val statusText = when {
-                                opPartial -> "Issues"
-                                op.done && op.ok -> "Done"
-                                op.done -> "Failed"
-                                isCurrent -> "Running"
-                                else -> "Queued"
-                            }
-                            val statusCol = when {
-                                opPartial -> vault.warning
-                                op.done && op.ok -> vault.verified
-                                op.done -> vault.danger
-                                isCurrent -> cs.primary
-                                else -> cs.onSurfaceVariant
-                            }
-                            ConnectedGroupItem(
-                                title = if (isCurrent && op.of > 0) "${op.title} (${op.n}/${op.of})" else op.title,
-                                subtitle = op.phase.replaceFirstChar { it.uppercase() },
-                                icon = icon,
-                                iconBg = iconBg,
-                                iconTint = iconTint,
-                                position = groupPositionFor(idx, ops.size),
-                                containerColor = rowBg,
-                                trailing = {
-                                    Text(
-                                        text = statusText,
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = statusCol
-                                    )
-                                }
-                            )
-                        }
-                    }
-                }
-            } else {
-                // Completed Summary View (backup_complete_summary/code.html — 64dp Scallop Hero + Connected Group)
-                item {
-                    Spacer(Modifier.height(8.dp))
-                    val heroContainer = when {
-                        anyFailed -> vault.dangerContainer
-                        anyWarnings -> vault.warningContainer
-                        else -> vault.verifiedContainer
-                    }
-                    val heroOnContainer = when {
-                        anyFailed -> vault.onDangerContainer
-                        anyWarnings -> vault.onWarningContainer
-                        else -> vault.onVerifiedContainer
-                    }
-                    val badgeBg = when {
-                        anyFailed -> vault.danger
-                        anyWarnings -> vault.warning
-                        else -> vault.verified
-                    }
-                    val badgeOn = when {
-                        anyFailed -> vault.onDanger
-                        anyWarnings -> vault.onWarningContainer
-                        else -> vault.onVerified
-                    }
-                    val headline = when {
-                        anyFailed -> if (isRestoreOp) "Restore failed" else "Backup failed"
-                        anyWarnings -> "Completed with issues"
-                        isRestoreOp -> "Restore complete"
-                        isVerifyOp -> "Verification complete"
-                        else -> "Backup complete"
-                    }
-                    val failedPartCount = ops.sumOf { op ->
-                        op.partResults.count { it.status == PartOutcomeStatus.FAILED }
-                    }
-                    val totalFails = ops.sumOf { it.fails.values.sum() } + failedPartCount
-                    val failedOp = ops.firstOrNull { !it.ok }
-                    val firstWarnPart = ops.flatMap { it.partResults }
-                        .firstOrNull { it.status == PartOutcomeStatus.FAILED }
-                    val summaryLine = primaryOp?.summaryDetail?.ifBlank { null }
-                        ?: when {
-                            anyFailed -> FriendlyErrorTranslator.humanize(
-                                failedOp?.errorCode.orEmpty(),
-                                failedOp?.errorMessage.orEmpty()
-                            )
-                            anyWarnings -> firstWarnPart?.errorMessage?.ifBlank {
-                                "$failedPartCount part(s) reported warnings; remaining parts completed."
-                            } ?: "Some parts completed with warnings."
-                            else -> "${ops.size.coerceAtLeast(1)} task(s) finished safely"
-                        }
-                    val nextStepTip = if (!allOk && failedOp != null) {
-                        FriendlyErrorTranslator.nextStepHint(failedOp.errorCode, failedOp.errorMessage)
-                    } else null
-
-                    val completeBrush = remember(badgeBg, heroContainer, cs.surfaceContainerLowest) {
-                        expressiveHeroBrush(badgeBg, heroContainer, cs.surfaceContainerLowest)
-                    }
-
-                    val badgeScale = remember { Animatable(0.76f) }
-                    LaunchedEffect(allDone, allOk) {
-                        badgeScale.snapTo(0.76f)
-                        badgeScale.animateTo(
-                            targetValue = 1f,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                stiffness = Spring.StiffnessMediumLow
-                            )
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(28.dp))
-                            .background(completeBrush)
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            ExpressiveShapeBadge(
-                                icon = when {
-                                    anyFailed -> Icons.Rounded.ErrorOutline
-                                    anyWarnings -> Icons.Rounded.WarningAmber
-                                    else -> Icons.Rounded.Check
-                                },
-                                containerColor = badgeBg,
-                                iconTint = badgeOn,
-                                size = 70.dp,
-                                iconSize = 32.dp,
-                                lobes = 8,
-                                modifier = Modifier.scale(badgeScale.value)
-                            )
-                            Text(
-                                text = headline,
-                                style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold),
-                                color = heroOnContainer,
-                                textAlign = TextAlign.Center
-                            )
-                            Text(
-                                text = summaryLine,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = heroOnContainer.copy(alpha = 0.90f),
-                                textAlign = TextAlign.Center
-                            )
-                            if (!nextStepTip.isNullOrBlank()) {
-                                Surface(
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = cs.surfaceContainerHigh,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Lightbulb,
-                                            contentDescription = null,
-                                            tint = heroOnContainer,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Text(
-                                            text = nextStepTip,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = heroOnContainer
-                                        )
-                                    }
-                                }
-                            }
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = cs.surfaceContainerHigh
-                                ) {
+                                Text(
+                                    text = if (!allDone) "${categoryMeta.label} · $pct%" else categoryMeta.label,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = cs.onSurfaceVariant
+                                )
+                                if (primaryOp.of > 1) {
                                     Text(
-                                        text = "${ops.count { it.ok }}/${ops.size.coerceAtLeast(1)} succeeded",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = heroOnContainer,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                        text = "${primaryOp.n.coerceAtMost(primaryOp.of)}/${primaryOp.of}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = cs.onSurfaceVariant
                                     )
                                 }
-                                if (totalFails > 0) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = cs.surfaceContainerHigh
-                                    ) {
-                                        Text(
-                                            text = "$totalFails warning(s)",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                            color = heroOnContainer,
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                                        )
-                                    }
+                            }
+
+                            if (!allDone) {
+                                LinearProgressIndicator(
+                                    progress = { (pct / 100f).coerceIn(0.02f, 1f) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(4.dp)
+                                        .clip(CircleShape),
+                                    color = cs.primary,
+                                    trackColor = cs.surfaceContainerHighest
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Text(
+                                        text = displayName,
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = cs.onSurface,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = statusSubtitle,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = when {
+                                            primaryOp.done && !primaryOp.ok -> cs.error
+                                            else -> cs.onSurfaceVariant
+                                        }
+                                    )
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(categoryMeta.tint.copy(alpha = 0.18f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = categoryMeta.icon,
+                                        contentDescription = null,
+                                        tint = categoryMeta.tint,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+
+                            if (needsSmsDefault) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        DefaultSmsRoleHelper.createRequestRoleIntent(context)?.let { intent ->
+                                            runCatching { smsRoleLauncher.launch(intent) }
+                                        }
+                                    },
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = cs.primaryContainer,
+                                        contentColor = cs.onPrimaryContainer
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 46.dp)
+                                ) {
+                                    Text("Change SMS app", fontWeight = FontWeight.SemiBold)
                                 }
                             }
                         }
                     }
                 }
+            }
 
-                if (ops.isNotEmpty()) {
-                    item {
-                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Text(
-                                text = if (isRestoreOp) "What was restored" else "What was saved",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = cs.onSurface,
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
-                            )
-                            ops.forEachIndexed { idx, op ->
-                                val opFailed = !op.ok || op.runStatus == OperationRunStatus.FAILED
-                                val opWarn = !opFailed && (op.runStatus == OperationRunStatus.COMPLETED_WITH_ISSUES ||
-                                    op.partResults.any { it.status == PartOutcomeStatus.FAILED })
-                                val extra = op.summaryDetail.ifBlank {
-                                    if (opFailed) FriendlyErrorTranslator.humanize(op.errorCode, op.errorMessage)
-                                    else if (op.of > 0) "${op.n} of ${op.of} items"
-                                    else "Verified archive"
-                                }
-                                val okPillLabel = when {
-                                    opFailed -> "Failed"
-                                    opWarn -> "Partial"
-                                    op.type.contains("restore", ignoreCase = true) -> "Restored"
-                                    op.type.contains("verify", ignoreCase = true) -> "Verified"
-                                    op.type.contains("import", ignoreCase = true) -> "Imported"
-                                    else -> "Saved"
-                                }
-                                val rowIcon = when {
-                                    opFailed -> Icons.Rounded.ErrorOutline
-                                    opWarn -> Icons.Rounded.WarningAmber
-                                    else -> Icons.Rounded.CheckCircle
-                                }
-                                val rowBg = when {
-                                    opFailed -> vault.dangerContainer
-                                    opWarn -> vault.warningContainer
-                                    else -> vault.verifiedContainer
-                                }
-                                val rowInk = when {
-                                    opFailed -> vault.onDangerContainer
-                                    opWarn -> vault.onWarningContainer
-                                    else -> vault.onVerifiedContainer
-                                }
-                                ConnectedGroupItem(
-                                    title = op.title,
-                                    subtitle = extra,
-                                    icon = rowIcon,
-                                    iconBg = rowBg,
-                                    iconTint = rowInk,
-                                    position = groupPositionFor(idx, ops.size),
-                                    trailing = {
-                                        StatusPill(
-                                            text = okPillLabel,
-                                            color = rowInk,
-                                            containerColor = rowBg
-                                        )
-                                    }
+            // Secondary active/batch tasks (only if more than 1 task in the current run)
+            if (ops.size > 1) {
+                items(ops.drop(1), key = { it.opid }) { op ->
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = cs.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = resolveDisplayItemName(op),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = cs.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
-                                if (op.partResults.isNotEmpty()) {
-                                    Surface(
-                                        shape = RoundedCornerShape(18.dp),
-                                        color = cs.surfaceContainerHigh,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(top = 4.dp, bottom = 6.dp)
-                                            .testTag("operation_parts_breakdown")
-                                    ) {
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(12.dp),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Text(
-                                                text = "Per-part results (${op.partResults.size})",
-                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                                color = cs.onSurface
-                                            )
-                                            op.partResults.forEach { part ->
-                                                val (pLabel, pFg, pBg) = when (part.status) {
-                                                    PartOutcomeStatus.SUCCESS -> Triple("OK", vault.onVerifiedContainer, vault.verifiedContainer)
-                                                    PartOutcomeStatus.SKIPPED -> Triple("Skipped", cs.onSurfaceVariant, cs.surfaceContainerHighest)
-                                                    PartOutcomeStatus.FAILED -> Triple("Failed", vault.onDangerContainer, vault.dangerContainer)
-                                                }
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                                        val partName = part.label.ifBlank { part.partId.replace('_', ' ').replaceFirstChar { it.uppercase() } }
-                                                        val metrics = buildString {
-                                                            if (part.bytesProcessed > 0L) append(RevFormatters.formatBytes(part.bytesProcessed))
-                                                            if (part.durationMs > 0L) {
-                                                                if (isNotEmpty()) append(" · ")
-                                                                append("${part.durationMs} ms")
-                                                            }
-                                                            if (part.errorMessage.isNotBlank()) {
-                                                                if (isNotEmpty()) append(" · ")
-                                                                append(part.errorMessage)
-                                                            } else if (part.errorCode.isNotBlank()) {
-                                                                if (isNotEmpty()) append(" · ")
-                                                                append(part.errorCode)
-                                                            }
-                                                        }
-                                                        Text(
-                                                            text = partName,
-                                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                                            color = cs.onSurface
-                                                        )
-                                                        if (metrics.isNotBlank()) {
-                                                            Text(
-                                                                text = metrics,
-                                                                style = MaterialTheme.typography.labelSmall,
-                                                                color = cs.onSurfaceVariant,
-                                                                maxLines = 2,
-                                                                overflow = TextOverflow.Ellipsis
-                                                            )
-                                                        }
-                                                    }
-                                                    Spacer(Modifier.width(8.dp))
-                                                    StatusPill(text = pLabel, color = pFg, containerColor = pBg)
-                                                }
-                                            }
-                                            if (op.timingSpans.isNotEmpty()) {
-                                                val spanLine = op.timingSpans.entries.joinToString(" · ") { (k, ms) ->
-                                                    "${k.replace('_', ' ')} ${ms}ms"
-                                                }
-                                                Text(
-                                                    text = "Timings: $spanLine",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = cs.onSurfaceVariant
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
+                                Text(
+                                    text = resolveHumanStatusLine(op, op.type.contains("restore", ignoreCase = true)),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (op.done && !op.ok) cs.error else cs.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (!op.done) {
+                                Text(
+                                    text = "${op.percent.coerceIn(0, 100)}%",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = cs.primary
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (op.ok) Icons.Rounded.Check else Icons.Rounded.Close,
+                                    contentDescription = null,
+                                    tint = if (op.ok) cs.primary else cs.error,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                         }
                     }
@@ -694,4 +516,139 @@ fun OperationProgressScreen(
             }
         }
     }
+
+    if (showDetailsDialog) {
+        val partLines = primaryOp?.partResults.orEmpty()
+        AlertDialog(
+            onDismissRequest = { showDetailsDialog = false },
+            containerColor = cs.surfaceContainerLow,
+            title = {
+                Text(
+                    text = "Task details",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (primaryOp != null) {
+                        Text(
+                            text = primaryOp.title.ifBlank { screenTitle },
+                            style = MaterialTheme.typography.titleSmall,
+                            color = cs.onSurface
+                        )
+                        if (primaryOp.summaryDetail.isNotBlank()) {
+                            Text(
+                                text = primaryOp.summaryDetail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant
+                            )
+                        }
+                        if (primaryOp.errorMessage.isNotBlank()) {
+                            Text(
+                                text = primaryOp.errorMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.error
+                            )
+                        }
+                        if (partLines.isNotEmpty()) {
+                            Spacer(Modifier.height(4.dp))
+                            partLines.forEach { part ->
+                                val sizeStr = if (part.bytesProcessed > 0L) " · ${RevFormatters.formatBytes(part.bytesProcessed)}" else ""
+                                val statusStr = when (part.status) {
+                                    PartOutcomeStatus.SUCCESS -> "OK"
+                                    PartOutcomeStatus.SKIPPED -> "Skipped"
+                                    PartOutcomeStatus.FAILED -> "Failed"
+                                }
+                                Text(
+                                    text = "${part.partId.uppercase()}: $statusStr$sizeStr${if (part.errorMessage.isNotBlank()) " — ${part.errorMessage}" else ""}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (part.status == PartOutcomeStatus.FAILED) cs.error else cs.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDetailsDialog = false
+                        onOpenLogs()
+                    }
+                ) {
+                    Text("Full activity log")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDetailsDialog = false }) {
+                    Text("Close")
+                }
+            }
+        )
+    }
+}
+
+private data class OpCategoryMeta(
+    val label: String,
+    val icon: ImageVector,
+    val tint: androidx.compose.ui.graphics.Color
+)
+
+private fun resolveCategoryMeta(
+    op: OperationProgress?,
+    vault: com.revbackup.app.ui.theme.VaultExtendedColors
+): OpCategoryMeta {
+    val t = (op?.type.orEmpty() + " " + op?.title.orEmpty()).lowercase()
+    return when {
+        t.contains("sms") || t.contains("message") -> OpCategoryMeta("MESSAGES", Icons.Rounded.Sms, vault.tintMessages)
+        t.contains("call") -> OpCategoryMeta("CALL LOGS", Icons.Rounded.Call, vault.tintContacts)
+        t.contains("path") || t.contains("folder") -> OpCategoryMeta("FOLDERS", Icons.Rounded.Folder, vault.tintPaths)
+        t.contains("wallpaper") -> OpCategoryMeta("WALLPAPERS", Icons.Rounded.Wallpaper, vault.tintWallpaper)
+        t.contains("wifi") -> OpCategoryMeta("WIFI", Icons.Rounded.Wifi, vault.tintWifi)
+        t.contains("cloud") || t.contains("upload") || t.contains("sync") -> OpCategoryMeta("CLOUD", Icons.Rounded.CloudUpload, vault.tintCloud)
+        t.contains("special") || t.contains("phone") || t.contains("contact") -> OpCategoryMeta("PHONE DATA", Icons.Rounded.Storage, vault.tintContacts)
+        else -> OpCategoryMeta("APPS", Icons.Rounded.Android, vault.tintApps)
+    }
+}
+
+private fun resolveDisplayItemName(op: OperationProgress): String {
+    val cleanTitle = op.title
+        .removePrefix("Backup ")
+        .removePrefix("Restore ")
+        .removePrefix("Folder Backup")
+        .trim()
+    return when {
+        op.item.isNotBlank() && !op.item.contains("/") && op.item.length <= 48 -> op.item
+        cleanTitle.isNotBlank() -> cleanTitle
+        op.title.isNotBlank() -> op.title
+        else -> "Backup task"
+    }
+}
+
+private fun resolveHumanStatusLine(op: OperationProgress, isRestore: Boolean): String {
+    if (!op.done) {
+        val p = op.phase.lowercase()
+        return when {
+            p.contains("stop") -> "Preparing app…"
+            p.contains("scan") -> "Scanning…"
+            p.contains("encrypt") -> "Encrypting…"
+            p.contains("upload") -> "Uploading to cloud…"
+            p.contains("download") -> "Downloading…"
+            p.contains("install") -> "Installing…"
+            p.contains("verify") -> "Verifying…"
+            isRestore -> "Restoring…"
+            else -> "Backing up…"
+        }
+    }
+    if (!op.ok) {
+        return FriendlyErrorTranslator.humanize(op.errorCode, op.errorMessage)
+    }
+    val hasWarn = op.runStatus == OperationRunStatus.COMPLETED_WITH_ISSUES ||
+        op.partResults.any { it.status == PartOutcomeStatus.FAILED }
+    if (hasWarn) {
+        val firstFail = op.partResults.firstOrNull { it.status == PartOutcomeStatus.FAILED }
+        return firstFail?.errorMessage?.ifBlank { "Completed with warnings" } ?: "Completed with warnings"
+    }
+    return "Done"
 }

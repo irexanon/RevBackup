@@ -1106,7 +1106,7 @@ object RevArchiveEngine {
                 ) {
                     continue
                 }
-                if (st.kind == RevPosixFs.PosixFileKind.REGULAR && (!child.exists() || !child.canRead())) {
+                if (st.kind == RevPosixFs.PosixFileKind.REGULAR && !child.exists()) {
                     continue
                 }
                 onEntry(entryPath, st, if (st.kind == RevPosixFs.PosixFileKind.REGULAR) child else null)

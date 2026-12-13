@@ -16,6 +16,15 @@ data class ShellResult(
 )
 
 object RootShell {
+    init {
+        runCatching {
+            Shell.setDefaultBuilder(
+                Shell.Builder.create()
+                    .setFlags(Shell.FLAG_MOUNT_MASTER)
+                    .setTimeout(15)
+            )
+        }
+    }
     private val candidateBinDirs: List<String>
         get() = listOf(
             "/data/data/com.termux/files/usr/bin",

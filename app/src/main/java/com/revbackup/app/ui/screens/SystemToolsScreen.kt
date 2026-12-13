@@ -1392,6 +1392,77 @@ private fun SpecialDataScreen(
         }
     }
 
+    when (focusPreset) {
+        SpecialFocusPreset.MESSAGES -> {
+            SwiftMessagesFlowScreen(
+                categories = scopedCategories,
+                backups = scopedBackups,
+                messagePreviews = messagePreviews,
+                isLoadingPreviews = isLoadingPreviews,
+                hasCloudConnected = hasCloudConnected,
+                onOpenCloudSetup = onOpenCloudSetup,
+                onBack = onBack,
+                onLoadMessagePreviews = onLoadMessagePreviews,
+                isDefaultSmsApp = isDefaultSmsApp,
+                runWithPermissions = ::runWithPermissions,
+                onStartBackup = onStartBackup,
+                onStartRestore = onStartRestore,
+                onDeleteBackup = onDeleteBackup,
+                onShareBackup = onShareBackup
+            )
+            return
+        }
+        SpecialFocusPreset.CONTACTS -> {
+            SwiftCallLogsFlowScreen(
+                categories = scopedCategories,
+                backups = scopedBackups,
+                callLogPreviews = callLogPreviews,
+                isLoadingPreviews = isLoadingPreviews,
+                hasCloudConnected = hasCloudConnected,
+                onOpenCloudSetup = onOpenCloudSetup,
+                onBack = onBack,
+                onLoadCallLogPreviews = onLoadCallLogPreviews,
+                runWithPermissions = ::runWithPermissions,
+                onStartBackup = onStartBackup,
+                onStartRestore = onStartRestore,
+                onDeleteBackup = onDeleteBackup,
+                onShareBackup = onShareBackup
+            )
+            return
+        }
+        SpecialFocusPreset.WALLPAPERS -> {
+            SwiftWallpapersFlowScreen(
+                backups = scopedBackups,
+                wallpaperPreview = wallpaperPreview,
+                isRooted = isRooted,
+                hasCloudConnected = hasCloudConnected,
+                onOpenCloudSetup = onOpenCloudSetup,
+                onBack = onBack,
+                onRefresh = onRefresh,
+                onStartBackup = onStartBackup,
+                onStartRestore = onStartRestore,
+                onDeleteBackup = onDeleteBackup
+            )
+            return
+        }
+        SpecialFocusPreset.WIFI -> {
+            SwiftWifiFlowScreen(
+                backups = scopedBackups,
+                wifiNetworks = wifiNetworks,
+                isRooted = isRooted,
+                hasCloudConnected = hasCloudConnected,
+                onOpenCloudSetup = onOpenCloudSetup,
+                onBack = onBack,
+                onLoadWifiNetworks = onLoadWifiNetworks,
+                onStartBackup = onStartBackup,
+                onStartRestore = onStartRestore,
+                onDeleteBackup = onDeleteBackup
+            )
+            return
+        }
+        else -> Unit
+    }
+
     if (showRootRequiredNotice) {
         AlertDialog(
             onDismissRequest = { showRootRequiredNotice = false },

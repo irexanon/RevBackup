@@ -179,26 +179,27 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
                 }
             }
 
-            if (files.isEmpty()) {
-                runCatching { outDir.deleteRecursively() }
-                error(
-                    "ERR_EMPTY_FOLDER: No matching files found in ${src.name}. " +
-                        if (includeHidden) "The folder is empty or unreadable."
-                        else "Hidden files (starting with '.') are skipped - turn on 'Include hidden files' if this folder only has those."
-                )
-            }
-
             val startMs = System.currentTimeMillis()
             ZipOutputStream(BufferedOutputStream(FileOutputStream(zipFile))).use { zos ->
-                files.forEachIndexed { idx, file ->
-                    val rel = if (src.isFile) file.name else file.relativeTo(base).path
-                    val entry = ZipEntry(rel).apply {
-                        if (preserveTimestamps) time = file.lastModified()
+                if (files.isEmpty()) {
+                    // Match Swift Backup: empty folders back up cleanly as a valid Base backup.
+                    val dirEntry = ZipEntry("${src.name.trimEnd('/')}/").apply {
+                        if (preserveTimestamps && src.lastModified() > 0L) time = src.lastModified()
                     }
-                    zos.putNextEntry(entry)
-                    BufferedInputStream(FileInputStream(file)).use { it.copyTo(zos, 64 * 1024) }
+                    zos.putNextEntry(dirEntry)
                     zos.closeEntry()
-                    onProgress(20 + ((idx + 1) * 55 / files.size.coerceAtLeast(1)), "archiving", rel)
+                    onProgress(75, "archiving", src.name)
+                } else {
+                    files.forEachIndexed { idx, file ->
+                        val rel = if (src.isFile) file.name else file.relativeTo(base).path
+                        val entry = ZipEntry(rel).apply {
+                            if (preserveTimestamps) time = file.lastModified()
+                        }
+                        zos.putNextEntry(entry)
+                        BufferedInputStream(FileInputStream(file)).use { it.copyTo(zos, 64 * 1024) }
+                        zos.closeEntry()
+                        onProgress(20 + ((idx + 1) * 55 / files.size.coerceAtLeast(1)), "archiving", rel)
+                    }
                 }
             }
             if (base != src) runCatching { base.deleteRecursively() }

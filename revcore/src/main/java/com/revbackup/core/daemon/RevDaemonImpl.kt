@@ -289,13 +289,26 @@ class RevDaemonImpl(
             return errorJson("ERR_PATH_REJECTED", "Invalid archive output path")
         }
         val sources = mutableListOf<RevArchiveEngine.TreeSource>()
+        fun resolveExistingDir(rawPath: String, altLegacyPath: String? = null): File? {
+            val candidates = buildList {
+                add(resolveBypassPath(rawPath))
+                if (altLegacyPath != null) add(altLegacyPath)
+            }.distinct()
+            for (cand in candidates) {
+                if (!RevSecurityGuards.isAllowedReadPath(cand)) continue
+                val f = File(cand)
+                val statOk = runCatching { android.system.OsConstants.S_ISDIR(android.system.Os.stat(cand).st_mode) }.getOrDefault(false)
+                if (statOk || (f.exists() && f.isDirectory)) return f
+            }
+            return null
+        }
         if (sourceDataDir.isNotBlank()) {
             val resolvedCe = resolveBypassPath(sourceDataDir)
             if (!RevSecurityGuards.isAllowedReadPath(resolvedCe)) {
                 return errorJson("ERR_PATH_REJECTED", "Disallowed source data path")
             }
-            val ceDir = File(resolvedCe)
-            if (ceDir.exists() && ceDir.isDirectory) {
+            val legacyAlt = if (resolvedCe.startsWith("/data/user/0/")) "/data/data/$packageName" else null
+            resolveExistingDir(resolvedCe, legacyAlt)?.let { ceDir ->
                 sources.add(RevArchiveEngine.TreeSource(ceDir, "ce", excludeCache, includeGlobs?.toList().orEmpty(), excludeGlobs?.toList().orEmpty()))
             }
         }
@@ -303,8 +316,7 @@ class RevDaemonImpl(
             if (!RevSecurityGuards.isAllowedReadPath(sourceDeDataDir)) {
                 return errorJson("ERR_PATH_REJECTED", "Disallowed source DE path")
             }
-            val deDir = File(sourceDeDataDir)
-            if (deDir.exists() && deDir.isDirectory) {
+            resolveExistingDir(sourceDeDataDir)?.let { deDir ->
                 sources.add(RevArchiveEngine.TreeSource(deDir, "de", excludeCache, includeGlobs?.toList().orEmpty(), excludeGlobs?.toList().orEmpty()))
             }
         }

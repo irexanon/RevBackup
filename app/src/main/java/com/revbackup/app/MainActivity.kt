@@ -1,5 +1,7 @@
 package com.revbackup.app
 
+import androidx.compose.foundation.shape.RoundedCornerShape
+
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -365,10 +367,16 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
         }
     }
 
-    LaunchedEffect(snackbarMsg) {
+    LaunchedEffect(snackbarMsg, showOpOverlay) {
         snackbarMsg?.let { msg ->
-            snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
-            vm.clearMessage()
+            if (showOpOverlay) {
+                // OperationProgressScreen already shows live status & completion cleanly.
+                vm.clearMessage()
+            } else {
+                snackbarHostState.currentSnackbarData?.dismiss()
+                snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
+                vm.clearMessage()
+            }
         }
     }
 
@@ -507,12 +515,6 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                                 }
                             )
                         }
-                        SnackbarHost(
-                            hostState = snackbarHostState,
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .navigationBarsPadding()
-                        )
                     }
                 }
             }
@@ -995,7 +997,15 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .navigationBarsPadding()
-                        )
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                        ) { data ->
+                            Snackbar(
+                                snackbarData = data,
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -1016,7 +1026,16 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                                 )
                             }
                         },
-                        snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
+                        snackbarHost = {
+                            SnackbarHost(hostState = snackbarHostState) { data ->
+                                Snackbar(
+                                    snackbarData = data,
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                            }
+                        }
                     ) { innerPadding ->
                         Row(
                             modifier = Modifier

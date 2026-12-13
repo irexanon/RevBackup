@@ -10,30 +10,35 @@ import com.revbackup.app.R
 
 val DisplayFontFamily = FontFamily(
     Font(R.font.plus_jakarta_sans, FontWeight.Normal),
-    Font(R.font.plus_jakarta_sans, FontWeight.Medium),
-    Font(R.font.plus_jakarta_sans, FontWeight.SemiBold),
-    Font(R.font.plus_jakarta_sans, FontWeight.Bold)
+    Font(R.font.plus_jakarta_sans_500, FontWeight.Medium),
+    Font(R.font.plus_jakarta_sans_600, FontWeight.SemiBold),
+    Font(R.font.plus_jakarta_sans_700, FontWeight.Bold)
 )
 
 val BodyFontFamily = FontFamily(
-    Font(R.font.inter, FontWeight.Normal),
-    Font(R.font.inter, FontWeight.Medium),
-    Font(R.font.inter, FontWeight.SemiBold),
-    Font(R.font.inter, FontWeight.Bold)
+    Font(R.font.dm_sans, FontWeight.Normal),
+    Font(R.font.dm_sans_500, FontWeight.Medium),
+    Font(R.font.dm_sans_600, FontWeight.SemiBold),
+    Font(R.font.dm_sans_700, FontWeight.Bold)
+)
+
+val SwiftFontFamily = FontFamily(
+    Font(R.font.dm_sans, FontWeight.Normal),
+    Font(R.font.dm_sans_500, FontWeight.Medium),
+    Font(R.font.dm_sans_600, FontWeight.SemiBold),
+    Font(R.font.dm_sans_700, FontWeight.Bold)
 )
 
 val MonoFontFamily = FontFamily(
-    Font(R.font.jetbrains_mono, FontWeight.Normal),
-    Font(R.font.jetbrains_mono, FontWeight.Medium),
-    Font(R.font.jetbrains_mono, FontWeight.Bold)
+    Font(R.font.jetbrains_mono, FontWeight.Normal)
 )
 
 private fun role(
     family: FontFamily,
     weight: FontWeight,
-    size: Int,
-    line: Int,
-    tracking: Double = 0.0
+    size: Float,
+    line: Float,
+    tracking: Float = 0f
 ) = TextStyle(
     fontFamily = family,
     fontWeight = weight,
@@ -42,21 +47,26 @@ private fun role(
     letterSpacing = tracking.sp
 )
 
-/** The Material 3 type scale (all 15 roles, spec sizes and line heights). */
-val Typography = Typography(
-    displayLarge = role(DisplayFontFamily, FontWeight.Normal, 57, 64, -0.25),
-    displayMedium = role(DisplayFontFamily, FontWeight.Normal, 45, 52),
-    displaySmall = role(DisplayFontFamily, FontWeight.Medium, 36, 44),
-    headlineLarge = role(DisplayFontFamily, FontWeight.SemiBold, 32, 40),
-    headlineMedium = role(DisplayFontFamily, FontWeight.SemiBold, 28, 36),
-    headlineSmall = role(DisplayFontFamily, FontWeight.SemiBold, 24, 32),
-    titleLarge = role(DisplayFontFamily, FontWeight.SemiBold, 22, 28),
-    titleMedium = role(BodyFontFamily, FontWeight.SemiBold, 16, 24, 0.15),
-    titleSmall = role(BodyFontFamily, FontWeight.SemiBold, 14, 20, 0.1),
-    bodyLarge = role(BodyFontFamily, FontWeight.Normal, 16, 24, 0.5),
-    bodyMedium = role(BodyFontFamily, FontWeight.Normal, 14, 20, 0.25),
-    bodySmall = role(BodyFontFamily, FontWeight.Normal, 12, 16, 0.4),
-    labelLarge = role(BodyFontFamily, FontWeight.Medium, 14, 20, 0.1),
-    labelMedium = role(BodyFontFamily, FontWeight.Medium, 12, 16, 0.5),
-    labelSmall = role(BodyFontFamily, FontWeight.Medium, 11, 16, 0.5)
+private fun buildRevTypography(display: FontFamily, body: FontFamily) = Typography(
+    displayLarge = role(display, FontWeight.Normal, 48f, 54f, -0.25f),
+    displayMedium = role(display, FontWeight.Normal, 38f, 44f),
+    displaySmall = role(display, FontWeight.Medium, 32f, 38f),
+    headlineLarge = role(display, FontWeight.SemiBold, 26f, 32f),
+    headlineMedium = role(display, FontWeight.SemiBold, 23f, 29f),
+    headlineSmall = role(display, FontWeight.SemiBold, 20f, 26f),
+    titleLarge = role(display, FontWeight.SemiBold, 19.5f, 25f),
+    titleMedium = role(body, FontWeight.SemiBold, 15.5f, 21f, 0.1f),
+    titleSmall = role(body, FontWeight.SemiBold, 13.5f, 18.5f, 0.1f),
+    bodyLarge = role(body, FontWeight.Normal, 15f, 21f, 0.15f),
+    bodyMedium = role(body, FontWeight.Normal, 13.5f, 19f, 0.15f),
+    bodySmall = role(body, FontWeight.Normal, 12f, 16.5f, 0.2f),
+    labelLarge = role(body, FontWeight.Medium, 13.5f, 18f, 0.1f),
+    labelMedium = role(body, FontWeight.Medium, 11.5f, 15.5f, 0.35f),
+    labelSmall = role(body, FontWeight.Medium, 10.5f, 14f, 0.45f)
 )
+
+/** Unified RevBackup typography matched to Swift Backup's crisp proportions. */
+val Typography = buildRevTypography(DisplayFontFamily, BodyFontFamily)
+
+/** Exact Swift Backup geometric sans typography (DM Sans multi-weight). */
+val SwiftTypography = buildRevTypography(SwiftFontFamily, SwiftFontFamily)
