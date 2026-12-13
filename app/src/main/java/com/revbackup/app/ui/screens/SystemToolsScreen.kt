@@ -313,6 +313,14 @@ private fun SpecialDataScreen(
     var showCallLogPreviewSheet by remember { mutableStateOf(false) }
     var showWifiNetworksSheet by remember { mutableStateOf(false) }
     var showPermissionHelp by remember { mutableStateOf(false) }
+    var afterSmsRole by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val restoreSmsRoleLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) { _ ->
+        val next = afterSmsRole
+        afterSmsRole = null
+        next?.invoke()
+    }
 
     LaunchedEffect(focusPreset) {
         if (focusPreset == SpecialFocusPreset.WIFI) {
@@ -1470,9 +1478,17 @@ private fun SpecialDataScreen(
                         val cats = restoreCats
                         val enteredPass = pass
                         pendingRestore = null
-                        runWithPermissions(cats) {
-                            onStartRestore(targetRef, cats, enteredPass)
-                        }
+                        val go = { runWithPermissions(cats) { onStartRestore(targetRef, cats, enteredPass) } }
+                        val needsSmsRole = "messages" in cats && !isRooted && !isDefaultSmsApp()
+                        val roleIntent = if (needsSmsRole) {
+                            runCatching { com.revbackup.app.service.DefaultSmsRoleHelper.createRequestRoleIntent(context) }.getOrNull()
+                        } else null
+                        if (roleIntent != null) {
+                            // Android only lets the default SMS app write messages: ask for the role first,
+                            // then continue the restore automatically.
+                            afterSmsRole = go
+                            runCatching { restoreSmsRoleLauncher.launch(roleIntent) }.onFailure { afterSmsRole = null; go() }
+                        } else go()
                     }
                 ) { Text("Restore") }
             },
