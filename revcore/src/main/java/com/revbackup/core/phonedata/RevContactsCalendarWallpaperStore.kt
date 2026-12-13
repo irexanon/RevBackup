@@ -568,6 +568,21 @@ class RevContactsCalendarWallpaperStore(private val context: Context) {
                 }
             }
         }
+        if (count == 0) {
+            // Root: copy the system wallpaper store directly (Android blocks apps from reading it).
+            runCatching {
+                kotlinx.coroutines.runBlocking {
+                    val home = File(stagingDir, "home_wallpaper.png")
+                    val lock = File(stagingDir, "lock_wallpaper.png")
+                    for ((src, dst) in listOf("wallpaper" to home, "wallpaper_lock" to lock)) {
+                        val r = com.revbackup.core.privilege.RootShell.execRoot(
+                            "f=/data/system/users/0/$src; [ -s \"${'$'}f\" ] && cp \"${'$'}f\" '${dst.absolutePath}' && chmod 666 '${dst.absolutePath}'"
+                        )
+                        if (r.exitCode == 0 && dst.exists() && dst.length() > 0) count++
+                    }
+                }
+            }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             runCatching {
                 wm.getWallpaperFile(WallpaperManager.FLAG_LOCK)?.use { parcel ->

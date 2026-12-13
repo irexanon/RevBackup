@@ -284,7 +284,8 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
 
             onProgress(15, "scanning", src.name)
             val cacheNames = setOf("cache", "code_cache", ".thumbnails", "thumbnails", "tmp", "temp")
-            val files = if (src.isFile) {
+            var base = src
+            var files = if (src.isFile) {
                 listOf(src)
             } else {
                 src.walkTopDown()
@@ -302,11 +303,34 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
                     }
                     .toList()
             }
-            if (files.isEmpty()) error("ERR_EMPTY_FOLDER: No matching files found in ${src.name}.")
+            if (files.isEmpty() && !src.isFile) {
+                // Root fallback: the app user may not be able to read these files directly.
+                // Copy the folder with root into app cache, make it readable, and archive the copy.
+                val mirror = File(context.cacheDir, "rootmirror_${System.currentTimeMillis()}").apply { mkdirs() }
+                val r = com.revbackup.core.privilege.RootShell.execRoot(
+                    "cp -a '${src.absolutePath}/.' '${mirror.absolutePath}/' && chmod -R a+rX '${mirror.absolutePath}'",
+                    timeoutSec = 600
+                )
+                if (r.exitCode == 0) {
+                    base = mirror
+                    files = mirror.walkTopDown()
+                        .onEnter { dir ->
+                            if (dir == mirror) return@onEnter true
+                            val n = dir.name
+                            if (!includeHidden && n.startsWith(".")) return@onEnter false
+                            if (skipCache && n.lowercase(Locale.US) in cacheNames) return@onEnter false
+                            true
+                        }
+                        .filter { f -> f.isFile && f.canRead() && (includeHidden || !f.name.startsWith(".")) }
+                        .toList()
+                }
+            }
+            if (files.isEmpty()) error("ERR_EMPTY_FOLDER: No matching files found in ${src.name}. " +
+                if (includeHidden) "The folder is empty or unreadable." else "Hidden files (starting with '.') are skipped - turn on 'Include hidden files' if this folder only has those.")
 
             ZipOutputStream(BufferedOutputStream(FileOutputStream(zipFile))).use { zos ->
                 files.forEachIndexed { idx, file ->
-                    val rel = if (src.isFile) file.name else file.relativeTo(src).path
+                    val rel = if (src.isFile) file.name else file.relativeTo(base).path
                     val entry = ZipEntry(rel).apply {
                         if (preserveTimestamps) time = file.lastModified()
                     }
@@ -316,6 +340,8 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
                     onProgress(20 + ((idx + 1) * 55 / files.size.coerceAtLeast(1)), "archiving", rel)
                 }
             }
+
+            if (base != src) runCatching { base.deleteRecursively() }
 
             val encrypted = passphrase.isNotBlank()
             val finalFile = if (encrypted) {

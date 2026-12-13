@@ -55,8 +55,10 @@ class RevPhoneDataEngine(
 
     suspend fun listSpecialBackupsLocal(): List<SpecialBackupRecord> = withContext(Dispatchers.IO) {
         engine.allBackupRoots().flatMap { root ->
-            val dirRoot = File(root, ".special")
-            dirRoot.listFiles()?.filter { it.isDirectory }?.mapNotNull { dir ->
+            // Backups are written to ".special_backups"; ".special" is the older location.
+            listOf(".special_backups", ".special").flatMap { sub ->
+                File(root, sub).listFiles()?.filter { it.isDirectory }.orEmpty()
+            }.mapNotNull { dir ->
                 val mf = File(dir, "manifest.json")
                 if (!mf.exists()) return@mapNotNull null
                 runCatching {
@@ -72,7 +74,7 @@ class RevPhoneDataEngine(
                         sizeBytes = o.optLong("size_bytes", engine.calculateDirectorySize(dir))
                     )
                 }.getOrNull()
-            }.orEmpty()
+            }
         }.distinctBy { it.ref }.sortedByDescending { it.createdAt }
     }
 
