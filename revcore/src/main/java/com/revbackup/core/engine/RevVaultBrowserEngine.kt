@@ -270,13 +270,14 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
     suspend fun restorePathBackup(
         ref: String,
         passphrase: String,
+        customTargetPath: String = "",
         onProgress: (Int, String, String) -> Unit
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val dir = File(ref)
             val mf = unified.inspectBackup(ref, passphrase)
                 ?: error("ERR_BAD_REF: Path manifest missing")
-            val targetPath = mf.folderMeta?.sourcePath.orEmpty()
+            val targetPath = customTargetPath.ifBlank { mf.folderMeta?.sourcePath.orEmpty() }
             if (targetPath.isBlank()) error("ERR_BAD_REF: Source path missing in manifest")
             val part = mf.parts.firstOrNull { it.archiveFile.isNotBlank() }
             val archiveName = part?.archiveFile ?: "path.zip"

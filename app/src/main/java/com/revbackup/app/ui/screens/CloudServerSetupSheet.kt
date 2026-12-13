@@ -290,7 +290,7 @@ internal fun CloudScreenDialogs(
             onSelectProvider = { option ->
                 onDismissProviderGallery()
                 when (option.flow) {
-                    CloudProviderFlow.SAF_FOLDER -> onLaunchSafCloud("")
+                    CloudProviderFlow.LOCAL_FOLDER -> onLaunchSafCloud("")
                     CloudProviderFlow.TELEGRAM -> onOpenTelegram()
                     else -> onSetActiveProviderSetup(option)
                 }
@@ -322,7 +322,7 @@ internal fun CloudScreenDialogs(
                 },
                 onUseSafFolder = {
                     onSetActiveProviderSetup(null)
-                    onLaunchSafCloud("Google Drive Folder")
+                    onLaunchSafCloud("Synced Folder")
                 },
                 onDismiss = { onSetActiveProviderSetup(null) }
             )

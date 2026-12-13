@@ -1,9 +1,6 @@
 package com.revbackup.app.ui.screens
 
-import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -42,7 +39,12 @@ fun CloudScreen(
     state: CloudUiState,
     isRooted: Boolean,
     onAddDestination: (DestinationConfig, String) -> Unit,
-    onAddSafCloudDestination: (String, Uri) -> Unit = { _, _ -> },
+    volumes: List<StorageVolumeInfo> = emptyList(),
+    currentBrowsePath: String = "/storage/emulated/0",
+    parentBrowsePath: String? = null,
+    directoryEntries: List<DirectoryEntry> = emptyList(),
+    onBrowseDirectory: (String) -> Unit = {},
+    onCreateDirectory: (String) -> Unit = {},
     onTestDestination: (String) -> Unit,
     onDeleteDestination: (String) -> Unit,
     onAddRcloneRemote: (String, String, Map<String, String>) -> Unit,
@@ -82,16 +84,7 @@ fun CloudScreen(
     var pendingDeleteGdriveEntry by remember { mutableStateOf<GdriveBackupEntry?>(null) }
     var pendingDeleteRcloneRemote by remember { mutableStateOf<String?>(null) }
     var cloudBackupFilter by remember { mutableStateOf("") }
-    var pendingSafCloudName by remember { mutableStateOf("") }
-
-    val safCloudLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocumentTree()
-    ) { uri ->
-        if (uri != null) {
-            onAddSafCloudDestination(pendingSafCloudName, uri)
-            pendingSafCloudName = ""
-        }
-    }
+    var pendingLocalFolderDestName by remember { mutableStateOf<String?>(null) }
 
     val remoteDestinations = remember(state.destinations) {
         state.destinations.filter { it.id != "local" }
@@ -839,8 +832,7 @@ fun CloudScreen(
         pendingDeleteRcloneRemote = pendingDeleteRcloneRemote,
         onClearPendingDeleteRcloneRemote = { pendingDeleteRcloneRemote = null },
         onLaunchSafCloud = { name ->
-            pendingSafCloudName = name
-            safCloudLauncher.launch(null)
+            pendingLocalFolderDestName = name
         },
         onOpenTelegram = onOpenTelegram,
         onAddDestination = onAddDestination,
@@ -855,4 +847,32 @@ fun CloudScreen(
         onDeleteRcloneBackup = onDeleteRcloneBackup,
         onDeleteGdriveBackup = onDeleteGdriveBackup
     )
+
+    pendingLocalFolderDestName?.let { labelPrefix ->
+        RevNativeFolderPickerDialog(
+            title = "Select Backup Folder",
+            confirmLabel = "Use this folder",
+            volumes = volumes,
+            currentPath = currentBrowsePath,
+            parentPath = parentBrowsePath,
+            entries = directoryEntries,
+            onBrowse = onBrowseDirectory,
+            onCreateDir = onCreateDirectory,
+            onConfirm = { pickedPath ->
+                val folderName = pickedPath.trimEnd('/').substringAfterLast('/').ifBlank { "Folder" }
+                val destName = if (labelPrefix.isNotBlank()) "$labelPrefix ($folderName)" else "Folder ($folderName)"
+                onAddDestination(
+                    DestinationConfig(
+                        id = "folder_${System.currentTimeMillis()}",
+                        name = destName,
+                        type = "local",
+                        pathOrRemote = pickedPath
+                    ),
+                    ""
+                )
+                pendingLocalFolderDestName = null
+            },
+            onDismiss = { pendingLocalFolderDestName = null }
+        )
+    }
 }

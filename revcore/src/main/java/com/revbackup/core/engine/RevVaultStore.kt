@@ -226,7 +226,7 @@ class RevVaultStore(val env: EngineEnvironment) {
                                 id = po.optString("id"),
                                 name = po.optString("name"),
                                 mode = po.optString("mode", "full"),
-                                compression = po.optString("compression", "zstd:10"),
+                                compression = po.optString("compression", "zstd:1").let { if (it == "zstd:10") "zstd:1" else it },
                                 items = pItems.ifEmpty { listOf("apk", "data", "permissions") },
                                 keepCount = po.optInt("keep_count", 5),
                                 encryptData = po.optBoolean("encrypt_data", false),
@@ -240,7 +240,7 @@ class RevVaultStore(val env: EngineEnvironment) {
                 }
             }
             AppEngineConfig(
-                compression = o.optString("compression", "zstd:10"),
+                compression = o.optString("compression", "zstd:1").let { if (it == "zstd:10") "zstd:1" else it },
                 defaultBackupMode = o.optString("default_backup_mode", "full"),
                 networkPolicy = o.optString("network_policy", "any"),
                 batchAppTimeoutSec = o.optInt("batch_app_timeout", 1800),

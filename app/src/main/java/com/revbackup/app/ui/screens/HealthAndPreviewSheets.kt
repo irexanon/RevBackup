@@ -1,5 +1,6 @@
 package com.revbackup.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -27,6 +28,197 @@ import com.revbackup.core.model.*
 import com.revbackup.app.ui.components.*
 import com.revbackup.app.ui.theme.LocalVaultColors
 import com.revbackup.app.ui.theme.MonoFontFamily
+
+
+@Composable
+fun BackupHealthScreen(
+    report: BackupHealthReport?,
+    isScanning: Boolean,
+    onRescan: () -> Unit,
+    onActionFix: (String?) -> Unit,
+    onBack: () -> Unit
+) {
+    BackHandler(onBack = onBack)
+    val cs = MaterialTheme.colorScheme
+    val vault = LocalVaultColors.current
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+    Scaffold(
+        containerColor = cs.surface,
+        topBar = {
+            SubScreenTopBar(
+                title = "Backup health check",
+                subtitle = when {
+                    isScanning -> "Verifying archives, permissions & coverage…"
+                    report == null -> "Tap scan to inspect backup readiness"
+                    report.issues.none { it.severity != HealthSeverity.OK } -> "All critical checks passed"
+                    else -> "${report.issues.count { it.severity == HealthSeverity.CRITICAL }} critical · ${report.issues.count { it.severity == HealthSeverity.WARNING }} warnings"
+                },
+                onBack = onBack,
+                actions = {
+                    FilledTonalIconButton(
+                        onClick = onRescan,
+                        enabled = !isScanning,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .testTag("health_screen_rescan_btn")
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Re-scan backup health")
+                    }
+                }
+            )
+        }
+    ) { pad ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(pad)
+                .testTag("settings_health_screen"),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = navBottom + 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (isScanning) {
+                item {
+                    VaultCard(contentPadding = PaddingValues(24.dp)) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            CircularProgressIndicator(strokeWidth = 3.dp)
+                            Text(
+                                text = "Scanning manifests, storage & permissions…",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = cs.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            } else if (report == null) {
+                item {
+                    VaultCard(contentPadding = PaddingValues(20.dp)) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            ExpressiveIconBadge(
+                                icon = Icons.Rounded.HealthAndSafety,
+                                shape = ExpressiveBadgeShape.SCALLOP_8,
+                                containerColor = cs.primaryContainer,
+                                iconTint = cs.onPrimaryContainer,
+                                size = 56.dp,
+                                iconSize = 28.dp
+                            )
+                            Text(
+                                text = "Ready to inspect your vault",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Button(
+                                onClick = onRescan,
+                                shape = CircleShape,
+                                modifier = Modifier.height(48.dp)
+                            ) {
+                                Text("Run health check", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            } else {
+                item {
+                    VaultCard(contentPadding = PaddingValues(18.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "Health score: ${report.score}/100",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = cs.onSurface
+                                )
+                                Text(
+                                    text = "${report.verifiedSnapshots} verified · ${report.missingAppsCount} unbacked · ${report.updatedAppsCount} updated",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant
+                                )
+                            }
+                            StatusPill(
+                                text = when {
+                                    report.score >= 85 -> "Healthy"
+                                    report.score >= 60 -> "Needs attention"
+                                    else -> "Action required"
+                                },
+                                color = when {
+                                    report.score >= 85 -> vault.onVerifiedContainer
+                                    report.score >= 60 -> vault.onWarningContainer
+                                    else -> vault.onDangerContainer
+                                },
+                                containerColor = when {
+                                    report.score >= 85 -> vault.verifiedContainer
+                                    report.score >= 60 -> vault.warningContainer
+                                    else -> vault.dangerContainer
+                                }
+                            )
+                        }
+                    }
+                }
+
+                items(report.issues, key = { it.id }) { issue ->
+                    val (badgeBg, badgeInk, badgeIcon) = when (issue.severity) {
+                        HealthSeverity.CRITICAL -> Triple(vault.dangerContainer, vault.onDangerContainer, Icons.Rounded.ErrorOutline)
+                        HealthSeverity.WARNING -> Triple(vault.warningContainer, vault.onWarningContainer, Icons.Rounded.WarningAmber)
+                        HealthSeverity.OK -> Triple(vault.verifiedContainer, vault.onVerifiedContainer, Icons.Rounded.CheckCircleOutline)
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = cs.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(badgeBg),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(badgeIcon, contentDescription = null, tint = badgeInk, modifier = Modifier.size(20.dp))
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = issue.title,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = cs.onSurface
+                                )
+                                Text(
+                                    text = issue.detail,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant
+                                )
+                            }
+                            if (issue.actionLabel.isNotBlank()) {
+                                SwiftTonalPillButton(
+                                    text = issue.actionLabel,
+                                    onClick = { onActionFix(issue.actionKey) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

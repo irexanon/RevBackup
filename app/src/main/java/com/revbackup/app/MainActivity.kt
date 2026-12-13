@@ -66,7 +66,14 @@ private enum class ActiveSubScreen {
     TELEGRAM,
     STORAGE_LOCATION,
     ADVANCED_SETTINGS,
-    UPDATES_ABOUT
+    UPDATES_ABOUT,
+    SETTINGS_APPS,
+    SETTINGS_MESSAGES,
+    SETTINGS_CALL_LOGS,
+    SETTINGS_FOLDERS,
+    SETTINGS_ENCRYPTION,
+    SETTINGS_MANAGE_SPACE,
+    SETTINGS_HEALTH
 }
 
 private enum class ShellLayer {
@@ -743,9 +750,7 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                                 onStartPathRestore = vm::startPathRestore,
                                 onDeletePathBackup = vm::deletePathBackup,
                                 onSharePathBackup = { ref -> vm.exportDirectoryForShare(ref, "folder_backup") },
-                                onStartSafPathBackup = vm::startSafPathBackup,
-                                onStartSafPathRestore = vm::startSafPathRestore,
-                                onAddBookmark = vm::addFolderBookmark,
+                                onAddLocalBookmark = vm::addLocalFolderBookmark,
                                 onRemoveBookmark = vm::removeFolderBookmark,
                                 onBackupBookmark = vm::backupBookmarkedFolder,
                                 onLoadMessagePreviews = vm::loadMessagePreviews,
@@ -816,8 +821,13 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                                 onUpdateConfig = vm::updateImportConfig,
                                 onScan = vm::scanImports,
                                 onStartImport = vm::startImport,
-                                onScanSwiftSafTree = vm::scanSwiftSafTree,
-                                onInstallApkBundle = vm::installApkBundleUri
+                                onInstallApkBundle = vm::installApkBundleUri,
+                                volumes = systemState.volumes,
+                                currentBrowsePath = systemState.currentBrowsePath,
+                                parentBrowsePath = systemState.parentBrowsePath,
+                                directoryEntries = systemState.directoryEntries,
+                                onBrowseDirectory = vm::browseDirectory,
+                                onCreateDirectory = vm::createDirectory
                             )
                         }
                         ActiveSubScreen.ACTIVITY_LOG -> ActivityLogScreen(
@@ -839,9 +849,14 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                             onRefresh = vm::refreshCloud
                         )
                         ActiveSubScreen.STORAGE_LOCATION -> StorageLocationScreen(
-                            currentPath = automateState.config.backupsDir,
+                            currentPath = automateState.config.backupsDir.ifBlank { overview.backupsDirectory },
                             freeBytes = overview.freeStorageBytes,
                             volumes = systemState.volumes,
+                            currentBrowsePath = systemState.currentBrowsePath,
+                            parentBrowsePath = systemState.parentBrowsePath,
+                            directoryEntries = systemState.directoryEntries,
+                            onBrowseDirectory = vm::browseDirectory,
+                            onCreateDirectory = vm::createDirectory,
                             onBack = { popSub() },
                             onSelectPath = { path ->
                                 vm.updateEngineConfig { it.copy(backupsDir = path) }
@@ -876,6 +891,100 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                             onBack = { popSub() },
                             onCheckUpdate = vm::checkModuleUpdate,
                             onCleanVerifier = vm::cleanVerifierHealth
+                        )
+                        ActiveSubScreen.SETTINGS_APPS -> AppBackupSettingsScreen(
+                            overview = overview,
+                            config = automateState.config,
+                            presets = uiPrefs.backupPresets,
+                            onUpdateConfig = vm::updateEngineConfig,
+                            onSavePreset = vm::saveBackupPreset,
+                            onDeletePreset = vm::deleteBackupPreset,
+                            onSaveProfile = vm::saveBackupConfigProfile,
+                            onDeleteProfile = vm::deleteBackupConfigProfile,
+                            onBack = { popSub() }
+                        )
+                        ActiveSubScreen.SETTINGS_MESSAGES -> MessagesBackupSettingsScreen(
+                            includeMms = uiPrefs.messagesIncludeMms,
+                            includeRcs = uiPrefs.messagesIncludeRcs,
+                            portableJson = uiPrefs.messagesPortableJson,
+                            maxCount = uiPrefs.messagesMaxCount,
+                            encrypt = uiPrefs.messagesEncrypt,
+                            isRooted = overview.isRooted,
+                            onSave = vm::updateMessagesBackupSettings,
+                            onBack = { popSub() }
+                        )
+                        ActiveSubScreen.SETTINGS_CALL_LOGS -> CallLogsBackupSettingsScreen(
+                            maxCount = uiPrefs.callLogsMaxCount,
+                            includeBlocked = uiPrefs.callLogsIncludeBlocked,
+                            encrypt = uiPrefs.callLogsEncrypt,
+                            onSave = vm::updateCallLogsBackupSettings,
+                            onBack = { popSub() }
+                        )
+                        ActiveSubScreen.SETTINGS_FOLDERS -> FolderBackupSettingsScreen(
+                            config = automateState.config,
+                            includeHidden = uiPrefs.foldersIncludeHidden,
+                            skipCache = uiPrefs.foldersSkipCache,
+                            preserveTimestamps = uiPrefs.foldersPreserveTimestamps,
+                            encrypt = uiPrefs.foldersEncrypt,
+                            onUpdateConfig = vm::updateEngineConfig,
+                            onSave = vm::updateFolderBackupSettings,
+                            onBack = { popSub() }
+                        )
+                        ActiveSubScreen.SETTINGS_ENCRYPTION -> EncryptionSettingsScreen(
+                            isRooted = overview.isRooted,
+                            config = automateState.config,
+                            globalPassSet = automateState.globalPassSet,
+                            onUpdateConfig = vm::updateEngineConfig,
+                            onSetGlobalPassphrase = vm::setGlobalPassphrase,
+                            onGenerateKeypair = vm::generateKeypair,
+                            onBack = { popSub() }
+                        )
+                        ActiveSubScreen.SETTINGS_MANAGE_SPACE -> ManageSpaceScreen(
+                            overview = overview,
+                            config = automateState.config,
+                            susfsHintDismissed = uiPrefs.susfsHintDismissed,
+                            onDismissSusfsHint = vm::dismissSusfsHint,
+                            onRunMaintenance = vm::runMaintenance,
+                            onResetEngineData = vm::resetEngineData,
+                            onBack = { popSub() }
+                        )
+                        ActiveSubScreen.SETTINGS_HEALTH -> BackupHealthScreen(
+                            report = healthReport,
+                            isScanning = isScanningHealth,
+                            onRescan = vm::runBackupHealthScan,
+                            onActionFix = { route ->
+                                popSub()
+                                when (route) {
+                                    "backup_missing" -> handleHomeDestination(HomeDestination.APPS_UNBACKED)
+                                    "open_install_settings" -> {
+                                        runCatching {
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                                context.startActivity(
+                                                    Intent(
+                                                        android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                                        android.net.Uri.parse("package:${context.packageName}")
+                                                    )
+                                                )
+                                            }
+                                        }
+                                    }
+                                    "open_battery_settings" -> {
+                                        runCatching {
+                                            context.startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                                        }
+                                    }
+                                    "request_shizuku" -> {
+                                        if (shizukuStatus.running && !shizukuStatus.permissionGranted) vm.requestShizukuPermission()
+                                    }
+                                    "open_storage_location" -> navigate(ActiveSubScreen.STORAGE_LOCATION)
+                                    "open_cloud" -> {
+                                        clearSubs()
+                                        currentTab = 1
+                                    }
+                                    else -> Unit
+                                }
+                            },
+                            onBack = { popSub() }
                         )
                             }
                             }
@@ -997,7 +1106,12 @@ when (tab) {
                                                         state = cloudState,
                                                         isRooted = overview.isRooted,
                                                         onAddDestination = vm::addDestination,
-                                                        onAddSafCloudDestination = vm::addSafCloudDestination,
+                                                        volumes = systemState.volumes,
+                                                        currentBrowsePath = systemState.currentBrowsePath,
+                                                        parentBrowsePath = systemState.parentBrowsePath,
+                                                        directoryEntries = systemState.directoryEntries,
+                                                        onBrowseDirectory = vm::browseDirectory,
+                                                        onCreateDirectory = vm::createDirectory,
                                                         onTestDestination = vm::testDestination,
                                                         onDeleteDestination = vm::deleteDestination,
                                                         onAddRcloneRemote = vm::addRcloneRemote,
@@ -1074,6 +1188,13 @@ when (tab) {
                                                         onOpenStoragePicker = { navigate(ActiveSubScreen.STORAGE_LOCATION) },
                                                         onOpenActivityLog = { navigate(ActiveSubScreen.ACTIVITY_LOG) },
                                                         onOpenSysMount = { navigate(ActiveSubScreen.SYS_MOUNT) },
+                                                        onOpenAppsSettings = { navigate(ActiveSubScreen.SETTINGS_APPS) },
+                                                        onOpenMessagesSettings = { navigate(ActiveSubScreen.SETTINGS_MESSAGES) },
+                                                        onOpenCallLogsSettings = { navigate(ActiveSubScreen.SETTINGS_CALL_LOGS) },
+                                                        onOpenFolderSettings = { navigate(ActiveSubScreen.SETTINGS_FOLDERS) },
+                                                        onOpenEncryptionSettings = { navigate(ActiveSubScreen.SETTINGS_ENCRYPTION) },
+                                                        onOpenManageSpace = { navigate(ActiveSubScreen.SETTINGS_MANAGE_SPACE) },
+                                                        onOpenHealthCheck = { navigate(ActiveSubScreen.SETTINGS_HEALTH) },
                                                         onOpenAdvancedSettings = { navigate(ActiveSubScreen.ADVANCED_SETTINGS) },
                                                         onOpenUpdatesAbout = { navigate(ActiveSubScreen.UPDATES_ABOUT) },
                                                         onOpenMessagesBackup = {

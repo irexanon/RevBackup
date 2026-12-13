@@ -93,7 +93,7 @@ class RevDaemonImpl(
         }
         val arr = JSONArray()
         dir.listFiles()?.sortedBy { it.name }?.forEach { child ->
-            val st = RevPosixFs.stat(child)
+            val st = RevPosixFs.fastStat(child)
             arr.put(
                 JSONObject()
                     .put("name", child.name)
@@ -117,7 +117,7 @@ class RevDaemonImpl(
         var total = 0L
         fun walk(f: File, depth: Int) {
             if (depth > 32) return
-            val st = RevPosixFs.stat(f)
+            val st = RevPosixFs.fastStat(f)
             if (st.isSymlink || st.isSpecial) return
             if (st.isDir) {
                 f.listFiles()?.forEach { walk(it, depth + 1) }
@@ -191,18 +191,21 @@ class RevDaemonImpl(
             return errorJson("ERR_NOT_FOUND", "Directory does not exist: $sourceDir")
         }
         return runCatching {
+            val outFile = File(resolvedOut)
             val stats = RevArchiveEngine.packTreesToArchive(
                 sources = listOf(RevArchiveEngine.TreeSource(src, "", excludeCache, includeGlobs?.toList().orEmpty(), excludeGlobs?.toList().orEmpty())),
-                outArchiveFile = File(resolvedOut),
+                outArchiveFile = outFile,
                 passphrase = passphrase,
                 onProgress = { pct, item, done, total ->
                     runCatching { callback?.onProgress(pct, "packing", item, done, total) }
                 }
             )
+            RevPosixFs.alignMediaOwnership(outFile)
             JSONObject()
                 .put("ok", true)
                 .put("entries", stats.entriesProcessed)
                 .put("bytes", stats.bytesProcessed)
+                .put("archiveSize", outFile.length())
                 .put("encrypted", stats.encrypted)
                 .put("sha256", stats.archiveSha256)
                 .put("skippedSpecial", stats.skippedSpecial)
@@ -306,21 +309,36 @@ class RevDaemonImpl(
             }
         }
         if (sources.isEmpty()) {
-            return errorJson("ERR_NOT_FOUND", "No accessible app data directories found for $packageName")
+            return JSONObject()
+                .put("ok", false)
+                .put("empty", true)
+                .put("code", "ERR_NOT_FOUND")
+                .put("message", "No app data directory found for $packageName")
+                .toString()
         }
         return runCatching {
+            val outFile = File(resolvedOutArchive)
+            outFile.parentFile?.let { parent ->
+                if (!parent.exists()) {
+                    parent.mkdirs()
+                    RevPosixFs.alignMediaOwnership(parent)
+                }
+            }
             val stats = RevArchiveEngine.packTreesToArchive(
                 sources = sources,
-                outArchiveFile = File(resolvedOutArchive),
+                outArchiveFile = outFile,
                 passphrase = passphrase,
                 onProgress = { pct, item, done, total ->
                     runCatching { callback?.onProgress(pct, "packing-data", item, done, total) }
                 }
             )
+            RevPosixFs.alignMediaOwnership(outFile)
             JSONObject()
                 .put("ok", true)
+                .put("empty", stats.entriesProcessed == 0)
                 .put("entries", stats.entriesProcessed)
                 .put("bytes", stats.bytesProcessed)
+                .put("archiveSize", outFile.length())
                 .put("encrypted", stats.encrypted)
                 .put("sha256", stats.archiveSha256)
                 .put("skippedSpecial", stats.skippedSpecial)
@@ -586,7 +604,10 @@ class RevDaemonImpl(
         callback: IRevProgressCallback?
     ): String {
         enforceCallerAuthorized()
-        return RevDaemonSystemOps.backupSystemPhoneData(category, outArchivePath, passphrase, callback).toString()
+        val resolvedOut = resolveBypassPath(outArchivePath)
+        val res = RevDaemonSystemOps.backupSystemPhoneData(category, resolvedOut, passphrase, callback)
+        RevPosixFs.alignMediaOwnership(File(resolvedOut))
+        return res.toString()
     }
 
     override fun restoreSystemPhoneData(
@@ -596,7 +617,8 @@ class RevDaemonImpl(
         callback: IRevProgressCallback?
     ): String {
         enforceCallerAuthorized()
-        return RevDaemonSystemOps.restoreSystemPhoneData(category, archivePath, passphrase, callback).toString()
+        val resolvedIn = resolveBypassPath(archivePath)
+        return RevDaemonSystemOps.restoreSystemPhoneData(category, resolvedIn, passphrase, callback).toString()
     }
 
     override fun listSysMountEntries(): String {
@@ -639,7 +661,10 @@ class RevDaemonImpl(
         callback: IRevProgressCallback?
     ): String {
         enforceCallerAuthorized()
-        return RevDaemonSystemOps.backupAdbSubtree(adbSourcePath, outArchivePath, passphrase, callback).toString()
+        val resolvedOut = resolveBypassPath(outArchivePath)
+        val res = RevDaemonSystemOps.backupAdbSubtree(adbSourcePath, resolvedOut, passphrase, callback)
+        RevPosixFs.alignMediaOwnership(File(resolvedOut))
+        return res.toString()
     }
 
     override fun restoreAdbSubtree(
@@ -649,7 +674,8 @@ class RevDaemonImpl(
         callback: IRevProgressCallback?
     ): String {
         enforceCallerAuthorized()
-        return RevDaemonSystemOps.restoreAdbSubtree(archivePath, adbTargetPath, passphrase, callback).toString()
+        val resolvedIn = resolveBypassPath(archivePath)
+        return RevDaemonSystemOps.restoreAdbSubtree(resolvedIn, adbTargetPath, passphrase, callback).toString()
     }
 
     override fun readNotificationPolicyXml(): String {

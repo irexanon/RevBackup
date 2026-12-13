@@ -586,7 +586,7 @@ internal class RevSpecialAndPathCoordinator(
         return opid
     }
 
-    fun startPathRestore(ref: String, password: String): String {
+    fun startPathRestore(ref: String, password: String, customTargetPath: String = ""): String {
         val opid = "prest-${UUID.randomUUID().toString().take(8)}"
         val title = "Folder Restore"
         tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-restore", percent = 10))
@@ -602,9 +602,10 @@ internal class RevSpecialAndPathCoordinator(
             val engineKind = unifiedMf?.folderMeta?.engine.orEmpty().ifBlank {
                 mfObj?.optString("engine", "").orEmpty()
             }
-            val srcPath = unifiedMf?.folderMeta?.sourcePath.orEmpty().ifBlank {
+            val origSrcPath = unifiedMf?.folderMeta?.sourcePath.orEmpty().ifBlank {
                 mfObj?.optString("source_path", "").orEmpty()
             }
+            val srcPath = customTargetPath.ifBlank { origSrcPath }
             val primaryPart = unifiedMf?.parts?.firstOrNull()
             val res = when {
                 hasSafUri -> phoneDataEngine.restoreSafFolderTree(ref, null, password) { pct, phase, item ->
@@ -662,11 +663,12 @@ internal class RevSpecialAndPathCoordinator(
                     val archFile = File(ref, archName)
                     val passForUnpack = if (enc) effectivePass else ""
                     val resolvedTarget = RevPathResolver.resolvePrivilegedPath(srcPath, userId = 0, isRooted = true)
-                    val d = RevDaemonClient.unpackDirectory(env.appContext, RevDaemonClient.Backend.ROOT, archFile.absolutePath, resolvedTarget, passForUnpack)
+                    val resolvedArc = RevPathResolver.resolvePrivilegedPath(archFile.absolutePath, userId = 0, isRooted = true)
+                    val d = RevDaemonClient.unpackDirectory(env.appContext, RevDaemonClient.Backend.ROOT, resolvedArc, resolvedTarget, passForUnpack)
                     if (!d.optBoolean("ok", false)) error(d.optString("message", "RevCore folder restore failed"))
                     "Restored folder to $srcPath"
                 }
-                else -> browser.restorePathBackup(ref, effectivePass) { pct, phase, item ->
+                else -> browser.restorePathBackup(ref, effectivePass, customTargetPath) { pct, phase, item ->
                     tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-restore", percent = pct, phase = phase, item = item))
                 }
             }

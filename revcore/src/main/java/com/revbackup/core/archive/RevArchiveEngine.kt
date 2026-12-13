@@ -38,13 +38,13 @@ import java.util.zip.GZIPOutputStream
  */
 object RevArchiveEngine {
     private const val IO_BUFFER_SIZE = RevTarWire.IO_BUFFER_SIZE
-    private const val FRAME_TARGET_PLAIN_BYTES = 4L * 1024L * 1024L
+    private const val FRAME_TARGET_PLAIN_BYTES = 8L * 1024L * 1024L
     private const val ZSTD_SKIPPABLE_MAGIC = 0x184D2A5D
     private val INDEX_FOOTER_MAGIC = byteArrayOf('R'.code.toByte(), 'V'.code.toByte(), 'A'.code.toByte(), 'I'.code.toByte(), 'D'.code.toByte(), 'X'.code.toByte(), '0'.code.toByte(), '1'.code.toByte())
     private val DEFAULT_CACHE_DIR_NAMES = setOf("cache", "code_cache", "no_backup")
     private val INCOMPRESSIBLE_EXTENSIONS = setOf(
         "jpg", "jpeg", "png", "webp", "mp4", "mkv", "zip", "apk",
-        "gz", "zst", "mp3", "aac", "ogg", "m4a", "flac", "mov", "avi", "7z", "rar", "xz", "br"
+        "gz", "zst", "lz4", "mp3", "aac", "ogg", "opus", "m4a", "flac", "mov", "avi", "webm", "heic", "avif", "7z", "rar", "xz", "br", "jar", "obb", "woff2", "pdf"
     )
     private val ZERO_BUF = ByteArray(IO_BUFFER_SIZE)
 
@@ -147,7 +147,7 @@ object RevArchiveEngine {
         sources: List<TreeSource>,
         outArchiveFile: File,
         passphrase: String = "",
-        zstdLevel: Int = 3,
+        zstdLevel: Int = 1,
         zstdWorkers: Int = defaultZstdWorkers(),
         tempDir: File? = null,
         codec: String = "",
@@ -236,7 +236,8 @@ object RevArchiveEngine {
                                         st.size >= 16L * 1024L &&
                                         isIncompressibleExtension(file.name)
 
-                                    val sparseExtents = if (file != null && st.kind == RevPosixFs.PosixFileKind.REGULAR) {
+                                    val maybeSparse = st.size >= 64L * 1024L && (st.stBlocks < 0L || (st.stBlocks * 512L) < st.size)
+                                    val sparseExtents = if (file != null && st.kind == RevPosixFs.PosixFileKind.REGULAR && maybeSparse) {
                                         RevPosixFs.detectSparseDataExtents(file)
                                     } else null
                                     if (sparseExtents != null) sparseHolesDetected++
@@ -342,7 +343,8 @@ object RevArchiveEngine {
                                     isCancelled = isCancelled,
                                     onEntry = { entryPath, st, file ->
                                         entries++
-                                        val sparseExtents = if (file != null && st.kind == RevPosixFs.PosixFileKind.REGULAR) {
+                                        val maybeSparse = st.size >= 64L * 1024L && (st.stBlocks < 0L || (st.stBlocks * 512L) < st.size)
+                                        val sparseExtents = if (file != null && st.kind == RevPosixFs.PosixFileKind.REGULAR && maybeSparse) {
                                             RevPosixFs.detectSparseDataExtents(file)
                                         } else null
                                         if (sparseExtents != null) sparseHolesDetected++
@@ -380,6 +382,7 @@ object RevArchiveEngine {
                 tmpOutFile.copyTo(outArchiveFile, overwrite = true)
                 tmpOutFile.delete()
             }
+            RevPosixFs.alignMediaOwnership(outArchiveFile)
             val shaHex = shaDigest.digest().joinToString("") { "%02x".format(it) }
             succeeded = true
             onProgress(100, outArchiveFile.name, bytesDone, bytesDone)
@@ -848,6 +851,8 @@ object RevArchiveEngine {
             for (target in targets) {
                 if (target.targetUid > 0 && target.targetGid > 0) {
                     RevPosixFs.chownRecursive(target.targetDir, target.targetUid, target.targetGid, target.cacheGid)
+                } else {
+                    RevPosixFs.alignMediaOwnershipRecursive(target.targetDir)
                 }
                 if (target.restoreSelinux) {
                     selinuxDirs.add(target.targetDir)
@@ -1099,6 +1104,9 @@ object RevArchiveEngine {
                 if (src.includeGlobs.isNotEmpty() &&
                     src.includeGlobs.none { RevSecurityGuards.matchesGlob(relPath, it) }
                 ) {
+                    continue
+                }
+                if (st.kind == RevPosixFs.PosixFileKind.REGULAR && (!child.exists() || !child.canRead())) {
                     continue
                 }
                 onEntry(entryPath, st, if (st.kind == RevPosixFs.PosixFileKind.REGULAR) child else null)

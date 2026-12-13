@@ -36,6 +36,11 @@ fun StorageLocationScreen(
     currentPath: String,
     freeBytes: Long,
     volumes: List<StorageVolumeInfo>,
+    currentBrowsePath: String = "/storage/emulated/0",
+    parentBrowsePath: String? = null,
+    directoryEntries: List<DirectoryEntry> = emptyList(),
+    onBrowseDirectory: (String) -> Unit = {},
+    onCreateDirectory: (String) -> Unit = {},
     onBack: () -> Unit,
     onSelectPath: (String) -> Unit
 ) {
@@ -232,29 +237,21 @@ fun StorageLocationScreen(
     }
 
     if (showCustomDialog) {
-        AlertDialog(
-            onDismissRequest = { showCustomDialog = false },
-            title = { Text("Custom save folder") },
-            text = {
-                OutlinedTextField(
-                    value = customPathInput,
-                    onValueChange = { customPathInput = it },
-                    label = { Text("Folder path") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
+        RevNativeFolderPickerDialog(
+            title = "Choose save folder",
+            confirmLabel = "Use this folder",
+            initialPath = selectedPath.takeIf { it.startsWith("/") },
+            volumes = volumes,
+            currentPath = currentBrowsePath,
+            parentPath = parentBrowsePath,
+            entries = directoryEntries,
+            onBrowse = onBrowseDirectory,
+            onCreateDir = onCreateDirectory,
+            onConfirm = { pickedPath ->
+                selectedPath = pickedPath.trim()
+                showCustomDialog = false
             },
-            confirmButton = {
-                Button(
-                    enabled = customPathInput.isNotBlank(),
-                    onClick = {
-                        selectedPath = customPathInput.trim()
-                        showCustomDialog = false
-                    }
-                ) { Text("Select") }
-            },
-            dismissButton = { TextButton(onClick = { showCustomDialog = false }) { Text("Cancel") } }
+            onDismiss = { showCustomDialog = false }
         )
     }
 }

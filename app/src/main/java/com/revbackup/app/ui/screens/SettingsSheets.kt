@@ -3,6 +3,8 @@ package com.revbackup.app.ui.screens
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -26,9 +28,8 @@ import com.revbackup.app.ui.components.*
 import com.revbackup.app.ui.theme.LocalVaultColors
 import com.revbackup.app.ui.theme.MonoFontFamily
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AppBackupRulesSheet(
+fun AppBackupSettingsScreen(
     overview: EnvironmentOverview,
     config: AppEngineConfig,
     presets: List<BackupPreset>,
@@ -37,15 +38,19 @@ fun AppBackupRulesSheet(
     onDeletePreset: (String) -> Unit,
     onSaveProfile: (BackupConfigProfile) -> Unit = {},
     onDeleteProfile: (String) -> Unit = {},
-    onOpenSpoofPkgDialog: () -> Unit,
-    onDismiss: () -> Unit
+    onBack: () -> Unit
 ) {
+    BackHandler(onBack = onBack)
+    val cs = MaterialTheme.colorScheme
     val vault = LocalVaultColors.current
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     var newPresetName by remember { mutableStateOf("") }
     var newPresetItems by remember { mutableStateOf(setOf("apk", "data", "permissions")) }
     var newProfileName by remember { mutableStateOf("") }
     // (name, delete action) awaiting confirmation
     var pendingDelete by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    var showSpoofPkgDialog by remember { mutableStateOf(false) }
+    val onOpenSpoofPkgDialog: () -> Unit = { showSpoofPkgDialog = true }
 
     pendingDelete?.let { (name, delete) ->
         DestructiveConfirmDialog(
@@ -60,28 +65,59 @@ fun AppBackupRulesSheet(
         )
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-    ) {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 640.dp)
-                .padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("App backups & rules", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    Text(
-                        "Default mode, compression, presets, retention & restore behavior",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+    if (showSpoofPkgDialog) {
+        var spoofPkg by remember(config.spoofInstallerPkg) { mutableStateOf(config.spoofInstallerPkg) }
+        AlertDialog(
+            onDismissRequest = { showSpoofPkgDialog = false },
+            title = { Text("Installer package ID") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("com.android.vending" to "Play Store", "com.aurora.store" to "Aurora Store").forEach { (pkg, lbl) ->
+                            item { FilterChip(selected = spoofPkg == pkg, onClick = { spoofPkg = pkg }, label = { Text(lbl) }) }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = spoofPkg,
+                        onValueChange = { spoofPkg = it },
+                        label = { Text("Package ID") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
-            }
+            },
+            confirmButton = {
+                Button(
+                    enabled = spoofPkg.isNotBlank(),
+                    onClick = {
+                        onUpdateConfig { it.copy(spoofInstallerPkg = spoofPkg.trim()) }
+                        showSpoofPkgDialog = false
+                    }
+                ) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { showSpoofPkgDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    Scaffold(
+        containerColor = cs.surface,
+        topBar = {
+            SubScreenTopBar(
+                title = "Apps backups",
+                subtitle = "Defaults, compression, presets & retention",
+                onBack = onBack
+            )
+        }
+    ) { pad ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(pad)
+                .testTag("settings_apps_screen"),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = navBottom + 28.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
 
             // Default Backup Mode (RevCore parity)
             item {
@@ -451,121 +487,242 @@ fun AppBackupRulesSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun EncryptionStrategySheet(
+fun EncryptionSettingsScreen(
     isRooted: Boolean,
     config: AppEngineConfig,
     globalPassSet: Boolean,
     onUpdateConfig: ((AppEngineConfig) -> AppEngineConfig) -> Unit,
-    onOpenPassphraseDialog: () -> Unit,
+    onSetGlobalPassphrase: (String) -> Unit,
     onGenerateKeypair: () -> Unit,
-    onDismiss: () -> Unit
+    onBack: () -> Unit
 ) {
+    BackHandler(onBack = onBack)
+    val cs = MaterialTheme.colorScheme
     val vault = LocalVaultColors.current
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text("Encryption & password strategy", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            Text(
-                "Uses standard portable age / AES-256-GCM encryption so archives can also be decrypted on desktop.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    var showGlobalPassDialog by remember { mutableStateOf(false) }
 
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                if (isRooted) {
+    if (showGlobalPassDialog) {
+        var newPass by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showGlobalPassDialog = false },
+            title = { Text("Master default passphrase") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = if (globalPassSet) "Replace or clear your saved master passphrase." else "Automatically encrypts and unlocks backups when no per-app passphrase is set.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant
+                    )
+                    SecretTextField(value = newPass, onValueChange = { newPass = it }, label = "Master passphrase")
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (globalPassSet) {
+                        TextButton(onClick = {
+                            onSetGlobalPassphrase("")
+                            showGlobalPassDialog = false
+                        }) { Text("Clear", color = vault.danger) }
+                    }
+                    Button(
+                        enabled = newPass.isNotBlank(),
+                        onClick = {
+                            onSetGlobalPassphrase(newPass)
+                            showGlobalPassDialog = false
+                        }
+                    ) { Text("Save") }
+                }
+            },
+            dismissButton = { TextButton(onClick = { showGlobalPassDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    Scaffold(
+        containerColor = cs.surface,
+        topBar = {
+            SubScreenTopBar(
+                title = "Default backup password",
+                subtitle = "Portable age / AES-256-GCM encryption",
+                onBack = onBack
+            )
+        }
+    ) { pad ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(pad)
+                .testTag("settings_encryption_screen"),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = navBottom + 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            item {
+                VaultCard(contentPadding = PaddingValues(16.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = cs.primary)
+                        Text(
+                            text = "Uses standard portable age / AES-256-GCM encryption so archives can also be decrypted on desktop.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    if (isRooted) {
+                        ConnectedGroupItem(
+                            title = "Encrypt app data by default",
+                            subtitle = "Protect /data/data & databases before writing",
+                            icon = Icons.Rounded.EnhancedEncryption,
+                            iconBg = vault.verifiedContainer,
+                            iconTint = vault.onVerifiedContainer,
+                            position = ConnectedGroupPosition.TOP,
+                            trailing = {
+                                RevBackupSwitch(
+                                    checked = config.encryptDataDefault,
+                                    onCheckedChange = { v -> onUpdateConfig { it.copy(encryptDataDefault = v) } }
+                                )
+                            }
+                        )
+                    }
                     ConnectedGroupItem(
-                        title = "Encrypt app data by default",
-                        subtitle = "Protect /data/data & databases before writing",
-                        icon = Icons.Rounded.EnhancedEncryption,
-                        iconBg = vault.verifiedContainer,
-                        iconTint = vault.onVerifiedContainer,
-                        position = ConnectedGroupPosition.TOP,
+                        title = "Encrypt APK packages by default",
+                        subtitle = "Encrypt base and split APK archives too",
+                        icon = Icons.Rounded.Lock,
+                        iconBg = cs.primaryContainer,
+                        iconTint = cs.onPrimaryContainer,
+                        position = if (isRooted) ConnectedGroupPosition.MIDDLE else ConnectedGroupPosition.TOP,
                         trailing = {
                             RevBackupSwitch(
-                                checked = config.encryptDataDefault,
-                                onCheckedChange = { v -> onUpdateConfig { it.copy(encryptDataDefault = v) } }
+                                checked = config.encryptApkDefault,
+                                onCheckedChange = { v -> onUpdateConfig { it.copy(encryptApkDefault = v) } }
                             )
                         }
                     )
+                    ConnectedGroupItem(
+                        title = "Master default passphrase",
+                        subtitle = if (globalPassSet) "Saved securely on device · Tap to change or clear" else "Optional: encrypt/unlock automatically without retyping",
+                        icon = Icons.Rounded.Password,
+                        iconBg = vault.warningContainer,
+                        iconTint = vault.onWarningContainer,
+                        position = ConnectedGroupPosition.MIDDLE,
+                        onClick = { showGlobalPassDialog = true }
+                    )
+                    ConnectedGroupItem(
+                        title = "Device age keypair",
+                        subtitle = if (config.hasAgeKeypair) config.agePublicKey.take(36) + "…" else "Generate portable X25519 age keypair",
+                        icon = Icons.Rounded.VpnKey,
+                        iconBg = cs.secondaryContainer,
+                        iconTint = cs.onSecondaryContainer,
+                        position = ConnectedGroupPosition.BOTTOM,
+                        onClick = onGenerateKeypair
+                    )
                 }
-                ConnectedGroupItem(
-                    title = "Encrypt APK packages by default",
-                    subtitle = "Encrypt base and split APK archives too",
-                    icon = Icons.Rounded.Lock,
-                    iconBg = MaterialTheme.colorScheme.primaryContainer,
-                    iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    position = if (isRooted) ConnectedGroupPosition.MIDDLE else ConnectedGroupPosition.TOP,
-                    trailing = {
-                        RevBackupSwitch(
-                            checked = config.encryptApkDefault,
-                            onCheckedChange = { v -> onUpdateConfig { it.copy(encryptApkDefault = v) } }
-                        )
-                    }
-                )
-                ConnectedGroupItem(
-                    title = "Master default passphrase",
-                    subtitle = if (globalPassSet) "Saved securely on device · Tap to change or clear" else "Optional: encrypt/unlock automatically without retyping",
-                    icon = Icons.Rounded.Password,
-                    iconBg = vault.warningContainer,
-                    iconTint = vault.onWarningContainer,
-                    position = ConnectedGroupPosition.MIDDLE,
-                    onClick = onOpenPassphraseDialog
-                )
-                ConnectedGroupItem(
-                    title = "Device age keypair",
-                    subtitle = if (config.hasAgeKeypair) config.agePublicKey.take(36) + "…" else "Generate portable X25519 age keypair",
-                    icon = Icons.Rounded.VpnKey,
-                    iconBg = MaterialTheme.colorScheme.secondaryContainer,
-                    iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
-                    position = ConnectedGroupPosition.BOTTOM,
-                    onClick = onGenerateKeypair
-                )
             }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ManageSpaceSheet(
+fun ManageSpaceScreen(
     overview: EnvironmentOverview,
     config: AppEngineConfig,
     susfsHintDismissed: Boolean,
     onDismissSusfsHint: () -> Unit,
     onRunMaintenance: (String) -> Unit,
-    onWipeCredentials: () -> Unit,
-    onResetData: () -> Unit,
-    onDismiss: () -> Unit
+    onResetEngineData: (Boolean, Boolean) -> Unit,
+    onBack: () -> Unit
 ) {
+    BackHandler(onBack = onBack)
+    val cs = MaterialTheme.colorScheme
     val vault = LocalVaultColors.current
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val total = overview.totalStorageBytes.coerceAtLeast(1L)
     val used = (overview.totalStorageBytes - overview.freeStorageBytes).coerceAtLeast(0L)
     val usedPct = ((used.toDouble() / total.toDouble()) * 100).toInt().coerceIn(0, 100)
+    var confirmWipeCreds by remember { mutableStateOf(false) }
+    var showResetDataDialog by remember { mutableStateOf(false) }
+    val onWipeCredentials: () -> Unit = { confirmWipeCreds = true }
+    val onResetData: () -> Unit = { showResetDataDialog = true }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-    ) {
+    if (confirmWipeCreds) {
+        DestructiveConfirmDialog(
+            title = "Wipe saved passwords?",
+            message = "Removes saved cloud passwords and your device encryption key. Existing backups and schedules are kept.",
+            confirmLabel = "Wipe",
+            onConfirm = { onRunMaintenance("wipe-credentials"); confirmWipeCreds = false },
+            onDismiss = { confirmWipeCreds = false }
+        )
+    }
+
+    if (showResetDataDialog) {
+        var resetConfig by remember { mutableStateOf(true) }
+        var resetBackups by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { showResetDataDialog = false },
+            title = { Text("Reset RevBackup data") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { resetConfig = !resetConfig },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Reset preferences, schedules & remotes", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        Checkbox(checked = resetConfig, onCheckedChange = { resetConfig = it })
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { resetBackups = !resetBackups },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Delete all local backups", style = MaterialTheme.typography.bodySmall, color = vault.danger, modifier = Modifier.weight(1f))
+                        Checkbox(checked = resetBackups, onCheckedChange = { resetBackups = it })
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = resetConfig || resetBackups,
+                    colors = ButtonDefaults.buttonColors(containerColor = vault.danger),
+                    onClick = {
+                        onResetEngineData(resetConfig, resetBackups)
+                        showResetDataDialog = false
+                    }
+                ) { Text("Reset") }
+            },
+            dismissButton = { TextButton(onClick = { showResetDataDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    Scaffold(
+        containerColor = cs.surface,
+        topBar = {
+            SubScreenTopBar(
+                title = "Manage space",
+                subtitle = "Storage usage, cleanup & vault reset",
+                onBack = onBack
+            )
+        }
+    ) { pad ->
         Column(
             modifier = Modifier
-                .fillMaxWidth()
+                .fillMaxSize()
+                .padding(pad)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 32.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = navBottom + 28.dp)
+                .testTag("settings_manage_space_screen"),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text("Manage backup space", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
 
             VaultCard(contentPadding = PaddingValues(16.dp)) {
                 Row(
@@ -655,9 +812,8 @@ fun ManageSpaceSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MessagesBackupSettingsSheet(
+fun MessagesBackupSettingsScreen(
     includeMms: Boolean,
     includeRcs: Boolean,
     portableJson: Boolean,
@@ -665,9 +821,12 @@ fun MessagesBackupSettingsSheet(
     encrypt: Boolean,
     isRooted: Boolean,
     onSave: (includeMms: Boolean, includeRcs: Boolean, portableJson: Boolean, maxCount: Int, encrypt: Boolean) -> Unit,
-    onDismiss: () -> Unit
+    onBack: () -> Unit
 ) {
+    BackHandler(onBack = onBack)
+    val cs = MaterialTheme.colorScheme
     val vault = LocalVaultColors.current
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     var mms by remember(includeMms) { mutableStateOf(includeMms) }
     var rcs by remember(includeRcs) { mutableStateOf(includeRcs) }
     var json by remember(portableJson) { mutableStateOf(portableJson) }
@@ -676,32 +835,24 @@ fun MessagesBackupSettingsSheet(
 
     fun persist() = onSave(mms, rcs, json, limit, enc)
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-    ) {
+    Scaffold(
+        containerColor = cs.surface,
+        topBar = {
+            SubScreenTopBar(
+                title = "Messages backups",
+                subtitle = "SMS/MMS/RCS payload, retention & encryption",
+                onBack = onBack
+            )
+        }
+    ) { pad ->
         LazyColumn(
             modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 620.dp)
-                .padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(bottom = 32.dp),
+                .fillMaxSize()
+                .padding(pad)
+                .testTag("settings_messages_screen"),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = navBottom + 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "Messages backup settings",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "Configure SMS/MMS/RCS payload, message retention limits & encryption",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
 
             if (!isRooted) {
                 item {
@@ -801,48 +952,42 @@ fun MessagesBackupSettingsSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CallLogsBackupSettingsSheet(
+fun CallLogsBackupSettingsScreen(
     maxCount: Int,
     includeBlocked: Boolean,
     encrypt: Boolean,
     onSave: (maxCount: Int, includeBlocked: Boolean, encrypt: Boolean) -> Unit,
-    onDismiss: () -> Unit
+    onBack: () -> Unit
 ) {
+    BackHandler(onBack = onBack)
+    val cs = MaterialTheme.colorScheme
     val vault = LocalVaultColors.current
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     var limit by remember(maxCount) { mutableStateOf(maxCount) }
     var blocked by remember(includeBlocked) { mutableStateOf(includeBlocked) }
     var enc by remember(encrypt) { mutableStateOf(encrypt) }
 
     fun persist() = onSave(limit, blocked, enc)
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-    ) {
+    Scaffold(
+        containerColor = cs.surface,
+        topBar = {
+            SubScreenTopBar(
+                title = "Call logs backups",
+                subtitle = "Retention limits, blocked calls & encryption",
+                onBack = onBack
+            )
+        }
+    ) { pad ->
         LazyColumn(
             modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 560.dp)
-                .padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(bottom = 32.dp),
+                .fillMaxSize()
+                .padding(pad)
+                .testTag("settings_call_logs_screen"),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = navBottom + 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "Call logs backup settings",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "Configure call history entry limits, blocked numbers & encryption",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
 
             item {
                 VaultCard(contentPadding = PaddingValues(16.dp)) {
@@ -898,9 +1043,8 @@ fun CallLogsBackupSettingsSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun FolderBackupSettingsSheet(
+fun FolderBackupSettingsScreen(
     config: AppEngineConfig,
     includeHidden: Boolean,
     skipCache: Boolean,
@@ -908,9 +1052,12 @@ fun FolderBackupSettingsSheet(
     encrypt: Boolean,
     onUpdateConfig: ((AppEngineConfig) -> AppEngineConfig) -> Unit,
     onSave: (includeHidden: Boolean, skipCache: Boolean, preserveTimestamps: Boolean, encrypt: Boolean) -> Unit,
-    onDismiss: () -> Unit
+    onBack: () -> Unit
 ) {
+    BackHandler(onBack = onBack)
+    val cs = MaterialTheme.colorScheme
     val vault = LocalVaultColors.current
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     var hidden by remember(includeHidden) { mutableStateOf(includeHidden) }
     var noCache by remember(skipCache) { mutableStateOf(skipCache) }
     var keepTs by remember(preserveTimestamps) { mutableStateOf(preserveTimestamps) }
@@ -918,32 +1065,24 @@ fun FolderBackupSettingsSheet(
 
     fun persist() = onSave(hidden, noCache, keepTs, enc)
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-    ) {
+    Scaffold(
+        containerColor = cs.surface,
+        topBar = {
+            SubScreenTopBar(
+                title = "Folder backups",
+                subtitle = "Compression, dotfiles, cache & encryption",
+                onBack = onBack
+            )
+        }
+    ) { pad ->
         LazyColumn(
             modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 620.dp)
-                .padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(bottom = 32.dp),
+                .fillMaxSize()
+                .padding(pad)
+                .testTag("settings_folders_screen"),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = navBottom + 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "Folder backup settings",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "Default compression, dotfiles, cache exclusion & encryption for custom folders",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
 
             item {
                 VaultCard(contentPadding = PaddingValues(16.dp)) {

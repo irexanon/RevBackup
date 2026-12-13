@@ -73,8 +73,13 @@ fun MigrateScreen(
     onUpdateConfig: (ImportSourceType, String) -> Unit,
     onScan: () -> Unit,
     onStartImport: (ImportCandidate, String, Boolean) -> Unit,
-    onScanSwiftSafTree: (Uri) -> Unit = {},
-    onInstallApkBundle: (Uri) -> Unit = {}
+    onInstallApkBundle: (Uri) -> Unit = {},
+    volumes: List<StorageVolumeInfo> = emptyList(),
+    currentBrowsePath: String = "/storage/emulated/0",
+    parentBrowsePath: String? = null,
+    directoryEntries: List<DirectoryEntry> = emptyList(),
+    onBrowseDirectory: (String) -> Unit = {},
+    onCreateDirectory: (String) -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
     val cs = MaterialTheme.colorScheme
@@ -89,14 +94,7 @@ fun MigrateScreen(
     var includeSsaid by remember { mutableStateOf(false) }
     var showBatchRestoreConfirm by remember { mutableStateOf(false) }
 
-    val swiftSafPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocumentTree()
-    ) { uri ->
-        if (uri != null) {
-            onUpdateConfig(ImportSourceType.SWIFT_BACKUP, uri.toString())
-            onScanSwiftSafTree(uri)
-        }
-    }
+    var showNativeFolderPicker by remember { mutableStateOf(false) }
 
     val apkBundlePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -669,18 +667,18 @@ fun MigrateScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = cs.onSurfaceVariant
                                 )
-                                FilledTonalButton(
-                                    onClick = { swiftSafPicker.launch(null) },
-                                    shape = CircleShape,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(46.dp)
-                                        .testTag("swift_saf_pick_button")
-                                ) {
-                                    Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Pick SwiftBackup folder (Android Files)", fontWeight = FontWeight.SemiBold)
-                                }
+                            }
+                            FilledTonalButton(
+                                onClick = { showNativeFolderPicker = true },
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(46.dp)
+                                    .testTag("import_browse_folder_button")
+                            ) {
+                                Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Browse ${source.label} folder", fontWeight = FontWeight.SemiBold)
                             }
                             OutlinedTextField(
                                 value = scanPath,
@@ -733,7 +731,7 @@ fun MigrateScreen(
                                 icon = Icons.Rounded.MoveUp,
                                 title = "Ready to scan",
                                 subtitle = if (activeTab == RestoreTabSource.SWIFT) {
-                                    "Pick your SwiftBackup folder via Files above or enter its path and tap Scan folder path."
+                                    "Tap Browse above to select your SwiftBackup folder or enter its path and tap Scan folder path."
                                 } else {
                                     "Point to your ${source.label} folder and tap Scan folder path."
                                 }
@@ -829,6 +827,26 @@ fun MigrateScreen(
             dismissButton = {
                 TextButton(onClick = { showBatchRestoreConfirm = false }) { Text("Cancel") }
             }
+        )
+    }
+
+    if (showNativeFolderPicker) {
+        RevNativeFolderPickerDialog(
+            title = "Select ${source.label} folder",
+            confirmLabel = "Scan this folder",
+            initialPath = scanPath.takeIf { it.startsWith("/") },
+            volumes = volumes,
+            currentPath = currentBrowsePath,
+            parentPath = parentBrowsePath,
+            entries = directoryEntries,
+            onBrowse = onBrowseDirectory,
+            onCreateDir = onCreateDirectory,
+            onConfirm = { pickedPath ->
+                showNativeFolderPicker = false
+                onUpdateConfig(source, pickedPath)
+                onScan()
+            },
+            onDismiss = { showNativeFolderPicker = false }
         )
     }
 }

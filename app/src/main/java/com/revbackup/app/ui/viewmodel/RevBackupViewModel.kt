@@ -948,8 +948,8 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         _showOpProgressOverlay.value = true
     }
 
-    fun startPathRestore(ref: String, password: String) {
-        safeLaunch { engine.startRestore(EngineRestoreRequest.LocalPath(ref, password)) }
+    fun startPathRestore(ref: String, password: String, customTargetPath: String = "") {
+        safeLaunch { engine.startRestore(EngineRestoreRequest.LocalPath(ref, password, customTargetPath)) }
         _showOpProgressOverlay.value = true
     }
 
@@ -1024,12 +1024,33 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun backupBookmarkedFolder(bookmark: FolderBookmark, password: String) {
+    fun addLocalFolderBookmark(path: String) {
+        val clean = path.trim().trimEnd('/').ifBlank { return }
+        val displayName = clean.substringAfterLast('/').ifBlank { "Storage" }
+        val entry = FolderBookmark(
+            id = "bm_${System.currentTimeMillis()}",
+            name = displayName,
+            uriOrPath = clean,
+            isSafUri = false,
+            addedAt = RevFormatters.nowIso()
+        )
+        safeLaunch {
+            val current = uiPreferences.value.folderBookmarks
+            if (current.none { it.uriOrPath.trimEnd('/') == clean }) {
+                prefsRepo.saveFolderBookmarks(current + entry)
+                engine.emitMessage("Added folder '$displayName'")
+            } else {
+                engine.emitMessage("Folder '$displayName' is already added")
+            }
+        }
+    }
+
+    fun backupBookmarkedFolder(bookmark: FolderBookmark, password: String, mode: String = "incremental") {
         if (bookmark.isSafUri) {
             safeLaunch { engine.startBackup(EngineBackupRequest.SafTree(Uri.parse(bookmark.uriOrPath), password)) }
             _showOpProgressOverlay.value = true
         } else {
-            startPathBackup(bookmark.uriOrPath, "zstd:10", password)
+            startPathBackup(bookmark.uriOrPath, "zstd:1", password, mode)
         }
     }
 

@@ -163,8 +163,8 @@ internal fun GoogleDriveSetupSheet(
 
             // Option 3: Cloud Folder via Android Files (Zero-Root!)
             ConnectedGroupItem(
-                title = "Pick a Google Drive Folder (No root)",
-                subtitle = "Select your Google Drive folder in the Android Files picker",
+                title = "Pick a Synced / OTG Folder (Direct)",
+                subtitle = "Browse directly to a local, SD card, USB OTG, or synced folder",
                 icon = Icons.Rounded.FolderShared,
                 iconBg = vault.verifiedContainer,
                 iconTint = vault.onVerifiedContainer,

@@ -134,14 +134,12 @@ fun SystemToolHostScreen(
     onBrowseDirectory: (String) -> Unit,
     onCreateDirectory: (String) -> Unit,
     onStartPathBackup: (String, String, String, String) -> Unit,
-    onStartPathRestore: (String, String) -> Unit,
+    onStartPathRestore: (String, String, String) -> Unit,
     onDeletePathBackup: (String) -> Unit = {},
     onSharePathBackup: (String) -> Unit = {},
-    onStartSafPathBackup: (Uri, String) -> Unit = { _, _ -> },
-    onStartSafPathRestore: (String, Uri?, String) -> Unit = { _, _, _ -> },
-    onAddBookmark: (Uri) -> Unit = {},
+    onAddLocalBookmark: (String) -> Unit = {},
     onRemoveBookmark: (String) -> Unit = {},
-    onBackupBookmark: (FolderBookmark, String) -> Unit = { _, _ -> },
+    onBackupBookmark: (FolderBookmark, String, String) -> Unit = { _, _, _ -> },
     onLoadMessagePreviews: () -> Unit = {},
     onLoadCallLogPreviews: () -> Unit = {},
     onLoadWifiNetworks: () -> Unit = {},
@@ -201,9 +199,7 @@ fun SystemToolHostScreen(
             onStartRestore = onStartPathRestore,
             onDeleteBackup = onDeletePathBackup,
             onShareBackup = onSharePathBackup,
-            onStartSafBackup = onStartSafPathBackup,
-            onStartSafRestore = onStartSafPathRestore,
-            onAddBookmark = onAddBookmark,
+            onAddLocalBookmark = onAddLocalBookmark,
             onRemoveBookmark = onRemoveBookmark,
             onBackupBookmark = onBackupBookmark
         )
@@ -1457,7 +1453,7 @@ private fun SpecialDataScreen(
                         val pick = wallpaperPickUri
                         showBackupOptionsDialog = false
                         runWithPermissions(cats) {
-                            onStartBackup(cats, "zstd:10", passphrase, if (showPortableJsonOption) portableJson else false, pick)
+                            onStartBackup(cats, "zstd:1", passphrase, if (showPortableJsonOption) portableJson else false, pick)
                         }
                     }
                 ) { Text("Start Backup") }

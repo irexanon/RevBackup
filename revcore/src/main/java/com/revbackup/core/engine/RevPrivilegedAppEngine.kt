@@ -24,6 +24,8 @@ import com.revbackup.core.security.RevSecurityGuards
 import com.revbackup.core.store.*
 import com.revbackup.core.system.RevSystemManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -170,8 +172,13 @@ class RevPrivilegedAppEngine(
             return@withContext Result.success(baseDry)
         }
 
-        val baseResult = appEngine.backupAppApk(app, request, sealMetadata = false) { pct, phase, item ->
-            onProgress((pct * 55) / 100, phase, item)
+        val baseResult = appEngine.backupAppApk(
+            app = app,
+            request = request,
+            sealMetadata = false,
+            skipExternalParts = true
+        ) { pct, phase, item ->
+            onProgress((pct * 45) / 100, phase, item)
         }
         val baseRecord = baseResult.getOrElse { return@withContext Result.failure(it) }
 
@@ -179,7 +186,7 @@ class RevPrivilegedAppEngine(
             val backupDir = File(baseRecord.ref)
             val existingUnified = unified.inspectBackup(baseRecord.ref, effectivePass)
             val manifestFile = File(backupDir, "manifest.json")
-            val rawManifest = JSONObject(manifestFile.readText())
+            val rawManifest = runCatching { JSONObject(manifestFile.readText()) }.getOrDefault(JSONObject())
             val partsList = (existingUnified?.parts ?: emptyList()).toMutableList()
             val itemsMeta = rawManifest.optJSONArray("items_meta") ?: JSONArray()
             val existingTypes = partsList.filter { it.status == PartStatus.SUCCESS }.map { it.partId }.toMutableSet()
@@ -399,9 +406,14 @@ class RevPrivilegedAppEngine(
 
                     BackupMode.FULL -> {
                         val t0 = System.currentTimeMillis()
-                        val ceBytesEst = if (cePath.isNotBlank()) RevDaemonClient.measurePathBytes(context, backend, cePath) else 0L
-                        val deBytesEst = if (dePath.isNotBlank()) RevDaemonClient.measurePathBytes(context, backend, dePath) else 0L
-                        val spaceCheck = store.checkFreeSpaceBytes(ceBytesEst + deBytesEst)
+                        val freeNow = store.getStorageStats().first
+                        val spaceCheck = if (freeNow > 2L * 1024L * 1024L * 1024L || freeNow <= 0L) {
+                            Result.success(freeNow)
+                        } else {
+                            val ceBytesEst = if (cePath.isNotBlank()) RevDaemonClient.measurePathBytes(context, backend, cePath) else 0L
+                            val deBytesEst = if (dePath.isNotBlank()) RevDaemonClient.measurePathBytes(context, backend, dePath) else 0L
+                            store.checkFreeSpaceBytes(ceBytesEst + deBytesEst)
+                        }
                         if (spaceCheck.isFailure) {
                             val errMsg = spaceCheck.exceptionOrNull()?.message ?: "ERR_LOW_SPACE: Low free space"
                             val dt = System.currentTimeMillis() - t0
@@ -428,14 +440,19 @@ class RevPrivilegedAppEngine(
                             includeGlobs = includeGlobs,
                             excludeGlobs = excludeGlobs
                         ) { pct, _, item, _, _ ->
-                            onProgress(62 + (pct * 28) / 100, "archiving-data", item)
+                            onProgress(50 + (pct * 35) / 100, "archiving-data", item)
                         }
                         val dt = System.currentTimeMillis() - t0
+                        val daemonArchiveSize = daemonRes.optLong("archiveSize", -1L).let {
+                            if (it > 0L) it else if (dataArchiveFile.exists()) dataArchiveFile.length() else 0L
+                        }
 
-                        if (daemonRes.optBoolean("ok", false) && dataArchiveFile.exists()) {
-                            val dataSize = dataArchiveFile.length()
+                        if (daemonRes.optBoolean("ok", false) && daemonArchiveSize > 0L) {
+                            val dataSize = daemonArchiveSize
                             totalSize += dataSize
-                            val dataSha = daemonRes.optString("sha256", "").ifBlank { sha256OfFile(dataArchiveFile) }
+                            val dataSha = daemonRes.optString("sha256", "").ifBlank {
+                                if (dataArchiveFile.exists()) sha256OfFile(dataArchiveFile) else ""
+                            }
                             if (BackupItemType.DATA in request.items && "data" !in existingTypes) {
                                 recordPart(
                                     UnifiedBackupPart(
@@ -463,14 +480,20 @@ class RevPrivilegedAppEngine(
                                 )
                             }
                         } else {
-                            dataArchiveFile.delete()
-                            val errMsg = daemonRes.optString("message", "App data backup failed; APK-only backup kept")
+                            runCatching { dataArchiveFile.delete() }
                             val errCode = daemonRes.optString("code", "ERR_DATA_ARCHIVE")
+                            val isEmptyData = daemonRes.optBoolean("empty", false) || errCode == "ERR_NOT_FOUND"
+                            val partStatus = if (isEmptyData) PartStatus.SKIPPED else PartStatus.FAILED
+                            val errMsg = if (isEmptyData) {
+                                "No app data stored yet"
+                            } else {
+                                daemonRes.optString("message", "App data backup failed; APK-only backup kept")
+                            }
                             if (BackupItemType.DATA in request.items) {
-                                recordPart(UnifiedBackupPart("data", status = PartStatus.FAILED, errorCode = errCode, errorMessage = errMsg, durationMs = dt, sourcePath = cePath))
+                                recordPart(UnifiedBackupPart("data", status = partStatus, errorCode = errCode, errorMessage = errMsg, durationMs = dt, sourcePath = cePath))
                             }
                             if (BackupItemType.DATA_DE in request.items) {
-                                recordPart(UnifiedBackupPart("data_de", status = PartStatus.FAILED, errorCode = errCode, errorMessage = errMsg, durationMs = dt, sourcePath = dePath))
+                                recordPart(UnifiedBackupPart("data_de", status = partStatus, errorCode = errCode, errorMessage = errMsg, durationMs = dt, sourcePath = dePath))
                             }
                         }
                         }
@@ -495,8 +518,13 @@ class RevPrivilegedAppEngine(
                         userId = request.userId,
                         isRooted = (backend == RevDaemonClient.Backend.ROOT)
                     )
-                    val estExtBytes = RevDaemonClient.measurePathBytes(context, backend, resolvedSubDir)
-                    val extSpace = if (estExtBytes > 0L) store.checkFreeSpaceBytes(estExtBytes) else Result.success(0L)
+                    val freeExt = store.getStorageStats().first
+                    val extSpace = if (freeExt > 2L * 1024L * 1024L * 1024L || freeExt <= 0L) {
+                        Result.success(freeExt)
+                    } else {
+                        val estExtBytes = RevDaemonClient.measurePathBytes(context, backend, resolvedSubDir)
+                        if (estExtBytes > 0L) store.checkFreeSpaceBytes(estExtBytes) else Result.success(0L)
+                    }
                     if (extSpace.isFailure) {
                         recordPart(
                             UnifiedBackupPart(
@@ -523,15 +551,20 @@ class RevPrivilegedAppEngine(
                         excludeGlobs = excludeGlobs
                     )
                     val dt = System.currentTimeMillis() - t0
-                    if (extRes.optBoolean("ok", false) && extArchiveFile.exists()) {
-                        val extSize = extArchiveFile.length()
-                        totalSize += extSize
+                    val extArchiveSize = extRes.optLong("archiveSize", -1L).let {
+                        if (it > 0L) it else if (extArchiveFile.exists()) extArchiveFile.length() else 0L
+                    }
+                    if (extRes.optBoolean("ok", false) && !extRes.optBoolean("empty", false) && extArchiveSize > 0L) {
+                        totalSize += extArchiveSize
+                        val extSha = extRes.optString("sha256", "").ifBlank {
+                            if (extArchiveFile.exists()) sha256OfFile(extArchiveFile) else ""
+                        }
                         recordPart(
                             UnifiedBackupPart(
                                 partId = itemType.apiKey,
                                 archiveFile = extArchiveName,
-                                sha256 = sha256OfFile(extArchiveFile),
-                                sizeBytes = extSize,
+                                sha256 = extSha,
+                                sizeBytes = extArchiveSize,
                                 status = PartStatus.SUCCESS,
                                 durationMs = dt,
                                 sourcePath = subDir
@@ -587,75 +620,105 @@ class RevPrivilegedAppEngine(
                 extraFields.put("shared_libs", JSONArray(sharedLibs))
             }
 
-            if (BackupItemType.PERMISSIONS in request.items) {
-                val t0 = System.currentTimeMillis()
-                runCatching {
-                    if (systemManager != null) {
-                        val ops = systemManager.captureAppOps(app.packageName, backend)
+            // Run root/Shizuku metadata queries in parallel so per-app overhead stays ~150ms instead of 2s+
+            coroutineScope {
+                val permsDeferred = if (BackupItemType.PERMISSIONS in request.items) {
+                    async(Dispatchers.IO) {
+                        val t0 = System.currentTimeMillis()
+                        runCatching {
+                            if (systemManager != null) {
+                                val opsD = async { systemManager.captureAppOps(app.packageName, backend) }
+                                val batD = async { systemManager.captureBatteryWhitelist(app.packageName, backend) }
+                                val notifD = async { systemManager.captureNotificationPolicy(app.packageName, backend) }
+                                val notifXmlD = async {
+                                    if (backend == RevDaemonClient.Backend.ROOT) systemManager.captureNotificationPolicyXml(app.packageName) else null
+                                }
+                                val accD = async {
+                                    systemManager.capturePackageComponentSetting(app.packageName, "enabled_accessibility_services", backend)
+                                }
+                                val nlD = async {
+                                    systemManager.capturePackageComponentSetting(app.packageName, "enabled_notification_listeners", backend)
+                                }
+                                val ops = opsD.await()
+                                val bat = batD.await()
+                                val notif = notifD.await()
+                                val xmlBlock = notifXmlD.await()
+                                val accServices = accD.await()
+                                val notifListeners = nlD.await()
+                                Triple(Triple(ops, bat, notif), Triple(xmlBlock, accServices, notifListeners), System.currentTimeMillis() - t0)
+                            } else null
+                        }
+                    }
+                } else null
+
+                val ssaidDeferred = if (request.includeSsaid && backend == RevDaemonClient.Backend.ROOT && systemManager != null) {
+                    async(Dispatchers.IO) {
+                        val t0 = System.currentTimeMillis()
+                        runCatching { systemManager.capturePackageSsaid(app.packageName, request.userId) } to (System.currentTimeMillis() - t0)
+                    }
+                } else null
+
+                val netpolicyDeferred = if (request.includeNetpolicy && backend == RevDaemonClient.Backend.ROOT && systemManager != null) {
+                    async(Dispatchers.IO) {
+                        val t0 = System.currentTimeMillis()
+                        val uid = runCatching { store.env.packageManager.getApplicationInfo(app.packageName, 0).uid }.getOrDefault(-1)
+                        runCatching { systemManager.captureNetpolicy(uid) } to (System.currentTimeMillis() - t0)
+                    }
+                } else null
+
+                permsDeferred?.await()?.onSuccess { bundle ->
+                    if (bundle != null) {
+                        val (ops, bat, notif) = bundle.first
+                        val (xmlBlock, accServices, notifListeners) = bundle.second
                         if (ops.length() > 0) {
                             extraFields.put("appops", ops)
                             appopsCount = ops.length()
                         }
-                        val batteryWhitelisted = systemManager.captureBatteryWhitelist(app.packageName, backend)
-                        extraFields.put("battery_whitelist", batteryWhitelisted)
-                        systemManager.captureNotificationPolicy(app.packageName, backend)?.let { notif ->
-                            extraFields.put("notification_allowed", notif.optBoolean("allowed", true))
+                        extraFields.put("battery_whitelist", bat)
+                        notif?.let { extraFields.put("notification_allowed", it.optBoolean("allowed", true)) }
+                        xmlBlock?.let {
+                            extraFields.put("notification_policy_xml", it)
+                            hasNotifXml = true
                         }
-                        if (backend == RevDaemonClient.Backend.ROOT) {
-                            systemManager.captureNotificationPolicyXml(app.packageName)?.let { xmlBlock ->
-                                extraFields.put("notification_policy_xml", xmlBlock)
-                                hasNotifXml = true
-                            }
-                        }
-                        val accServices = systemManager.capturePackageComponentSetting(
-                            app.packageName, "enabled_accessibility_services", backend
-                        )
                         if (accServices.isNotEmpty()) {
                             extraFields.put("accessibility_services", JSONArray(accServices))
                             hasAcc = true
                         }
-                        val notifListeners = systemManager.capturePackageComponentSetting(
-                            app.packageName, "enabled_notification_listeners", backend
-                        )
                         if (notifListeners.isNotEmpty()) {
                             extraFields.put("notification_listeners", JSONArray(notifListeners))
                             hasNotifListener = true
                         }
                     }
-                }.onSuccess {
-                    recordPart(UnifiedBackupPart(partId = "permissions", status = PartStatus.SUCCESS, durationMs = System.currentTimeMillis() - t0))
-                }.onFailure { err ->
-                    recordPart(UnifiedBackupPart(partId = "permissions", status = PartStatus.FAILED, errorCode = "ERR_PERMISSIONS", errorMessage = err.message ?: "Permissions capture failed", durationMs = System.currentTimeMillis() - t0))
+                    recordPart(UnifiedBackupPart(partId = "permissions", status = PartStatus.SUCCESS, durationMs = bundle?.third ?: 0L))
+                }?.onFailure { err ->
+                    recordPart(UnifiedBackupPart(partId = "permissions", status = PartStatus.FAILED, errorCode = "ERR_PERMISSIONS", errorMessage = err.message ?: "Permissions capture failed"))
                 }
-            }
-            if (request.includeSsaid && backend == RevDaemonClient.Backend.ROOT && systemManager != null) {
-                val t0 = System.currentTimeMillis()
-                runCatching {
-                    val ssaid = systemManager.capturePackageSsaid(app.packageName, request.userId)
-                    if (ssaid != null) {
-                        extraFields.put("ssaid", ssaid)
-                        hasSsaid = true
-                        recordPart(UnifiedBackupPart("ssaid", status = PartStatus.SUCCESS, durationMs = System.currentTimeMillis() - t0))
-                    } else {
-                        recordPart(UnifiedBackupPart("ssaid", status = PartStatus.SKIPPED, errorMessage = "No SSAID entry found", durationMs = System.currentTimeMillis() - t0))
+
+                ssaidDeferred?.await()?.let { (res, dt) ->
+                    res.onSuccess { ssaid ->
+                        if (ssaid != null) {
+                            extraFields.put("ssaid", ssaid)
+                            hasSsaid = true
+                            recordPart(UnifiedBackupPart("ssaid", status = PartStatus.SUCCESS, durationMs = dt))
+                        } else {
+                            recordPart(UnifiedBackupPart("ssaid", status = PartStatus.SKIPPED, errorMessage = "No SSAID entry found", durationMs = dt))
+                        }
+                    }.onFailure { err ->
+                        recordPart(UnifiedBackupPart("ssaid", status = PartStatus.FAILED, errorCode = "ERR_SSAID", errorMessage = err.message ?: "SSAID capture failed", durationMs = dt))
                     }
-                }.onFailure { err ->
-                    recordPart(UnifiedBackupPart("ssaid", status = PartStatus.FAILED, errorCode = "ERR_SSAID", errorMessage = err.message ?: "SSAID capture failed", durationMs = System.currentTimeMillis() - t0))
                 }
-            }
-            if (request.includeNetpolicy && backend == RevDaemonClient.Backend.ROOT && systemManager != null) {
-                val t0 = System.currentTimeMillis()
-                runCatching {
-                    val uid = runCatching { store.env.packageManager.getApplicationInfo(app.packageName, 0).uid }.getOrDefault(-1)
-                    val np = systemManager.captureNetpolicy(uid)
-                    if (np != null) {
-                        extraFields.put("netpolicy", np)
-                        recordPart(UnifiedBackupPart("netpolicy", status = PartStatus.SUCCESS, durationMs = System.currentTimeMillis() - t0))
-                    } else {
-                        recordPart(UnifiedBackupPart("netpolicy", status = PartStatus.SKIPPED, errorMessage = "No netpolicy overrides", durationMs = System.currentTimeMillis() - t0))
+
+                netpolicyDeferred?.await()?.let { (res, dt) ->
+                    res.onSuccess { np ->
+                        if (np != null) {
+                            extraFields.put("netpolicy", np)
+                            recordPart(UnifiedBackupPart("netpolicy", status = PartStatus.SUCCESS, durationMs = dt))
+                        } else {
+                            recordPart(UnifiedBackupPart("netpolicy", status = PartStatus.SKIPPED, errorMessage = "No netpolicy overrides", durationMs = dt))
+                        }
+                    }.onFailure { err ->
+                        recordPart(UnifiedBackupPart("netpolicy", status = PartStatus.FAILED, errorCode = "ERR_NETPOLICY", errorMessage = err.message ?: "Netpolicy capture failed", durationMs = dt))
                     }
-                }.onFailure { err ->
-                    recordPart(UnifiedBackupPart("netpolicy", status = PartStatus.FAILED, errorCode = "ERR_NETPOLICY", errorMessage = err.message ?: "Netpolicy capture failed", durationMs = System.currentTimeMillis() - t0))
                 }
             }
 
@@ -935,11 +998,16 @@ class RevPrivilegedAppEngine(
                                 RevDaemonClient.forceStop(context, backend, pkg)
                                 val ceTarget = if ("data" in wantedKeys) "/data/user/$userId/$pkg" else ""
                                 val deTarget = if ("data_de" in wantedKeys) "/data/user_de/$userId/$pkg" else ""
+                                val daemonArcPath = RevPathResolver.resolvePrivilegedPath(
+                                    rawPath = arcFile.absolutePath,
+                                    userId = userId,
+                                    isRooted = (backend == RevDaemonClient.Backend.ROOT)
+                                )
                                 val res = RevDaemonClient.restoreAppDataTree(
                                     context = context,
                                     backend = backend,
                                     packageName = pkg,
-                                    archivePath = arcFile.absolutePath,
+                                    archivePath = daemonArcPath,
                                     targetDataDir = ceTarget,
                                     targetDeDataDir = deTarget,
                                     targetUid = currentUid,
@@ -973,11 +1041,16 @@ class RevPrivilegedAppEngine(
                                         userId = userId,
                                         isRooted = (backend == RevDaemonClient.Backend.ROOT)
                                     )
+                                    val daemonExtArcPath = RevPathResolver.resolvePrivilegedPath(
+                                        rawPath = arcFile.absolutePath,
+                                        userId = userId,
+                                        isRooted = (backend == RevDaemonClient.Backend.ROOT)
+                                    )
                                     val res = RevDaemonClient.restoreAppDataTree(
                                         context = context,
                                         backend = backend,
                                         packageName = pkg,
-                                        archivePath = arcFile.absolutePath,
+                                        archivePath = daemonExtArcPath,
                                         targetDataDir = resolvedTargetPath,
                                         targetDeDataDir = "",
                                         targetUid = -1,

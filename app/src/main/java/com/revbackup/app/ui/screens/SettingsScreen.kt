@@ -72,6 +72,13 @@ fun SettingsScreen(
     onSetPreferredAccessMode: (String) -> Unit = {},
     onOpenActivityLog: () -> Unit = {},
     onOpenSysMount: () -> Unit = {},
+    onOpenAppsSettings: () -> Unit = {},
+    onOpenMessagesSettings: () -> Unit = {},
+    onOpenCallLogsSettings: () -> Unit = {},
+    onOpenFolderSettings: () -> Unit = {},
+    onOpenEncryptionSettings: () -> Unit = {},
+    onOpenManageSpace: () -> Unit = {},
+    onOpenHealthCheck: () -> Unit = {},
     onOpenAdvancedSettings: () -> Unit = {},
     onOpenUpdatesAbout: () -> Unit = {},
     onOpenMessagesBackup: () -> Unit = {},
@@ -110,18 +117,7 @@ fun SettingsScreen(
 
     var showThemeModeDialog by remember { mutableStateOf(false) }
     var showAccessModeDialog by remember { mutableStateOf(false) }
-    var showAppRulesSheet by remember { mutableStateOf(false) }
-    var showMessagesSettingsSheet by remember { mutableStateOf(false) }
-    var showCallLogsSettingsSheet by remember { mutableStateOf(false) }
-    var showFolderSettingsSheet by remember { mutableStateOf(false) }
-    var showEncryptionSheet by remember { mutableStateOf(false) }
-    var showManageSpaceSheet by remember { mutableStateOf(false) }
     var showConfigPortabilityDialog by remember { mutableStateOf(false) }
-    var showGlobalPassDialog by remember { mutableStateOf(false) }
-    var showSpoofPkgDialog by remember { mutableStateOf(false) }
-    var confirmWipeCreds by remember { mutableStateOf(false) }
-    var showResetDataDialog by remember { mutableStateOf(false) }
-    var showHealthSheet by remember { mutableStateOf(false) }
 
     val themeModeLabel = when (uiPreferences.theme) {
         ThemePreference.SYSTEM -> "System default"
@@ -355,7 +351,7 @@ fun SettingsScreen(
                     iconBg = MaterialTheme.colorScheme.primaryContainer,
                     iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
                     position = ConnectedGroupPosition.TOP,
-                    onClick = { showAppRulesSheet = true },
+                    onClick = onOpenAppsSettings,
                     modifier = Modifier.testTag("settings_app_backups")
                 )
                 val msgSummary = buildString {
@@ -384,7 +380,7 @@ fun SettingsScreen(
                     iconBg = vault.verifiedContainer,
                     iconTint = vault.onVerifiedContainer,
                     position = ConnectedGroupPosition.MIDDLE,
-                    onClick = { showMessagesSettingsSheet = true },
+                    onClick = onOpenMessagesSettings,
                     modifier = Modifier.testTag("settings_messages_backups")
                 )
                 ConnectedGroupItem(
@@ -394,7 +390,7 @@ fun SettingsScreen(
                     iconBg = vault.warningContainer,
                     iconTint = vault.onWarningContainer,
                     position = ConnectedGroupPosition.MIDDLE,
-                    onClick = { showCallLogsSettingsSheet = true },
+                    onClick = onOpenCallLogsSettings,
                     modifier = Modifier.testTag("settings_call_logs_backups")
                 )
                 ConnectedGroupItem(
@@ -404,7 +400,7 @@ fun SettingsScreen(
                     iconBg = MaterialTheme.colorScheme.tertiaryContainer,
                     iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
                     position = ConnectedGroupPosition.BOTTOM,
-                    onClick = { showFolderSettingsSheet = true },
+                    onClick = onOpenFolderSettings,
                     modifier = Modifier.testTag("settings_folder_backups")
                 )
             }
@@ -438,7 +434,7 @@ fun SettingsScreen(
                     iconBg = vault.warningContainer,
                     iconTint = vault.onWarningContainer,
                     position = ConnectedGroupPosition.MIDDLE,
-                    onClick = { showEncryptionSheet = true },
+                    onClick = onOpenEncryptionSettings,
                     modifier = Modifier.testTag("settings_encryption_strategy")
                 )
                 ConnectedGroupItem(
@@ -448,7 +444,7 @@ fun SettingsScreen(
                     iconBg = MaterialTheme.colorScheme.secondaryContainer,
                     iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
                     position = ConnectedGroupPosition.BOTTOM,
-                    onClick = { showManageSpaceSheet = true },
+                    onClick = onOpenManageSpace,
                     modifier = Modifier.testTag("settings_manage_space")
                 )
             }
@@ -521,8 +517,8 @@ fun SettingsScreen(
                         }
                     },
                     onClick = {
-                        showHealthSheet = true
                         onRunHealthScan()
+                        onOpenHealthCheck()
                     },
                     modifier = Modifier.testTag("settings_health_check")
                 )
@@ -611,44 +607,7 @@ fun SettingsScreen(
         }
     }
 
-    // Dialogs & Sheets
-    if (showHealthSheet) {
-        HealthScanModalSheet(
-            report = healthReport,
-            isScanning = isScanningHealth,
-            onRescan = onRunHealthScan,
-            onActionFix = { route ->
-                showHealthSheet = false
-                when (route) {
-                    "backup_missing" -> onOpenUnbackedApps()
-                    "open_install_settings" -> {
-                        runCatching {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                context.startActivity(
-                                    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
-                                )
-                            }
-                        }
-                    }
-                    "open_battery_settings" -> {
-                        runCatching {
-                            context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-                        }
-                    }
-                    "request_shizuku" -> {
-                        if (shizukuStatus.running && !shizukuStatus.permissionGranted) onRequestShizuku()
-                    }
-                    "open_storage_location" -> onOpenStoragePicker()
-                    "open_cloud" -> onOpenCloud()
-                    else -> Unit
-                }
-            },
-            onDismiss = {
-                showHealthSheet = false
-            }
-        )
-    }
-
+    // Compact Dialogs
     if (showThemeModeDialog) {
         AlertDialog(
             onDismissRequest = { showThemeModeDialog = false },
@@ -725,82 +684,6 @@ fun SettingsScreen(
         )
     }
 
-    if (showAppRulesSheet) {
-        AppBackupRulesSheet(
-            overview = overview,
-            config = config,
-            presets = uiPreferences.backupPresets,
-            onUpdateConfig = onUpdateConfig,
-            onSavePreset = onSaveBackupPreset,
-            onDeletePreset = onDeleteBackupPreset,
-            onSaveProfile = onSaveBackupConfigProfile,
-            onDeleteProfile = onDeleteBackupConfigProfile,
-            onOpenSpoofPkgDialog = { showSpoofPkgDialog = true },
-            onDismiss = { showAppRulesSheet = false }
-        )
-    }
-
-    if (showMessagesSettingsSheet) {
-        MessagesBackupSettingsSheet(
-            includeMms = uiPreferences.messagesIncludeMms,
-            includeRcs = uiPreferences.messagesIncludeRcs,
-            portableJson = uiPreferences.messagesPortableJson,
-            maxCount = uiPreferences.messagesMaxCount,
-            encrypt = uiPreferences.messagesEncrypt,
-            isRooted = overview.isRooted,
-            onSave = onUpdateMessagesSettings,
-            onDismiss = { showMessagesSettingsSheet = false }
-        )
-    }
-
-    if (showCallLogsSettingsSheet) {
-        CallLogsBackupSettingsSheet(
-            maxCount = uiPreferences.callLogsMaxCount,
-            includeBlocked = uiPreferences.callLogsIncludeBlocked,
-            encrypt = uiPreferences.callLogsEncrypt,
-            onSave = onUpdateCallLogsSettings,
-            onDismiss = { showCallLogsSettingsSheet = false }
-        )
-    }
-
-    if (showFolderSettingsSheet) {
-        FolderBackupSettingsSheet(
-            config = config,
-            includeHidden = uiPreferences.foldersIncludeHidden,
-            skipCache = uiPreferences.foldersSkipCache,
-            preserveTimestamps = uiPreferences.foldersPreserveTimestamps,
-            encrypt = uiPreferences.foldersEncrypt,
-            onUpdateConfig = onUpdateConfig,
-            onSave = onUpdateFolderSettings,
-            onDismiss = { showFolderSettingsSheet = false }
-        )
-    }
-
-    if (showEncryptionSheet) {
-        EncryptionStrategySheet(
-            isRooted = overview.isRooted,
-            config = config,
-            globalPassSet = globalPassSet,
-            onUpdateConfig = onUpdateConfig,
-            onOpenPassphraseDialog = { showGlobalPassDialog = true },
-            onGenerateKeypair = onGenerateKeypair,
-            onDismiss = { showEncryptionSheet = false }
-        )
-    }
-
-    if (showManageSpaceSheet) {
-        ManageSpaceSheet(
-            overview = overview,
-            config = config,
-            susfsHintDismissed = uiPreferences.susfsHintDismissed,
-            onDismissSusfsHint = onDismissSusfsHint,
-            onRunMaintenance = onRunMaintenance,
-            onWipeCredentials = { confirmWipeCreds = true },
-            onResetData = { showResetDataDialog = true },
-            onDismiss = { showManageSpaceSheet = false }
-        )
-    }
-
     if (showConfigPortabilityDialog) {
         var pass by remember { mutableStateOf("") }
         AlertDialog(
@@ -844,130 +727,6 @@ fun SettingsScreen(
         )
     }
 
-    if (showGlobalPassDialog) {
-        var newPass by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showGlobalPassDialog = false },
-            title = { Text("Master default passphrase") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = if (globalPassSet) "Replace or clear your saved master passphrase." else "Automatically encrypts and unlocks backups when no per-app passphrase is set.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    SecretTextField(value = newPass, onValueChange = { newPass = it }, label = "Master passphrase")
-                }
-            },
-            confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (globalPassSet) {
-                        TextButton(onClick = {
-                            onSetGlobalPassphrase("")
-                            showGlobalPassDialog = false
-                        }) { Text("Clear", color = vault.danger) }
-                    }
-                    Button(
-                        enabled = newPass.isNotBlank(),
-                        onClick = {
-                            onSetGlobalPassphrase(newPass)
-                            showGlobalPassDialog = false
-                        }
-                    ) { Text("Save") }
-                }
-            },
-            dismissButton = { TextButton(onClick = { showGlobalPassDialog = false }) { Text("Cancel") } }
-        )
-    }
-
-    if (showSpoofPkgDialog) {
-        var spoofPkg by remember { mutableStateOf(config.spoofInstallerPkg) }
-        AlertDialog(
-            onDismissRequest = { showSpoofPkgDialog = false },
-            title = { Text("Installer package ID") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("com.android.vending" to "Play Store", "com.aurora.store" to "Aurora Store").forEach { (pkg, lbl) ->
-                            item { FilterChip(selected = spoofPkg == pkg, onClick = { spoofPkg = pkg }, label = { Text(lbl) }) }
-                        }
-                    }
-                    OutlinedTextField(
-                        value = spoofPkg,
-                        onValueChange = { spoofPkg = it },
-                        label = { Text("Package ID") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    enabled = spoofPkg.isNotBlank(),
-                    onClick = {
-                        onUpdateConfig { it.copy(spoofInstallerPkg = spoofPkg.trim()) }
-                        showSpoofPkgDialog = false
-                    }
-                ) { Text("Save") }
-            },
-            dismissButton = { TextButton(onClick = { showSpoofPkgDialog = false }) { Text("Cancel") } }
-        )
-    }
-
-    if (confirmWipeCreds) {
-        DestructiveConfirmDialog(
-            title = "Wipe saved passwords?",
-            message = "Removes saved cloud passwords and your device encryption key. Existing backups and schedules are kept.",
-            confirmLabel = "Wipe",
-            onConfirm = { onRunMaintenance("wipe-credentials"); confirmWipeCreds = false },
-            onDismiss = { confirmWipeCreds = false }
-        )
-    }
-
-    if (showResetDataDialog) {
-        var resetConfig by remember { mutableStateOf(true) }
-        var resetBackups by remember { mutableStateOf(false) }
-        AlertDialog(
-            onDismissRequest = { showResetDataDialog = false },
-            title = { Text("Reset RevBackup data") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { resetConfig = !resetConfig },
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Reset preferences, schedules & remotes", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                        Checkbox(checked = resetConfig, onCheckedChange = { resetConfig = it })
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { resetBackups = !resetBackups },
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Delete all local backups", style = MaterialTheme.typography.bodySmall, color = vault.danger, modifier = Modifier.weight(1f))
-                        Checkbox(checked = resetBackups, onCheckedChange = { resetBackups = it })
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    enabled = resetConfig || resetBackups,
-                    colors = ButtonDefaults.buttonColors(containerColor = vault.danger),
-                    onClick = {
-                        onResetEngineData(resetConfig, resetBackups)
-                        showResetDataDialog = false
-                    }
-                ) { Text("Reset") }
-            },
-            dismissButton = { TextButton(onClick = { showResetDataDialog = false }) { Text("Cancel") } }
-        )
-    }
 }
 
 @Composable

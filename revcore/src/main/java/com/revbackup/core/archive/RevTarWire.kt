@@ -12,7 +12,7 @@ import java.io.OutputStream
  */
 internal object RevTarWire {
     const val TAR_BLOCK = 512
-    const val IO_BUFFER_SIZE = 256 * 1024
+    const val IO_BUFFER_SIZE = 512 * 1024
     const val PAX_XATTR_PREFIX = "SCHILY.xattr."
     const val PAX_SELINUX_KEY = "SCHILY.xattr.security.selinux"
 

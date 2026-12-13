@@ -259,7 +259,7 @@ internal class RevEngineImpl(private val env: EngineEnvironment) : RevEngine, Re
             is EngineRestoreRequest.SpecialPhoneData ->
                 specialCoordinator.startSpecialRestore(request.ref, request.categories, request.password)
             is EngineRestoreRequest.LocalPath ->
-                specialCoordinator.startPathRestore(request.ref, request.password)
+                specialCoordinator.startPathRestore(request.ref, request.password, request.customTargetPath)
             is EngineRestoreRequest.SafTree ->
                 specialCoordinator.startSafPathRestore(request.ref, request.targetTreeUri, request.password)
             is EngineRestoreRequest.AdbTree ->

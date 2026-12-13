@@ -34,6 +34,12 @@ import com.revbackup.app.ui.components.*
 import com.revbackup.app.ui.theme.LocalVaultColors
 import com.revbackup.app.ui.theme.MonoFontFamily
 
+private enum class FolderPickerPurpose {
+    ADD_SETUP,
+    ONE_TIME_BACKUP,
+    RESTORE_TARGET
+}
+
 @Composable
 internal fun PathsExplorerScreen(
     volumes: List<StorageVolumeInfo>,
@@ -50,46 +56,29 @@ internal fun PathsExplorerScreen(
     onBrowse: (String) -> Unit,
     onCreateDir: (String) -> Unit,
     onStartBackup: (String, String, String, String) -> Unit,
-    onStartRestore: (String, String) -> Unit,
+    onStartRestore: (String, String, String) -> Unit,
     onDeleteBackup: (String) -> Unit = {},
     onShareBackup: (String) -> Unit = {},
-    onStartSafBackup: (Uri, String) -> Unit,
-    onStartSafRestore: (String, Uri?, String) -> Unit,
-    onAddBookmark: (Uri) -> Unit = {},
+    onAddLocalBookmark: (String) -> Unit = {},
     onRemoveBookmark: (String) -> Unit = {},
-    onBackupBookmark: (FolderBookmark, String) -> Unit = { _, _ -> }
+    onBackupBookmark: (FolderBookmark, String, String) -> Unit = { _, _, _ -> }
 ) {
     val cs = MaterialTheme.colorScheme
     val vault = LocalVaultColors.current
     var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var showBackupPathDialog by remember { mutableStateOf<String?>(null) }
-    var pendingSafBackupUri by remember { mutableStateOf<Uri?>(null) }
     var pendingBookmarkBackup by remember { mutableStateOf<FolderBookmark?>(null) }
-    var showRawRootBrowser by remember { mutableStateOf(false) }
+    var showInlineStorageBrowser by remember { mutableStateOf(false) }
+    var activePickerPurpose by remember { mutableStateOf<FolderPickerPurpose?>(null) }
     var showHiddenEntries by remember { mutableStateOf(false) }
     var pendingRestore by remember { mutableStateOf<PathBackupRecord?>(null) }
     var pendingDeleteBackup by remember { mutableStateOf<PathBackupRecord?>(null) }
-    var pendingRestoreTargetUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingRestoreTargetPath by remember { mutableStateOf("") }
     var encryptedOnlyFilter by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
-
-    val addBookmarkLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocumentTree()
-    ) { uri ->
-        if (uri != null) onAddBookmark(uri)
-    }
-
-    val safFolderBackupLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocumentTree()
-    ) { uri ->
-        if (uri != null) pendingSafBackupUri = uri
-    }
-
-    val safFolderRestoreTargetLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocumentTree()
-    ) { uri ->
-        if (uri != null) pendingRestoreTargetUri = uri
+    val primaryRoot = remember(volumes) {
+        volumes.firstOrNull()?.path?.trimEnd('/') ?: "/storage/emulated/0"
     }
 
     val breadcrumbs = remember(currentPath) {
@@ -157,7 +146,7 @@ internal fun PathsExplorerScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Surface(
-                        onClick = { addBookmarkLauncher.launch(null) },
+                        onClick = { activePickerPurpose = FolderPickerPurpose.ADD_SETUP },
                         shape = CircleShape,
                         color = cs.surfaceContainerHigh,
                         modifier = Modifier
@@ -220,7 +209,7 @@ internal fun PathsExplorerScreen(
                                 leadingIcon = { Icon(Icons.Rounded.CreateNewFolder, contentDescription = null) },
                                 onClick = {
                                     showMoreMenu = false
-                                    addBookmarkLauncher.launch(null)
+                                    activePickerPurpose = FolderPickerPurpose.ADD_SETUP
                                 }
                             )
                             DropdownMenuItem(
@@ -228,28 +217,26 @@ internal fun PathsExplorerScreen(
                                 leadingIcon = { Icon(Icons.Rounded.Backup, contentDescription = null) },
                                 onClick = {
                                     showMoreMenu = false
-                                    safFolderBackupLauncher.launch(null)
+                                    activePickerPurpose = FolderPickerPurpose.ONE_TIME_BACKUP
                                 }
                             )
-                            if (isRooted) {
+                            DropdownMenuItem(
+                                text = { Text(if (showInlineStorageBrowser) "Hide inline storage browser" else "Browse storage") },
+                                leadingIcon = { Icon(Icons.Rounded.FolderOpen, contentDescription = null) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    showInlineStorageBrowser = !showInlineStorageBrowser
+                                }
+                            )
+                            if (showInlineStorageBrowser && parentPath != null) {
                                 DropdownMenuItem(
-                                    text = { Text(if (showRawRootBrowser) "Hide root path browser" else "Browse raw device paths (Root)") },
-                                    leadingIcon = { Icon(Icons.Rounded.Terminal, contentDescription = null) },
+                                    text = { Text("Up one level") },
+                                    leadingIcon = { Icon(Icons.Rounded.ArrowUpward, contentDescription = null) },
                                     onClick = {
                                         showMoreMenu = false
-                                        showRawRootBrowser = !showRawRootBrowser
+                                        onBrowse(parentPath)
                                     }
                                 )
-                                if (showRawRootBrowser && parentPath != null) {
-                                    DropdownMenuItem(
-                                        text = { Text("Up one level") },
-                                        leadingIcon = { Icon(Icons.Rounded.ArrowUpward, contentDescription = null) },
-                                        onClick = {
-                                            showMoreMenu = false
-                                            onBrowse(parentPath)
-                                        }
-                                    )
-                                }
                             }
                         }
                     }
@@ -324,7 +311,7 @@ internal fun PathsExplorerScreen(
             }
 
             if (selectedTab == 0) {
-                if (bookmarks.isEmpty() && !showRawRootBrowser) {
+                if (bookmarks.isEmpty() && !showInlineStorageBrowser) {
                     // Stitch revbackup_folder_backups Empty State
                     item {
                         Column(
@@ -362,7 +349,7 @@ internal fun PathsExplorerScreen(
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Button(
-                                    onClick = { addBookmarkLauncher.launch(null) },
+                                    onClick = { activePickerPurpose = FolderPickerPurpose.ADD_SETUP },
                                     shape = CircleShape,
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = cs.primary,
@@ -398,7 +385,7 @@ internal fun PathsExplorerScreen(
                                     )
                                 }
                                 TextButton(
-                                    onClick = { safFolderBackupLauncher.launch(null) },
+                                    onClick = { activePickerPurpose = FolderPickerPurpose.ONE_TIME_BACKUP },
                                     modifier = Modifier.testTag("path_backup_current_button")
                                 ) {
                                     Icon(Icons.Rounded.Backup, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -416,7 +403,7 @@ internal fun PathsExplorerScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Button(
-                                onClick = { addBookmarkLauncher.launch(null) },
+                                onClick = { activePickerPurpose = FolderPickerPurpose.ADD_SETUP },
                                 shape = CircleShape,
                                 modifier = Modifier
                                     .weight(1f)
@@ -427,7 +414,7 @@ internal fun PathsExplorerScreen(
                                 Text("New folder setup", style = MaterialTheme.typography.labelLarge, maxLines = 1)
                             }
                             FilledTonalButton(
-                                onClick = { safFolderBackupLauncher.launch(null) },
+                                onClick = { activePickerPurpose = FolderPickerPurpose.ONE_TIME_BACKUP },
                                 shape = CircleShape,
                                 modifier = Modifier
                                     .height(48.dp)
@@ -502,31 +489,33 @@ internal fun PathsExplorerScreen(
                     }
                 }
 
-                if (bookmarks.isNotEmpty() && !isRooted) {
-                    item { SectionHeader(title = "Common folders to add") }
-                    item {
-                        GroupedListCard {
-                            val suggestions = listOf(
-                                Triple("Downloads", "PDFs, APKs, and downloaded files", Icons.Rounded.Download),
-                                Triple("Documents", "Notes, receipts, and work files", Icons.Rounded.Description),
-                                Triple("Pictures", "Saved images and screenshots", Icons.Rounded.PhotoLibrary),
-                                Triple("Camera (DCIM)", "Photos and videos from your camera", Icons.Rounded.PhotoCamera)
-                            )
-                            suggestions.forEachIndexed { idx, (label, desc, icon) ->
-                                GroupedListRow(
-                                    title = label,
-                                    subtitle = desc,
-                                    icon = icon,
-                                    iconTint = vault.tintPaths,
-                                    trailing = {
-                                        SwiftTonalPillButton(
-                                            text = "Add",
-                                            onClick = { addBookmarkLauncher.launch(null) }
-                                        )
-                                    },
-                                    onClick = { addBookmarkLauncher.launch(null) }
-                                )
-                                if (idx < suggestions.lastIndex) SubtleRowDivider()
+                if (bookmarks.isNotEmpty()) {
+                    val suggestions = listOf(
+                        Triple("Downloads", "$primaryRoot/Download", Icons.Rounded.Download),
+                        Triple("Documents", "$primaryRoot/Documents", Icons.Rounded.Description),
+                        Triple("Pictures", "$primaryRoot/Pictures", Icons.Rounded.PhotoLibrary),
+                        Triple("Camera (DCIM)", "$primaryRoot/DCIM/Camera", Icons.Rounded.PhotoCamera)
+                    ).filter { (_, path, _) -> bookmarks.none { it.uriOrPath.trimEnd('/') == path.trimEnd('/') } }
+                    if (suggestions.isNotEmpty()) {
+                        item { SectionHeader(title = "Quick-add folders") }
+                        item {
+                            GroupedListCard {
+                                suggestions.forEachIndexed { idx, (label, folderPath, icon) ->
+                                    GroupedListRow(
+                                        title = label,
+                                        subtitle = folderPath,
+                                        icon = icon,
+                                        iconTint = vault.tintPaths,
+                                        trailing = {
+                                            SwiftTonalPillButton(
+                                                text = "Add",
+                                                onClick = { onAddLocalBookmark(folderPath) }
+                                            )
+                                        },
+                                        onClick = { onAddLocalBookmark(folderPath) }
+                                    )
+                                    if (idx < suggestions.lastIndex) SubtleRowDivider()
+                                }
                             }
                         }
                     }
@@ -536,21 +525,21 @@ internal fun PathsExplorerScreen(
                     item {
                         ConnectedGroupItem(
                             title = "Device storage browser",
-                            subtitle = if (showRawRootBrowser) "Browsing $currentPath" else "Browse device folders directly & create incremental chains",
+                            subtitle = if (showInlineStorageBrowser) "Browsing $currentPath" else "Browse device folders directly & create incremental chains",
                             icon = Icons.Rounded.FolderOpen,
                             iconBg = MaterialTheme.colorScheme.secondaryContainer,
                             iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
                             position = ConnectedGroupPosition.SINGLE,
                             trailing = {
                                 Icon(
-                                    if (showRawRootBrowser) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                    contentDescription = if (showRawRootBrowser) "Collapse storage browser" else "Expand storage browser"
+                                    if (showInlineStorageBrowser) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                    contentDescription = if (showInlineStorageBrowser) "Collapse storage browser" else "Expand storage browser"
                                 )
                             },
-                            onClick = { showRawRootBrowser = !showRawRootBrowser }
+                            onClick = { showInlineStorageBrowser = !showInlineStorageBrowser }
                         )
                     }
-                    if (showRawRootBrowser) {
+                    if (showInlineStorageBrowser) {
                     // Clean Root-Mode File Browser
                     item {
                         val totalEntryBytes = remember(entries) { entries.filter { !it.isDirectory }.sumOf { it.sizeBytes } }
@@ -634,12 +623,12 @@ internal fun PathsExplorerScreen(
                                         Icon(Icons.Rounded.CreateNewFolder, contentDescription = "New folder")
                                     }
                                     FilledTonalIconButton(
-                                        onClick = { safFolderBackupLauncher.launch(null) },
+                                        onClick = { onAddLocalBookmark(currentPath) },
                                         modifier = Modifier
                                             .size(48.dp)
-                                            .testTag("saf_pick_folder_chip")
+                                            .testTag("bookmark_current_folder_btn")
                                     ) {
-                                        Icon(Icons.Rounded.FolderOpen, contentDescription = "Pick via Android")
+                                        Icon(Icons.Rounded.BookmarkAdd, contentDescription = "Add to folder setups")
                                     }
                                 }
                             }
@@ -1010,45 +999,47 @@ internal fun PathsExplorerScreen(
                 }
             },
             confirmButton = {
-                Button(onClick = { onStartBackup(targetPath, "zstd:10", pass, backupMode); showBackupPathDialog = null }) { Text("Start Backup") }
+                Button(onClick = { onStartBackup(targetPath, "zstd:1", pass, backupMode); showBackupPathDialog = null }) { Text("Start Backup") }
             },
             dismissButton = { TextButton(onClick = { showBackupPathDialog = null }) { Text("Cancel") } }
         )
     }
 
-    pendingSafBackupUri?.let { safUri ->
-        var pass by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { pendingSafBackupUri = null },
-            title = { Text("Back Up Selected Folder") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        safUri.lastPathSegment ?: safUri.toString(),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = MonoFontFamily
-                    )
-                    SecretTextField(
-                        value = pass,
-                        onValueChange = { pass = it },
-                        label = "Password (optional)",
-                        supportingText = "Encrypts folder archive with AES-256"
-                    )
+    activePickerPurpose?.let { purpose ->
+        val pickerTitle = when (purpose) {
+            FolderPickerPurpose.ADD_SETUP -> "New folder setup"
+            FolderPickerPurpose.ONE_TIME_BACKUP -> "Choose folder to back up"
+            FolderPickerPurpose.RESTORE_TARGET -> "Choose restore destination"
+        }
+        val confirmText = when (purpose) {
+            FolderPickerPurpose.ADD_SETUP -> "Add folder setup"
+            FolderPickerPurpose.ONE_TIME_BACKUP -> "Select folder"
+            FolderPickerPurpose.RESTORE_TARGET -> "Restore here"
+        }
+        RevNativeFolderPickerDialog(
+            title = pickerTitle,
+            confirmLabel = confirmText,
+            volumes = volumes,
+            currentPath = currentPath,
+            parentPath = parentPath,
+            entries = entries,
+            onBrowse = onBrowse,
+            onCreateDir = onCreateDir,
+            onConfirm = { pickedPath ->
+                activePickerPurpose = null
+                when (purpose) {
+                    FolderPickerPurpose.ADD_SETUP -> onAddLocalBookmark(pickedPath)
+                    FolderPickerPurpose.ONE_TIME_BACKUP -> showBackupPathDialog = pickedPath
+                    FolderPickerPurpose.RESTORE_TARGET -> pendingRestoreTargetPath = pickedPath
                 }
             },
-            confirmButton = {
-                Button(onClick = {
-                    val uri = safUri
-                    pendingSafBackupUri = null
-                    onStartSafBackup(uri, pass)
-                }) { Text("Start Backup") }
-            },
-            dismissButton = { TextButton(onClick = { pendingSafBackupUri = null }) { Text("Cancel") } }
+            onDismiss = { activePickerPurpose = null }
         )
     }
 
     pendingBookmarkBackup?.let { bm ->
         var pass by remember { mutableStateOf("") }
+        var mode by remember { mutableStateOf("incremental") }
         AlertDialog(
             onDismissRequest = { pendingBookmarkBackup = null },
             title = { Text("Back up '${bm.name}'") },
@@ -1061,6 +1052,20 @@ internal fun PathsExplorerScreen(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (!bm.isSafUri) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = mode == "incremental",
+                                onClick = { mode = "incremental" },
+                                label = { Text("Incremental") }
+                            )
+                            FilterChip(
+                                selected = mode == "full",
+                                onClick = { mode = "full" },
+                                label = { Text("Full archive") }
+                            )
+                        }
+                    }
                     SecretTextField(
                         value = pass,
                         onValueChange = { pass = it },
@@ -1073,7 +1078,7 @@ internal fun PathsExplorerScreen(
                 Button(onClick = {
                     val target = bm
                     pendingBookmarkBackup = null
-                    onBackupBookmark(target, pass)
+                    onBackupBookmark(target, pass, mode)
                 }) { Text("Start Backup") }
             },
             dismissButton = { TextButton(onClick = { pendingBookmarkBackup = null }) { Text("Cancel") } }
@@ -1082,29 +1087,37 @@ internal fun PathsExplorerScreen(
 
     pendingRestore?.let { rec ->
         var pass by remember { mutableStateOf("") }
-        val isSaf = rec.sourcePath.startsWith("SAF/")
+        val destinationDisplay = pendingRestoreTargetPath.ifBlank { rec.sourcePath }
         AlertDialog(
             onDismissRequest = {
                 pendingRestore = null
-                pendingRestoreTargetUri = null
+                pendingRestoreTargetPath = ""
             },
             title = { Text("Restore Folder") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Restores saved files back to:\n${rec.sourcePath}", style = MaterialTheme.typography.bodySmall)
-                    if (isSaf || !isRooted) {
-                        OutlinedButton(
-                            onClick = { safFolderRestoreTargetLauncher.launch(null) },
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                if (pendingRestoreTargetUri != null) "Custom Target Folder Selected"
-                                else if (isSaf) "Or Pick Different Target Folder"
-                                else "Pick SAF Target Folder (optional)"
-                            )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Restores saved files to:", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    Text(
+                        text = destinationDisplay,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = MonoFontFamily,
+                        color = cs.onSurface
+                    )
+                    OutlinedButton(
+                        onClick = { activePickerPurpose = FolderPickerPurpose.RESTORE_TARGET },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (pendingRestoreTargetPath.isNotBlank()) "Change target folder"
+                            else "Choose different folder (optional)"
+                        )
+                    }
+                    if (pendingRestoreTargetPath.isNotBlank()) {
+                        TextButton(onClick = { pendingRestoreTargetPath = "" }) {
+                            Text("Reset to original location")
                         }
                     }
                     if (rec.encrypted) {
@@ -1114,21 +1127,17 @@ internal fun PathsExplorerScreen(
             },
             confirmButton = {
                 Button(onClick = {
-                    val customTarget = pendingRestoreTargetUri
+                    val customTarget = pendingRestoreTargetPath
                     val ref = rec.ref
                     pendingRestore = null
-                    pendingRestoreTargetUri = null
-                    if (customTarget != null || isSaf) {
-                        onStartSafRestore(ref, customTarget, pass)
-                    } else {
-                        onStartRestore(ref, pass)
-                    }
+                    pendingRestoreTargetPath = ""
+                    onStartRestore(ref, pass, customTarget)
                 }) { Text("Restore") }
             },
             dismissButton = {
                 TextButton(onClick = {
                     pendingRestore = null
-                    pendingRestoreTargetUri = null
+                    pendingRestoreTargetPath = ""
                 }) { Text("Cancel") }
             }
         )
@@ -1407,7 +1416,7 @@ internal fun AdbTreeScreen(
                     }
                 }
             },
-            confirmButton = { Button(enabled = !encrypt || pass.isNotBlank(), onClick = { showBackupDialog = false; onStartBackup("zstd:10", encrypt, pass) }) { Text("Start Backup") } },
+            confirmButton = { Button(enabled = !encrypt || pass.isNotBlank(), onClick = { showBackupDialog = false; onStartBackup("zstd:1", encrypt, pass) }) { Text("Start Backup") } },
             dismissButton = { TextButton(onClick = { showBackupDialog = false }) { Text("Cancel") } }
         )
     }

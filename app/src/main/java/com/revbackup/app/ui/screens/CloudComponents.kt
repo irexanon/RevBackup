@@ -38,7 +38,7 @@ import com.revbackup.app.ui.viewmodel.CloudUiState
 internal enum class CloudProviderFlow {
     GDRIVE,
     TELEGRAM,
-    SAF_FOLDER,
+    LOCAL_FOLDER,
     WEBDAV,
     NEXTCLOUD,
     RCLONE_OAUTH,
@@ -61,7 +61,7 @@ internal data class CloudProviderOption(
 )
 
 internal val popularCloudProviders = listOf(
-    CloudProviderOption("gdrive", "Google Drive", "1-tap Companion, Browser OAuth, or Folder", Icons.Rounded.AddToDrive, CloudProviderFlow.GDRIVE, "drive", requiresRoot = false, badge = "Popular"),
+    CloudProviderOption("gdrive", "Google Drive", "1-tap Companion or Browser OAuth", Icons.Rounded.AddToDrive, CloudProviderFlow.GDRIVE, "drive", requiresRoot = false, badge = "Popular"),
     CloudProviderOption("dropbox", "Dropbox", "Sign in via browser (rclone)", Icons.Rounded.CloudQueue, CloudProviderFlow.RCLONE_OAUTH, "dropbox", requiresRoot = true),
     CloudProviderOption("onedrive", "Microsoft OneDrive", "Personal or Business via browser", Icons.Rounded.Cloud, CloudProviderFlow.RCLONE_OAUTH, "onedrive", requiresRoot = true),
     CloudProviderOption("mega", "MEGA", "End-to-end encrypted cloud storage", Icons.Rounded.CloudCircle, CloudProviderFlow.RCLONE_CREDS, "mega", requiresRoot = true),
@@ -75,7 +75,7 @@ internal val privateCloudProviders = listOf(
     CloudProviderOption("telegram", "Telegram Cloud", "Private channel or bot vault · Bot API", Icons.AutoMirrored.Rounded.Send, CloudProviderFlow.TELEGRAM, "telegram", requiresRoot = false, badge = "No root"),
     CloudProviderOption("nextcloud", "Nextcloud / OwnCloud", "Self-hosted cloud · Works root & non-root", Icons.Rounded.Language, CloudProviderFlow.NEXTCLOUD, "webdav", requiresRoot = false, badge = "No root"),
     CloudProviderOption("webdav", "WebDAV Server", "Koofr, Hetzner Storage Box, custom DAV", Icons.Rounded.Public, CloudProviderFlow.WEBDAV, "webdav", requiresRoot = false, badge = "No root"),
-    CloudProviderOption("saf", "Cloud Folder (Files)", "Drive, OneDrive, Syncthing or USB OTG", Icons.Rounded.FolderShared, CloudProviderFlow.SAF_FOLDER, "saf", requiresRoot = false, badge = "No root")
+    CloudProviderOption("local_folder", "Local / OTG / Synced Folder", "USB OTG, SD card, or Syncthing folder", Icons.Rounded.FolderShared, CloudProviderFlow.LOCAL_FOLDER, "local", requiresRoot = false, badge = "Direct")
 )
 
 internal val proNasProviders = listOf(

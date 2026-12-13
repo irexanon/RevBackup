@@ -63,9 +63,9 @@ enum class BackupMode(val apiKey: String, val label: String, val subtitle: Strin
 }
 
 enum class CompressionCodec(val apiKey: String, val label: String) {
-    ZSTD_FAST("zstd:3", "Zstd (Fast)"),
-    ZSTD("zstd:10", "Zstd (Balanced)"),
-    ZSTD_MAX("zstd:19", "Zstd (Max)"),
+    ZSTD_FAST("zstd:1", "Zstd (Fast)"),
+    ZSTD("zstd:3", "Zstd (Balanced)"),
+    ZSTD_MAX("zstd:9", "Zstd (Compact)"),
     LZ4("lz4", "LZ4 (Fastest)"),
     GZIP("gzip", "Gzip (Universal)"),
     NONE("none", "None (Raw)")
@@ -437,7 +437,7 @@ data class AuditLogEntry(
 
 data class AppEngineConfig(
     val defaultBackupMode: String = "full", // full | snapshot | mirror
-    val compression: String = "zstd:10",
+    val compression: String = "zstd:1",
     val networkPolicy: String = "any", // any | wifi | mobile | off
     val batchAppTimeoutSec: Int = 1800,
     val thermalThrottle: Boolean = true,
@@ -630,7 +630,7 @@ data class BackupConfigProfile(
     val id: String,
     val name: String,
     val mode: String = "full",
-    val compression: String = "zstd:10",
+    val compression: String = "zstd:1",
     val items: List<String> = listOf("apk", "data", "permissions"),
     val keepCount: Int = 5,
     val encryptData: Boolean = false,

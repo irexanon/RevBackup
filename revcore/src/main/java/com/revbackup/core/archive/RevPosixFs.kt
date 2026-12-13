@@ -44,7 +44,8 @@ object RevPosixFs {
             isDir -> PosixFileKind.DIRECTORY
             else -> PosixFileKind.REGULAR
         },
-        val xattrs: Map<String, ByteArray> = emptyMap()
+        val xattrs: Map<String, ByteArray> = emptyMap(),
+        val stBlocks: Long = -1L
     ) {
         val isRegularFile: Boolean get() = kind == PosixFileKind.REGULAR
         val isSpecial: Boolean
@@ -53,7 +54,14 @@ object RevPosixFs {
                 kind != PosixFileKind.SYMLINK
     }
 
-    fun stat(file: File): PosixStat {
+    /** Fast single-syscall lstat without xattr/SELinux/NIO overhead (ideal for tree walks, listing, and sizing). */
+    fun fastStat(file: File): PosixStat = stat(file, includeSelinux = false, includeXattrs = false)
+
+    fun stat(
+        file: File,
+        includeSelinux: Boolean = false,
+        includeXattrs: Boolean = false
+    ): PosixStat {
         val osStat = runCatching {
             val st = Os.lstat(file.absolutePath)
             val m = st.st_mode
@@ -70,7 +78,7 @@ object RevPosixFs {
             val isLink = kind == PosixFileKind.SYMLINK
             val isDir = kind == PosixFileKind.DIRECTORY
             val linkTarget = if (isLink) runCatching { Os.readlink(file.absolutePath) }.getOrNull() else null
-            val selinux = if (!isLink && kind == PosixFileKind.REGULAR || isDir) {
+            val selinux = if (includeSelinux && !isLink && (kind == PosixFileKind.REGULAR || isDir)) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     runCatching {
                         val raw = Os.getxattr(file.absolutePath, "security.selinux")
@@ -78,8 +86,8 @@ object RevPosixFs {
                     }.getOrNull()?.takeIf { it.isNotBlank() }
                 } else null
             } else null
-            val xattrs = if (!isLink && (kind == PosixFileKind.REGULAR || isDir)) {
-                readAllXattrs(file)
+            val xattrs = if (includeXattrs && !isLink && (kind == PosixFileKind.REGULAR || isDir)) {
+                readAllXattrs(file, tryHostFallback = false)
             } else emptyMap()
             PosixStat(
                 uid = st.st_uid,
@@ -92,7 +100,8 @@ object RevPosixFs {
                 symlinkTarget = linkTarget,
                 selinuxContext = selinux,
                 kind = kind,
-                xattrs = xattrs
+                xattrs = xattrs,
+                stBlocks = st.st_blocks
             )
         }.getOrNull()
         if (osStat != null) return osStat
@@ -124,7 +133,7 @@ object RevPosixFs {
             symlinkTarget = linkTarget,
             selinuxContext = null,
             kind = kind,
-            xattrs = if (!isLink && (kind == PosixFileKind.REGULAR || isDir)) readHostUserXattrs(file) else emptyMap()
+            xattrs = if (includeXattrs && !isLink && (kind == PosixFileKind.REGULAR || isDir)) readHostUserXattrs(file) else emptyMap()
         )
     }
 
@@ -198,7 +207,7 @@ object RevPosixFs {
      * Reads POSIX extended attributes (including Linux file capabilities `security.capability`
      * and `user.*` / `trusted.*` attributes), excluding `security.selinux` which is tracked separately.
      */
-    fun readAllXattrs(file: File): Map<String, ByteArray> {
+    fun readAllXattrs(file: File, tryHostFallback: Boolean = true): Map<String, ByteArray> {
         val result = linkedMapOf<String, ByteArray>()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             runCatching {
@@ -221,7 +230,7 @@ object RevPosixFs {
                 }
             }
         }
-        if (result.isEmpty()) {
+        if (tryHostFallback && result.isEmpty()) {
             result.putAll(readHostUserXattrs(file))
         }
         return result
@@ -408,6 +417,81 @@ object RevPosixFs {
             append("\"symlinkTarget\":\"$escapedTarget\",")
             append("\"selinux\":\"$escapedCtx\"")
             append('}')
+        }
+    }
+
+    /**
+     * When running as root (uid 0) and writing directly to `/data/media/<uid>/...` or
+     * `/mnt/expand/<vol>/media/<uid>/...` to bypass FUSE, new files get `root:root` ownership,
+     * which Android 11+ FUSE (`MediaProvider`) hides or denies (`EACCES`) to the non-root app process.
+     * Aligns the created file/directory ownership to match the parent media directory (`media_rw`)
+     * and sets group-readable permissions (`0664` for files, `0775` for dirs).
+     */
+    /**
+     * Recursively aligns ownership and group-writable permissions on a restored tree under
+     * `/data/media/...` or `/mnt/expand/...` when written by root (`uid == 0`), so Android 11+
+     * FUSE (`MediaProvider`) and the owning app can immediately read/write restored files.
+     */
+    fun alignMediaOwnershipRecursive(rootDir: File) {
+        if (!rootDir.exists()) return
+        val path = rootDir.absolutePath
+        if (!path.startsWith("/data/media/") && !path.startsWith("/mnt/expand/")) return
+        var uid = 1023
+        var gid = 1023
+        runCatching {
+            var p = rootDir.parentFile
+            while (p != null && p.absolutePath.length >= "/data/media".length) {
+                val st = fastStat(p)
+                if (st.uid > 0 && st.gid > 0) {
+                    uid = st.uid
+                    gid = st.gid
+                    break
+                }
+                p = p.parentFile
+            }
+        }
+        val stack = ArrayDeque<File>()
+        stack.addLast(rootDir)
+        while (stack.isNotEmpty()) {
+            val cur = stack.removeLast()
+            val sym = isSymlink(cur)
+            runCatching {
+                if (sym) {
+                    Os.lchown(cur.absolutePath, uid, gid)
+                } else {
+                    Os.chown(cur.absolutePath, uid, gid)
+                    Os.chmod(cur.absolutePath, if (cur.isDirectory) 0b111_111_101 else 0b110_110_100)
+                }
+            }
+            if (!sym && cur.isDirectory) {
+                cur.listFiles()?.forEach { stack.addLast(it) }
+            }
+        }
+    }
+
+    fun alignMediaOwnership(file: File) {
+        val path = file.absolutePath
+        if (!path.startsWith("/data/media/") && !path.startsWith("/mnt/expand/")) return
+        runCatching {
+            var refDir = file.parentFile
+            var targetUid = -1
+            var targetGid = -1
+            while (refDir != null && (refDir.absolutePath.startsWith("/data/media") || refDir.absolutePath.startsWith("/mnt/expand"))) {
+                val st = runCatching { Os.stat(refDir.absolutePath) }.getOrNull()
+                if (st != null && st.st_uid > 0) {
+                    targetUid = st.st_uid
+                    targetGid = st.st_gid
+                    break
+                }
+                refDir = refDir.parentFile
+            }
+            if (targetUid <= 0) {
+                targetUid = 1023 // AID_MEDIA_RW
+                targetGid = 1023
+            }
+            runCatching { Os.lchown(path, targetUid, targetGid) }
+            val mode = if (file.isDirectory) 0b111111101 else 0b110110100 // 0775 or 0664
+            runCatching { Os.chmod(path, mode) }
         }
     }
 

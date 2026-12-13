@@ -26,6 +26,9 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.security.DigestOutputStream
+import java.security.MessageDigest
+import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -61,6 +64,7 @@ class RevAppBackupEngine(
         app: AppEntry,
         request: BackupRequest,
         sealMetadata: Boolean,
+        skipExternalParts: Boolean = false,
         onProgress: (percent: Int, phase: String, item: String) -> Unit
     ): Result<BackupRecord> = withContext(Dispatchers.IO) {
         runCatching {
@@ -80,7 +84,7 @@ class RevAppBackupEngine(
 
             val extRoot = Environment.getExternalStorageDirectory()
             val readableExtras = linkedMapOf<BackupItemType, File>()
-            if (extRoot != null) {
+            if (!skipExternalParts && extRoot != null) {
                 if (BackupItemType.MEDIA in request.items) {
                     File(extRoot, "Android/media/${app.packageName}").takeIf { it.exists() && it.canRead() }?.let {
                         readableExtras[BackupItemType.MEDIA] = it
@@ -188,31 +192,39 @@ class RevAppBackupEngine(
             val shouldEncrypt = (request.encryptApk || request.encryptData) && effectivePass.isNotBlank()
 
             val finalApkArchive = File(backupDir, if (shouldEncrypt) "apk.zip.rvb2" else "apk.zip")
-            val apkTmp = File(context.cacheDir, ".rev_apk_${System.currentTimeMillis()}_${app.packageName}.tmp")
+            // Write temp file in the SAME directory as finalApkArchive so renameTo() is atomic (zero cross-FS copy).
+            val apkTmp = File(backupDir, ".rev_apk_${System.currentTimeMillis()}.tmp")
             val apkStartMs = System.currentTimeMillis()
+            val apkDigest = MessageDigest.getInstance("SHA-256")
             var apkOk = false
             onProgress(15, if (shouldEncrypt) "archiving+encrypting" else "archiving", "apk")
             try {
                 FileOutputStream(apkTmp).use { rawFos ->
+                    val digestOut = DigestOutputStream(BufferedOutputStream(rawFos, 512 * 1024), apkDigest)
                     val baseOut = if (shouldEncrypt) {
-                        RevVaultCrypto.openEncryptingStream(rawFos, effectivePass, RevVaultCrypto.ROLE_APP_ARCHIVE)
+                        RevVaultCrypto.openEncryptingStream(digestOut, effectivePass, RevVaultCrypto.ROLE_APP_ARCHIVE)
                     } else {
-                        BufferedOutputStream(rawFos, 256 * 1024)
+                        digestOut
                     }
                     ZipOutputStream(baseOut).use { zos ->
-                        if (request.compression == CompressionCodec.NONE) {
-                            zos.setLevel(0)
-                        }
+                        // APKs are already ZIP-compressed; level 0 avoids 10-30x wasted single-thread DEFLATE CPU.
+                        zos.setLevel(Deflater.NO_COMPRESSION)
+                        val copyBuf = ByteArray(512 * 1024)
                         sourceFiles.forEachIndexed { index, (entryName, srcFile) ->
                             zos.putNextEntry(ZipEntry(entryName))
-                            BufferedInputStream(FileInputStream(srcFile), 256 * 1024).use { bis ->
-                                bis.copyTo(zos, 256 * 1024)
+                            FileInputStream(srcFile).use { fis ->
+                                while (true) {
+                                    val n = fis.read(copyBuf)
+                                    if (n <= 0) break
+                                    zos.write(copyBuf, 0, n)
+                                }
                             }
                             zos.closeEntry()
                             val pct = 15 + (((index + 1) * 40) / sourceFiles.size)
                             onProgress(pct, "archiving", entryName)
                         }
                     }
+                    digestOut.flush()
                 }
                 if (finalApkArchive.exists()) finalApkArchive.delete()
                 if (!apkTmp.renameTo(finalApkArchive)) {
@@ -231,7 +243,7 @@ class RevAppBackupEngine(
             }
 
             val partsList = mutableListOf<UnifiedBackupPart>()
-            val apkSha = sha256OfFile(finalApkArchive)
+            val apkSha = apkDigest.digest().joinToString("") { "%02x".format(it) }
             partsList.add(
                 UnifiedBackupPart(
                     partId = "apk",
