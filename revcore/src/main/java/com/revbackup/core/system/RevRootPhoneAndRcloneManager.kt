@@ -8,6 +8,8 @@ import com.revbackup.core.privilege.RootShell
 import com.revbackup.core.security.RevSecurityGuards
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import com.revbackup.core.phonedata.RevContactsCalendarWallpaperStore
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -45,9 +47,25 @@ class RevRootPhoneAndRcloneManager(
                 passphrase = usePass
             )
             val entries = res.optInt("entries", 0)
-            if (res.optBoolean("ok", false) && wifiArchive.exists() && entries > 0) {
+            val parsedNetworks = runCatching {
+                RevContactsCalendarWallpaperStore(context).loadRootWifiNetworks()
+            }.getOrDefault(emptyList())
+            if (parsedNetworks.isNotEmpty()) {
+                val arr = JSONArray()
+                parsedNetworks.forEach { net ->
+                    arr.put(JSONObject().apply {
+                        put("ssid", net.ssid)
+                        put("security", net.security)
+                        put("psk", net.preSharedKey)
+                        put("hidden", net.hidden)
+                    })
+                }
+                File(stagingDir, "wifi_networks.json").writeText(arr.toString(2))
+            }
+            if ((res.optBoolean("ok", false) && wifiArchive.exists() && entries > 0) || parsedNetworks.isNotEmpty()) {
                 backedCats.add("wifi")
-                notes.add("Wi-Fi configs ($entries files)")
+                val label = if (parsedNetworks.isNotEmpty()) "${parsedNetworks.size} Wi-Fi network(s)" else "Wi-Fi configs ($entries files)"
+                notes.add(label)
             } else {
                 wifiArchive.delete()
                 val msg = res.optString("message", "").ifBlank { "No saved Wi-Fi config files found" }
@@ -154,9 +172,11 @@ class RevRootPhoneAndRcloneManager(
                 .firstOrNull { it.exists() && it.isFile }
 
         if ("wifi" in categories) {
+            onProgress(82, "restoring", "wifi")
             val arc = findRootArchive("root_wifi")
+            var fileRestored = false
+            var fileErr = ""
             if (arc != null) {
-                onProgress(82, "restoring", "wifi")
                 val res = RevDaemonClient.restoreSystemPhoneData(
                     context = context,
                     backend = RevDaemonClient.Backend.ROOT,
@@ -165,12 +185,74 @@ class RevRootPhoneAndRcloneManager(
                     passphrase = usePass
                 )
                 if (res.optBoolean("ok", false)) {
-                    summary.add("Wi-Fi networks (toggle Wi-Fi or reboot to reload)")
+                    fileRestored = true
                 } else {
-                    summary.add("Wi-Fi restore failed: ${res.optString("message", "root service error")}")
+                    fileErr = res.optString("message", "root service error")
                 }
-            } else {
-                summary.add("Wi-Fi archive missing in backup")
+            }
+
+            // Live-inject saved networks via `cmd wifi add-network` so Android 11-15 loads them immediately without reboot
+            val networksToAdd = mutableListOf<JSONObject>()
+            val wifiJsonFile = File(stagingDir, "wifi_networks.json")
+            if (wifiJsonFile.exists()) {
+                runCatching {
+                    val arr = JSONArray(wifiJsonFile.readText())
+                    for (i in 0 until arr.length()) {
+                        arr.optJSONObject(i)?.let { networksToAdd.add(it) }
+                    }
+                }
+            } else if (fileRestored) {
+                runCatching {
+                    RevContactsCalendarWallpaperStore(context).loadRootWifiNetworks().forEach { net ->
+                        networksToAdd.add(JSONObject().apply {
+                            put("ssid", net.ssid)
+                            put("security", net.security)
+                            put("psk", net.preSharedKey)
+                            put("hidden", net.hidden)
+                        })
+                    }
+                }
+            }
+
+            var liveAdded = 0
+            for (net in networksToAdd) {
+                val ssid = net.optString("ssid").trim()
+                if (ssid.isBlank()) continue
+                val psk = net.optString("psk")
+                val secRaw = net.optString("security")
+                val hidden = net.optBoolean("hidden", false)
+                val secType = when {
+                    psk.isBlank() || secRaw.equals("Open", ignoreCase = true) || secRaw.equals("OPEN", ignoreCase = true) -> "open"
+                    secRaw.contains("WPA3", ignoreCase = true) || secRaw.contains("SAE", ignoreCase = true) -> "wpa3"
+                    else -> "wpa2"
+                }
+                val args = mutableListOf(ssid, secType)
+                val cmd = buildString {
+                    append("cmd wifi add-network \"\$1\" \"\$2\"")
+                    if (secType != "open" && psk.isNotBlank()) {
+                        args.add(psk)
+                        append(" \"\$3\"")
+                    }
+                    if (hidden) append(" -h")
+                }
+                val addRes = RootShell.execRootArgs(cmd, args, timeoutSec = 8)
+                if (addRes.exitCode == 0) {
+                    liveAdded++
+                } else if (secType == "wpa3" && psk.isNotBlank()) {
+                    val retry = RootShell.execRootArgs(
+                        "cmd wifi add-network \"\$1\" wpa2 \"\$2\"" + if (hidden) " -h" else "",
+                        listOf(ssid, psk),
+                        timeoutSec = 8
+                    )
+                    if (retry.exitCode == 0) liveAdded++
+                }
+            }
+
+            when {
+                liveAdded > 0 -> summary.add("$liveAdded Wi-Fi network(s) restored")
+                fileRestored -> summary.add("Wi-Fi configs restored (reboot to reload saved networks)")
+                arc == null && networksToAdd.isEmpty() -> summary.add("Wi-Fi restore failed: no Wi-Fi backup data found")
+                else -> summary.add("Wi-Fi restore failed: ${fileErr.ifBlank { "could not apply Wi-Fi config" }}")
             }
         }
 

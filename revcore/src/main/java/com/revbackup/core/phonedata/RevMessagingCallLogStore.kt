@@ -6,6 +6,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.os.Build
 import android.provider.CallLog
+import android.provider.ContactsContract
 import android.provider.Telephony
 import com.revbackup.core.model.CallLogPreviewItem
 import com.revbackup.core.model.MessagePreviewItem
@@ -26,9 +27,70 @@ class RevMessagingCallLogStore(private val context: Context) {
         androidx.core.content.ContextCompat.checkSelfPermission(context, perm) ==
             android.content.pm.PackageManager.PERMISSION_GRANTED
 
-    suspend fun loadMessagePreviews(limit: Int = 50): List<MessagePreviewItem> = withContext(Dispatchers.IO) {
+    private fun buildContactNameLookup(): Map<String, String> {
+        if (!hasPerm(Manifest.permission.READ_CONTACTS)) return emptyMap()
+        val map = HashMap<String, String>()
+        runCatching {
+            context.contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                arrayOf(
+                    ContactsContract.CommonDataKinds.Phone.NUMBER,
+                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME
+                ),
+                null,
+                null,
+                null
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val raw = c.getString(0).orEmpty()
+                    val name = c.getString(1).orEmpty().trim()
+                    if (name.isBlank()) continue
+                    val norm = normalizePhone(raw)
+                    if (norm.isNotBlank()) {
+                        map[norm] = name
+                        if (norm.length >= 10) map[norm.takeLast(10)] = name
+                    }
+                }
+            }
+        }
+        return map
+    }
+
+    private fun lookupContactName(lookup: Map<String, String>, address: String): String {
+        if (lookup.isEmpty()) return ""
+        val norm = normalizePhone(address)
+        if (norm.isBlank()) return ""
+        return lookup[norm] ?: if (norm.length >= 10) lookup[norm.takeLast(10)].orEmpty() else ""
+    }
+
+    private fun threadGroupKey(address: String): String {
+        val trimmed = address.trim()
+        val digits = trimmed.filter { it.isDigit() }
+        return when {
+            digits.length >= 10 && trimmed.all { it.isDigit() || it == '+' || it == '-' || it == ' ' || it == '(' || it == ')' } ->
+                digits.takeLast(10)
+            trimmed.isNotBlank() -> trimmed.lowercase()
+            else -> "unknown"
+        }
+    }
+
+    /**
+     * Loads ALL SMS conversations grouped by thread/sender with exact message counts,
+     * contact display names, and newest message snippet — matching Swift Backup.
+     * Pass [limit] <= 0 to load all conversations without truncation.
+     */
+    suspend fun loadMessagePreviews(limit: Int = 0): List<MessagePreviewItem> = withContext(Dispatchers.IO) {
         if (!hasPerm(Manifest.permission.READ_SMS)) return@withContext emptyList()
-        val list = mutableListOf<MessagePreviewItem>()
+        val contacts = buildContactNameLookup()
+        data class Acc(
+            val address: String,
+            val displayName: String,
+            val body: String,
+            val dateMs: Long,
+            val isSent: Boolean,
+            var count: Int
+        )
+        val byKey = LinkedHashMap<String, Acc>()
         runCatching {
             context.contentResolver.query(
                 Telephony.Sms.CONTENT_URI,
@@ -37,28 +99,113 @@ class RevMessagingCallLogStore(private val context: Context) {
                 null,
                 "${Telephony.Sms.DATE} DESC"
             )?.use { c ->
-                while (c.moveToNext() && list.size < limit) {
+                while (c.moveToNext()) {
                     val addr = c.getString(0).orEmpty().ifBlank { "Unknown" }
                     val body = c.getString(1).orEmpty()
                     val date = c.getLong(2)
                     val type = c.getInt(3)
-                    list.add(
-                        MessagePreviewItem(
+                    val key = threadGroupKey(addr)
+                    val existing = byKey[key]
+                    if (existing == null) {
+                        val name = lookupContactName(contacts, addr)
+                        byKey[key] = Acc(
                             address = addr,
+                            displayName = name,
                             body = body,
                             dateMs = date,
-                            isSent = type == Telephony.Sms.MESSAGE_TYPE_SENT || type == Telephony.Sms.MESSAGE_TYPE_OUTBOX
+                            isSent = type == Telephony.Sms.MESSAGE_TYPE_SENT || type == Telephony.Sms.MESSAGE_TYPE_OUTBOX,
+                            count = 1
                         )
-                    )
+                    } else {
+                        existing.count++
+                    }
                 }
             }
         }
-        list
+        val all = byKey.values.map {
+            MessagePreviewItem(
+                address = it.address,
+                body = it.body,
+                dateMs = it.dateMs,
+                isSent = it.isSent,
+                displayName = it.displayName,
+                messageCount = it.count
+            )
+        }.sortedByDescending { it.dateMs }
+        if (limit > 0) all.take(limit) else all
+    }
+
+    fun groupSmsJsonToPreviews(arr: JSONArray): List<MessagePreviewItem> {
+        val contacts = buildContactNameLookup()
+        data class Acc(
+            val address: String,
+            val displayName: String,
+            var body: String,
+            var dateMs: Long,
+            var isSent: Boolean,
+            var count: Int
+        )
+        val byKey = LinkedHashMap<String, Acc>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val addr = o.optString("address").ifBlank { "Unknown" }
+            val body = o.optString("body")
+            val date = o.optLong("date", 0L)
+            val type = o.optInt("type", Telephony.Sms.MESSAGE_TYPE_INBOX)
+            val isSent = type == Telephony.Sms.MESSAGE_TYPE_SENT || type == Telephony.Sms.MESSAGE_TYPE_OUTBOX
+            val key = threadGroupKey(addr)
+            val existing = byKey[key]
+            if (existing == null) {
+                byKey[key] = Acc(
+                    address = addr,
+                    displayName = lookupContactName(contacts, addr),
+                    body = body,
+                    dateMs = date,
+                    isSent = isSent,
+                    count = 1
+                )
+            } else {
+                existing.count++
+                if (date > existing.dateMs) {
+                    existing.dateMs = date
+                    existing.body = body
+                    existing.isSent = isSent
+                }
+            }
+        }
+        return byKey.values.map {
+            MessagePreviewItem(
+                address = it.address,
+                body = it.body,
+                dateMs = it.dateMs,
+                isSent = it.isSent,
+                displayName = it.displayName,
+                messageCount = it.count
+            )
+        }.sortedByDescending { it.dateMs }
+    }
+
+    fun parseCallLogsJsonToPreviews(arr: JSONArray): List<CallLogPreviewItem> {
+        val list = ArrayList<CallLogPreviewItem>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            list.add(
+                CallLogPreviewItem(
+                    number = o.optString("number").ifBlank { "Private number" },
+                    cachedName = o.optString("cached_name"),
+                    type = o.optInt("type", CallLog.Calls.INCOMING_TYPE),
+                    durationSec = o.optLong("duration", 0L),
+                    dateMs = o.optLong("date", 0L)
+                )
+            )
+        }
+        return list.sortedByDescending { it.dateMs }
     }
 
     @SuppressLint("MissingPermission")
-    suspend fun loadCallLogPreviews(limit: Int = 50): List<CallLogPreviewItem> = withContext(Dispatchers.IO) {
+    suspend fun loadCallLogPreviews(limit: Int = 0): List<CallLogPreviewItem> = withContext(Dispatchers.IO) {
         if (!hasPerm(Manifest.permission.READ_CALL_LOG)) return@withContext emptyList()
+        val cap = if (limit > 0) limit else 5000
         val list = mutableListOf<CallLogPreviewItem>()
         runCatching {
             context.contentResolver.query(
@@ -74,7 +221,7 @@ class RevMessagingCallLogStore(private val context: Context) {
                 null,
                 "${CallLog.Calls.DATE} DESC"
             )?.use { c ->
-                while (c.moveToNext() && list.size < limit) {
+                while (c.moveToNext() && list.size < cap) {
                     list.add(
                         CallLogPreviewItem(
                             number = c.getString(0).orEmpty().ifBlank { "Private number" },
@@ -341,30 +488,46 @@ class RevMessagingCallLogStore(private val context: Context) {
         var added = 0
         var skipped = 0
         var consecutiveErrors = 0
-        val maxRetries = 10
+        var lastError: String? = null
+        val maxRetries = 12
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
-            val number = o.optString("number")
+            val rawNumber = o.optString("number").trim()
+            val number = if (rawNumber.isBlank() || rawNumber.equals("Private number", ignoreCase = true)) "-1" else rawNumber
             val date = o.optLong("date", 0L)
             val type = o.optInt("type", CallLog.Calls.INCOMING_TYPE)
-            if (number.isBlank() || date <= 0L) continue
+            if (date <= 0L) continue
             val key = "${normalizePhone(number)}|$date|$type"
             if (existing.contains(key)) {
                 skipped++
                 continue
             }
+            val duration = o.optLong("duration", 0L).coerceAtLeast(0L)
             val cv = ContentValues().apply {
                 put(CallLog.Calls.NUMBER, number)
                 val cachedName = o.optString("cached_name")
                 if (cachedName.isNotBlank()) put(CallLog.Calls.CACHED_NAME, cachedName)
                 put(CallLog.Calls.TYPE, type)
                 put(CallLog.Calls.DATE, date)
-                put(CallLog.Calls.DURATION, o.optLong("duration", 0L))
+                put(CallLog.Calls.DURATION, duration)
                 val iso = o.optString("country_iso")
                 if (iso.isNotBlank()) put(CallLog.Calls.COUNTRY_ISO, iso)
                 put(CallLog.Calls.NEW, o.optInt("new", 0))
             }
-            val inserted = runCatching { resolver.insert(CallLog.Calls.CONTENT_URI, cv) }.getOrNull()
+            val firstTry = runCatching { resolver.insert(CallLog.Calls.CONTENT_URI, cv) }
+            val inserted = firstTry.getOrNull() ?: run {
+                lastError = firstTry.exceptionOrNull()?.message
+                // Retry with minimal universal columns (fixes OxygenOS / ColorOS / OneUI strict column checks)
+                val minimalCv = ContentValues().apply {
+                    put(CallLog.Calls.NUMBER, number)
+                    put(CallLog.Calls.TYPE, type)
+                    put(CallLog.Calls.DATE, date)
+                    put(CallLog.Calls.DURATION, duration)
+                }
+                val retry = runCatching { resolver.insert(CallLog.Calls.CONTENT_URI, minimalCv) }
+                if (retry.isFailure) lastError = retry.exceptionOrNull()?.message ?: lastError
+                retry.getOrNull()
+            }
             if (inserted != null) {
                 added++
                 existing.add(key)
@@ -372,10 +535,12 @@ class RevMessagingCallLogStore(private val context: Context) {
             } else {
                 consecutiveErrors++
                 if (consecutiveErrors >= maxRetries) {
-                    // Retry cap reached; stop hammering ContentResolver
                     break
                 }
             }
+        }
+        if (added == 0 && skipped == 0 && arr.length() > 0) {
+            error("ERR_CALL_LOG_WRITE: Android blocked writing call logs${lastError?.let { " ($it)" } ?: ""}. Check Call Logs permission.")
         }
         return added to skipped
     }

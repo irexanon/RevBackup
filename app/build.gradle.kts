@@ -16,8 +16,8 @@ android {
     applicationId = "com.revbackup.app"
     minSdk = 24
     targetSdk = 36
-    versionCode = 253
-    versionName = "2.5.3"
+    versionCode = 254
+    versionName = "2.5.4"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

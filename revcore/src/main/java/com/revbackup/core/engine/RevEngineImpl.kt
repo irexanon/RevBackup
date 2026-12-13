@@ -195,7 +195,7 @@ internal class RevEngineImpl(private val env: EngineEnvironment) : RevEngine, Re
             list.size to list.maxByOrNull { it.createdAt }?.createdAt
         }
         val cachedByPkg = runCatching { store.indexRepository.getCachedApps(userId).associateBy { it.packageName } }.getOrDefault(emptyMap())
-        val installed = inspector.listInstalledApps(cfg.excludedPackages, backupCounts, cachedByPkg)
+        val installed = inspector.listInstalledApps(cfg.excludedPackages, backupCounts, cachedByPkg, userId = userId, isRooted = isRooted)
         val installedPkgs = installed.map { it.packageName }.toSet()
         val uninstalledFromBackups = backups
             .filter { it.packageName !in installedPkgs }
@@ -259,7 +259,7 @@ internal class RevEngineImpl(private val env: EngineEnvironment) : RevEngine, Re
             is EngineRestoreRequest.SpecialPhoneData ->
                 specialCoordinator.startSpecialRestore(request.ref, request.categories, request.password)
             is EngineRestoreRequest.LocalPath ->
-                specialCoordinator.startPathRestore(request.ref, request.password, request.customTargetPath)
+                specialCoordinator.startPathRestore(request.ref, request.password, request.customTargetPath, request.restoreStrategy)
             is EngineRestoreRequest.SafTree ->
                 specialCoordinator.startSafPathRestore(request.ref, request.targetTreeUri, request.password)
             is EngineRestoreRequest.AdbTree ->
@@ -409,6 +409,17 @@ internal class RevEngineImpl(private val env: EngineEnvironment) : RevEngine, Re
 
     override suspend fun loadCallLogPreviews(limit: Int): RevResult<List<CallLogPreviewItem>> =
         RevResult.catching { phoneDataEngine.loadCallLogPreviews(limit) }
+
+    override suspend fun loadBackupMessagePreviews(ref: String, passphrase: String): RevResult<List<MessagePreviewItem>> =
+        RevResult.catching { phoneDataEngine.loadBackupMessagePreviews(ref, passphrase) }
+
+    override suspend fun loadBackupCallLogPreviews(ref: String, passphrase: String): RevResult<List<CallLogPreviewItem>> =
+        RevResult.catching { phoneDataEngine.loadBackupCallLogPreviews(ref, passphrase) }
+
+    override suspend fun ensureSelfPermissionsViaPrivilege(permissions: List<String>): RevResult<Boolean> =
+        RevResult.catching {
+            if (!isRooted) false else phoneDataEngine.ensureSelfPermissionsViaRoot(permissions)
+        }
 
     override suspend fun loadRootWifiNetworks(): RevResult<List<WifiNetworkEntry>> =
         RevResult.catching { if (isRooted) phoneDataEngine.loadRootWifiNetworks() else emptyList() }

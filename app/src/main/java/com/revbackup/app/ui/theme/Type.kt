@@ -48,21 +48,21 @@ private fun role(
 )
 
 private fun buildRevTypography(display: FontFamily, body: FontFamily) = Typography(
-    displayLarge = role(display, FontWeight.Normal, 48f, 54f, -0.25f),
-    displayMedium = role(display, FontWeight.Normal, 38f, 44f),
-    displaySmall = role(display, FontWeight.Medium, 32f, 38f),
-    headlineLarge = role(display, FontWeight.SemiBold, 26f, 32f),
-    headlineMedium = role(display, FontWeight.SemiBold, 23f, 29f),
-    headlineSmall = role(display, FontWeight.SemiBold, 20f, 26f),
-    titleLarge = role(display, FontWeight.SemiBold, 19.5f, 25f),
-    titleMedium = role(body, FontWeight.SemiBold, 15.5f, 21f, 0.1f),
-    titleSmall = role(body, FontWeight.SemiBold, 13.5f, 18.5f, 0.1f),
-    bodyLarge = role(body, FontWeight.Normal, 15f, 21f, 0.15f),
-    bodyMedium = role(body, FontWeight.Normal, 13.5f, 19f, 0.15f),
-    bodySmall = role(body, FontWeight.Normal, 12f, 16.5f, 0.2f),
-    labelLarge = role(body, FontWeight.Medium, 13.5f, 18f, 0.1f),
-    labelMedium = role(body, FontWeight.Medium, 11.5f, 15.5f, 0.35f),
-    labelSmall = role(body, FontWeight.Medium, 10.5f, 14f, 0.45f)
+    displayLarge = role(display, FontWeight.Normal, 54f, 60f, -0.25f),
+    displayMedium = role(display, FontWeight.Normal, 44f, 50f),
+    displaySmall = role(display, FontWeight.Medium, 36f, 42f),
+    headlineLarge = role(display, FontWeight.SemiBold, 30f, 36f),
+    headlineMedium = role(display, FontWeight.SemiBold, 26f, 32f),
+    headlineSmall = role(display, FontWeight.SemiBold, 23f, 29f),
+    titleLarge = role(display, FontWeight.SemiBold, 22f, 28f),
+    titleMedium = role(body, FontWeight.SemiBold, 17.5f, 23f, 0.1f),
+    titleSmall = role(body, FontWeight.SemiBold, 15f, 20.5f, 0.1f),
+    bodyLarge = role(body, FontWeight.Normal, 16.5f, 23f, 0.15f),
+    bodyMedium = role(body, FontWeight.Normal, 15f, 21f, 0.15f),
+    bodySmall = role(body, FontWeight.Normal, 13.5f, 18.5f, 0.2f),
+    labelLarge = role(body, FontWeight.Medium, 15f, 20f, 0.1f),
+    labelMedium = role(body, FontWeight.Medium, 13f, 17.5f, 0.25f),
+    labelSmall = role(body, FontWeight.Medium, 11.5f, 15.5f, 0.35f)
 )
 
 /** Unified RevBackup typography matched to Swift Backup's crisp proportions. */

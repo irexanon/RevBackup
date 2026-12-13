@@ -19,6 +19,7 @@ import com.revbackup.core.model.PartOutcome
 import com.revbackup.core.model.PartOutcomeStatus
 import com.revbackup.core.model.SpecialBackupRecord
 import com.revbackup.core.model.WifiNetworkEntry
+import com.revbackup.core.privilege.RootShell
 import com.revbackup.core.privilege.SecurityValidators
 import com.revbackup.core.store.*
 import com.revbackup.core.system.RevSystemManager
@@ -105,11 +106,112 @@ class RevPhoneDataEngine(
         Telephony.Sms.getDefaultSmsPackage(context) == context.packageName
     }.getOrDefault(false)
 
-    suspend fun loadMessagePreviews(limit: Int = 50): List<MessagePreviewItem> =
+    /**
+     * Grants runtime permissions and clears Android 13+ `ACCESS_RESTRICTED_SETTINGS` for RevBackup
+     * via Root/Shizuku daemon so sideloaded APK users on rooted devices never hit the
+     * "Restricted settings" wall for SMS, Call Logs, Contacts, or Calendar.
+     */
+    suspend fun ensureSelfPermissionsViaRoot(permissions: Collection<String>): Boolean = withContext(Dispatchers.IO) {
+        val pkg = context.packageName
+        if (pkg.isBlank() || permissions.isEmpty()) return@withContext true
+        runCatching {
+            RootShell.execRootArgs(
+                "appops set --uid \"\$1\" ACCESS_RESTRICTED_SETTINGS allow 2>/dev/null; " +
+                    "appops set \"\$1\" ACCESS_RESTRICTED_SETTINGS allow 2>/dev/null; true",
+                listOf(pkg),
+                timeoutSec = 6
+            )
+            permissions.distinct().forEach { perm ->
+                if (perm.matches(Regex("^[A-Za-z0-9_.]+$"))) {
+                    RootShell.execRootArgs("pm grant \"\$1\" \"\$2\" 2>/dev/null; true", listOf(pkg, perm), timeoutSec = 6)
+                }
+            }
+        }
+        permissions.all { hasPerm(it) }
+    }
+
+    private suspend fun ensureWriteSmsAppOpViaRoot(): Boolean = withContext(Dispatchers.IO) {
+        val pkg = context.packageName
+        if (pkg.isBlank()) return@withContext false
+        val r = RootShell.execRootArgs(
+            "appops set --uid \"\$1\" WRITE_SMS allow 2>/dev/null; " +
+                "appops set \"\$1\" WRITE_SMS allow 2>/dev/null",
+            listOf(pkg),
+            timeoutSec = 6
+        )
+        r.exitCode == 0
+    }
+
+    suspend fun loadMessagePreviews(limit: Int = 0): List<MessagePreviewItem> =
         messagingStore.loadMessagePreviews(limit)
 
-    suspend fun loadCallLogPreviews(limit: Int = 50): List<CallLogPreviewItem> =
+    suspend fun loadCallLogPreviews(limit: Int = 0): List<CallLogPreviewItem> =
         messagingStore.loadCallLogPreviews(limit)
+
+    suspend fun loadBackupMessagePreviews(ref: String, passphrase: String = ""): List<MessagePreviewItem> = withContext(Dispatchers.IO) {
+        runCatching {
+            val stageDir = extractSpecialBackupToTemp(ref, passphrase) ?: return@withContext emptyList()
+            try {
+                val smsFile = File(stageDir, "messages_sms.json")
+                val arr = if (smsFile.exists()) {
+                    JSONArray(smsFile.readText())
+                } else {
+                    messagingStore.readMessagesFromConversationBundles(stageDir)
+                }
+                messagingStore.groupSmsJsonToPreviews(arr)
+            } finally {
+                stageDir.deleteRecursively()
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun loadBackupCallLogPreviews(ref: String, passphrase: String = ""): List<CallLogPreviewItem> = withContext(Dispatchers.IO) {
+        runCatching {
+            val stageDir = extractSpecialBackupToTemp(ref, passphrase) ?: return@withContext emptyList()
+            try {
+                val callsFile = File(stageDir, "call_logs.json")
+                if (!callsFile.exists()) return@withContext emptyList()
+                messagingStore.parseCallLogsJsonToPreviews(JSONArray(callsFile.readText()))
+            } finally {
+                stageDir.deleteRecursively()
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun extractSpecialBackupToTemp(ref: String, passphrase: String): File? {
+        val dir = File(ref)
+        val mfFile = File(dir, "manifest.json")
+        if (!mfFile.exists()) return null
+        val mfObj = JSONObject(mfFile.readText())
+        val archiveName = mfObj.optString("archive_file", "special.zip").ifBlank { "special.zip" }
+        val archiveFile = File(dir, archiveName).takeIf { it.exists() }
+            ?: File(dir, "special.zip").takeIf { it.exists() }
+            ?: File(dir, "special.zip.rvb2").takeIf { it.exists() }
+            ?: return null
+        val encrypted = mfObj.optBoolean("encrypted", false) || archiveFile.name.endsWith(".rvb2")
+        val stageDir = File(context.cacheDir, "sp_prev_${System.currentTimeMillis()}").apply { mkdirs() }
+        val zipFile = if (encrypted) {
+            if (passphrase.isBlank()) {
+                stageDir.deleteRecursively()
+                return null
+            }
+            File(stageDir, "dec.zip").also { engine.decryptFileAesGcmPublic(archiveFile, it, passphrase) }
+        } else archiveFile
+        ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                val safeName = SecurityValidators.sanitizeArchiveEntry(entry.name)
+                if (safeName != null && !entry.isDirectory) {
+                    val out = SecurityValidators.requirePathUnderTarget(stageDir, safeName)
+                    out.parentFile?.mkdirs()
+                    FileOutputStream(out).use { zis.copyTo(it) }
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+        return stageDir
+    }
 
     suspend fun loadRootWifiNetworks(): List<WifiNetworkEntry> =
         contactsWallpaperStore.loadRootWifiNetworks()
@@ -141,7 +243,7 @@ class RevPhoneDataEngine(
                 error("Select at least one phone data category to back up.")
             }
 
-            val outDir = unified.allocateBackupDir(BackupKind.PHONE_DATA, "bundle")
+            val outDir = unified.allocatePhoneDataDir(wanted)
             val stagingDir = File(context.cacheDir, "sp_stage_${System.currentTimeMillis()}").apply { mkdirs() }
 
             val partsList = mutableListOf<UnifiedBackupPart>()
@@ -182,7 +284,7 @@ class RevPhoneDataEngine(
             try {
                 if ("contacts" in wanted) {
                     runPart("contacts") {
-                        if (!hasPerm(Manifest.permission.READ_CONTACTS)) {
+                        if (!hasPerm(Manifest.permission.READ_CONTACTS) && !(isRooted && ensureSelfPermissionsViaRoot(listOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS)))) {
                             error("ERR_PERMISSION_CONTACTS: Grant Contacts permission to back up contacts.")
                         }
                         onProgress(18, "exporting", "contacts")
@@ -195,7 +297,7 @@ class RevPhoneDataEngine(
 
                 if ("messages" in wanted) {
                     runPart("messages") {
-                        if (!hasPerm(Manifest.permission.READ_SMS)) {
+                        if (!hasPerm(Manifest.permission.READ_SMS) && !(isRooted && ensureSelfPermissionsViaRoot(listOf(Manifest.permission.READ_SMS)))) {
                             error("ERR_PERMISSION_SMS: Grant SMS permission to back up text messages.")
                         }
                         onProgress(36, "exporting", "messages")
@@ -218,7 +320,7 @@ class RevPhoneDataEngine(
 
                 if ("call_logs" in wanted) {
                     runPart("call_logs") {
-                        if (!hasPerm(Manifest.permission.READ_CALL_LOG)) {
+                        if (!hasPerm(Manifest.permission.READ_CALL_LOG) && !(isRooted && ensureSelfPermissionsViaRoot(listOf(Manifest.permission.READ_CALL_LOG, Manifest.permission.WRITE_CALL_LOG)))) {
                             error("ERR_PERMISSION_CALL_LOG: Grant Call Logs permission to back up call history.")
                         }
                         onProgress(52, "exporting", "call_logs")
@@ -233,7 +335,7 @@ class RevPhoneDataEngine(
 
                 if ("calendar" in wanted) {
                     runPart("calendar") {
-                        if (!hasPerm(Manifest.permission.READ_CALENDAR)) {
+                        if (!hasPerm(Manifest.permission.READ_CALENDAR) && !(isRooted && ensureSelfPermissionsViaRoot(listOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)))) {
                             error("ERR_PERMISSION_CALENDAR: Grant Calendar permission to back up events.")
                         }
                         onProgress(66, "exporting", "calendar")
@@ -359,7 +461,7 @@ class RevPhoneDataEngine(
                         backupId = outDir.name,
                         ref = outDir.absolutePath,
                         kind = BackupKind.PHONE_DATA,
-                        scopeId = "phone_data",
+                        scopeId = unified.phoneDataCategoryFolderName(wanted),
                         title = "Phone Data (${succeededCats.joinToString(", ")})",
                         createdAt = createdIso,
                         createdAtMs = nowMs,
@@ -493,7 +595,7 @@ class RevPhoneDataEngine(
                 if ("contacts" in targetCats && File(stageDir, "contacts.json").exists()) {
                     val t0 = System.currentTimeMillis()
                     runCatching {
-                        if (!hasPerm(Manifest.permission.WRITE_CONTACTS)) {
+                        if (!hasPerm(Manifest.permission.WRITE_CONTACTS) && !(isRooted && ensureSelfPermissionsViaRoot(listOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS)))) {
                             error("ERR_PERMISSION_CONTACTS: Grant Contacts permission to restore contacts.")
                         }
                         onProgress(60, "restoring", "contacts")
@@ -506,7 +608,7 @@ class RevPhoneDataEngine(
                 if ("call_logs" in targetCats && File(stageDir, "call_logs.json").exists()) {
                     val t0 = System.currentTimeMillis()
                     runCatching {
-                        if (!hasPerm(Manifest.permission.WRITE_CALL_LOG)) {
+                        if (!hasPerm(Manifest.permission.WRITE_CALL_LOG) && !(isRooted && ensureSelfPermissionsViaRoot(listOf(Manifest.permission.READ_CALL_LOG, Manifest.permission.WRITE_CALL_LOG)))) {
                             error("ERR_PERMISSION_CALL_LOG: Grant Call Logs permission to restore call history.")
                         }
                         onProgress(72, "restoring", "call_logs")
@@ -533,11 +635,21 @@ class RevPhoneDataEngine(
                             val xmlFile = File(stageDir, "messages_sms.xml")
                             if (xmlFile.exists()) xmlFile.copyTo(File(dir, "messages_sms_export.xml"), overwrite = true)
 
+                            if (isRooted) {
+                                ensureSelfPermissionsViaRoot(listOf(Manifest.permission.READ_SMS))
+                            }
                             if (store.env.isDefaultSmsApp()) {
                                 val (added, skipped) = messagingStore.importSmsMessages(smsArr)
                                 summary.add("$added SMS restored ($skipped duplicates skipped) — restore your default messaging app now")
+                            } else if (isRooted && ensureWriteSmsAppOpViaRoot()) {
+                                val (added, skipped) = messagingStore.importSmsMessages(smsArr)
+                                if (added > 0 || skipped > 0 || count == 0) {
+                                    summary.add("$added SMS restored ($skipped duplicates skipped)")
+                                } else {
+                                    error("ERR_DEFAULT_SMS_ROLE: $count SMS ready — set RevBackup temporarily as Default SMS app to write inbox")
+                                }
                             } else {
-                                error("ERR_DEFAULT_SMS_ROLE: $count SMS extracted, but Android requires setting RevBackup temporarily as Default SMS app to write inbox")
+                                error("ERR_DEFAULT_SMS_ROLE: $count SMS ready — set RevBackup temporarily as Default SMS app to write inbox")
                             }
                         }.onSuccess { recordOutcome("messages", "Messages", t0) }
                          .onFailure { recordOutcome("messages", "Messages", t0, err = it) }
@@ -547,7 +659,7 @@ class RevPhoneDataEngine(
                 if ("calendar" in targetCats && File(stageDir, "calendar.json").exists()) {
                     val t0 = System.currentTimeMillis()
                     runCatching {
-                        if (!hasPerm(Manifest.permission.WRITE_CALENDAR)) {
+                        if (!hasPerm(Manifest.permission.WRITE_CALENDAR) && !(isRooted && ensureSelfPermissionsViaRoot(listOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)))) {
                             error("ERR_PERMISSION_CALENDAR: Grant Calendar permission to restore events.")
                         }
                         onProgress(86, "restoring", "calendar")

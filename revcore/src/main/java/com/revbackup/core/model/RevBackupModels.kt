@@ -564,7 +564,9 @@ data class MessagePreviewItem(
     val address: String,
     val body: String,
     val dateMs: Long,
-    val isSent: Boolean
+    val isSent: Boolean,
+    val displayName: String = "",
+    val messageCount: Int = 1
 )
 
 data class CallLogPreviewItem(

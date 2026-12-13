@@ -325,6 +325,15 @@ internal object RevDaemonSystemOps {
         val targetDir = resolvePhoneCategoryDir(category, forRestore = true)
             ?: return JSONObject().put("ok", false).put("code", "ERR_NOT_FOUND").put("message", "Target directory not found for $category")
         return runCatching {
+            if (category == "wifi") {
+                // Disable Wi-Fi BEFORE writing WifiConfigStore.xml so WifiService does not flush
+                // its in-memory config on shutdown and overwrite our restored file.
+                runCatching {
+                    runFixedProcess(listOf("cmd", "wifi", "set-wifi-enabled", "disabled"), 6)
+                    runFixedProcess(listOf("svc", "wifi", "disable"), 6)
+                    Thread.sleep(700L)
+                }
+            }
             val stats = RevArchiveEngine.unpackArchiveToTargets(
                 archiveFile = File(archivePath),
                 targets = listOf(
@@ -341,12 +350,20 @@ internal object RevDaemonSystemOps {
                     runCatching { callback?.onProgress(pct, "restoring-$category", item, done, total) }
                 }
             )
+            if (category == "wifi") {
+                runCatching {
+                    runFixedProcess(listOf("chown", "-R", "1000:1010", targetDir.absolutePath), 10)
+                    targetDir.listFiles()?.filter { it.isFile && it.name.endsWith(".xml") }?.forEach { xml ->
+                        runFixedProcess(listOf("chmod", "600", xml.absolutePath), 5)
+                    }
+                }
+            }
             RevPosixFs.restoreconRecursive(targetDir)
             if (category == "wifi") {
                 runCatching {
-                    runFixedProcess(listOf("cmd", "wifi", "set-wifi-enabled", "disabled"), 5)
-                    Thread.sleep(600L)
-                    runFixedProcess(listOf("cmd", "wifi", "set-wifi-enabled", "enabled"), 5)
+                    runFixedProcess(listOf("cmd", "wifi", "set-wifi-enabled", "enabled"), 6)
+                    runFixedProcess(listOf("svc", "wifi", "enable"), 6)
+                    Thread.sleep(1000L)
                 }
             }
             JSONObject()

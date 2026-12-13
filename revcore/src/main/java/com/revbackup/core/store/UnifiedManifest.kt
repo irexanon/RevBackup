@@ -705,7 +705,10 @@ object UnifiedManifestCodec {
         if (hinted != null) return hinted
         val path = dir.absolutePath
         return when {
-            json.has("categories") || path.contains("/.special_backups/") || path.contains("/.special/") -> BackupKind.PHONE_DATA
+            json.has("categories") || path.contains("/.special_backups/") || path.contains("/.special/") ||
+                path.contains("/phone_data/") || path.contains("/messages/") || path.contains("/call_logs/") ||
+                path.contains("/wallpapers/") || path.contains("/wifi/") || path.contains("/settings/") ||
+                path.contains("/contacts/") || path.contains("/calendar/") -> BackupKind.PHONE_DATA
             json.has("source_path") || json.has("saf_tree_uri") || path.contains("/.paths/") || path.contains("/folders/") -> BackupKind.FOLDER
             json.has("paths") || path.contains("/.adb_backups/") || path.contains("/adb/") -> BackupKind.ADB
             else -> BackupKind.APP

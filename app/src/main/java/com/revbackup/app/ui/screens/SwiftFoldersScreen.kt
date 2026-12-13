@@ -153,7 +153,7 @@ internal fun SwiftFoldersScreen(
     onBrowse: (String) -> Unit,
     onCreateDir: (String) -> Unit,
     onStartBackup: (String, String, String, String) -> Unit,
-    onStartRestore: (String, String, String) -> Unit,
+    onStartRestore: (String, String, String, String) -> Unit,
     onDeleteBackup: (String) -> Unit = {},
     onShareBackup: (String) -> Unit = {},
     onAddLocalBookmark: (String) -> Unit = {},
@@ -1314,8 +1314,13 @@ internal fun SwiftFoldersScreen(
                                 onClick = {
                                     val target = customRestoreLocation.ifBlank { bm.uriOrPath }
                                     val ref = rec.ref
+                                    val strategyCode = when (restoreStrategyIdx) {
+                                        0 -> "merge"
+                                        1 -> "overwrite"
+                                        else -> "clean"
+                                    }
                                     pendingRestoreRecord = null
-                                    onStartRestore(ref, target, "")
+                                    onStartRestore(ref, target, "", strategyCode)
                                 },
                                 shape = CircleShape,
                                 colors = ButtonDefaults.buttonColors(containerColor = cs.primary, contentColor = cs.onPrimary),

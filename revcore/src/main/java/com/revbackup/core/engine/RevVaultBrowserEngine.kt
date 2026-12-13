@@ -272,6 +272,7 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
         ref: String,
         passphrase: String,
         customTargetPath: String = "",
+        restoreStrategy: String = "overwrite",
         onProgress: (Int, String, String) -> Unit
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
@@ -310,7 +311,7 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
                         )
                     ),
                     passphrase = if (mf.encrypted) passphrase else "",
-                    cleanRestore = false,
+                    cleanRestore = restoreStrategy.equals("clean", ignoreCase = true),
                     onProgress = { pct, item, _, _ ->
                         onProgress(55 + (pct * 45) / 100, "restoring", item)
                     }
@@ -331,29 +332,39 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
 
             try {
                 val targetDir = File(targetPath).apply { mkdirs() }
+                if (restoreStrategy.equals("clean", ignoreCase = true) && targetDir.exists()) {
+                    targetDir.listFiles()?.forEach { child -> runCatching { child.deleteRecursively() } }
+                }
+                val skipExisting = restoreStrategy.equals("merge", ignoreCase = true)
                 var count = 0
+                var dirCount = 0
                 onProgress(65, "restoring", targetPath)
                 ZipInputStream(BufferedInputStream(FileInputStream(tempZip))).use { zis ->
                     var entry = zis.nextEntry
                     while (entry != null) {
                         val out = SecurityValidators.requirePathUnderTarget(targetDir, entry.name)
                         if (!entry.isDirectory) {
-                            out.parentFile?.mkdirs()
-                            FileOutputStream(out).use { zis.copyTo(it, 64 * 1024) }
-                            count++
+                            if (!skipExisting || !out.exists()) {
+                                out.parentFile?.mkdirs()
+                                FileOutputStream(out).use { zis.copyTo(it, 64 * 1024) }
+                                count++
+                            }
                         } else {
                             out.mkdirs()
+                            dirCount++
                         }
                         zis.closeEntry()
                         entry = zis.nextEntry
                     }
                 }
-                if (count == 0) {
-                    error("ERR_EMPTY_ARCHIVE: Path backup archive contains no files")
-                }
                 onProgress(100, "restored", targetPath)
-                appendAudit("path-restore", targetPath, "ok", "Restored $count file(s)", "ERR_NONE")
-                "Restored $count file(s) to $targetPath"
+                val summaryMsg = if (count == 0 && dirCount > 0) {
+                    "Restored empty folder to $targetPath"
+                } else {
+                    "Restored $count file(s) to $targetPath"
+                }
+                appendAudit("path-restore", targetPath, "ok", summaryMsg, "ERR_NONE")
+                summaryMsg
             } finally {
                 if (encrypted) tempZip.delete()
             }

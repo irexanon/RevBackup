@@ -56,7 +56,7 @@ internal fun PathsExplorerScreen(
     onBrowse: (String) -> Unit,
     onCreateDir: (String) -> Unit,
     onStartBackup: (String, String, String, String) -> Unit,
-    onStartRestore: (String, String, String) -> Unit,
+    onStartRestore: (String, String, String, String) -> Unit,
     onDeleteBackup: (String) -> Unit = {},
     onShareBackup: (String) -> Unit = {},
     onAddLocalBookmark: (String) -> Unit = {},
@@ -1154,7 +1154,7 @@ internal fun PathsExplorerScreen(
                     val ref = rec.ref
                     pendingRestore = null
                     pendingRestoreTargetPath = ""
-                    onStartRestore(ref, pass, customTarget)
+                    onStartRestore(ref, customTarget, pass, "overwrite")
                 }) { Text("Restore") }
             },
             dismissButton = {

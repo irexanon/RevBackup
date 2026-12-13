@@ -134,14 +134,17 @@ fun SystemToolHostScreen(
     onBrowseDirectory: (String) -> Unit,
     onCreateDirectory: (String) -> Unit,
     onStartPathBackup: (String, String, String, String) -> Unit,
-    onStartPathRestore: (String, String, String) -> Unit,
+    onStartPathRestore: (String, String, String, String) -> Unit = { _, _, _, _ -> },
     onDeletePathBackup: (String) -> Unit = {},
     onSharePathBackup: (String) -> Unit = {},
     onAddLocalBookmark: (String) -> Unit = {},
     onRemoveBookmark: (String) -> Unit = {},
     onBackupBookmark: (FolderBookmark, String, String) -> Unit = { _, _, _ -> },
     onLoadMessagePreviews: () -> Unit = {},
+    onLoadBackupMessagePreviews: ((String) -> Unit)? = null,
     onLoadCallLogPreviews: () -> Unit = {},
+    onLoadBackupCallLogPreviews: ((String) -> Unit)? = null,
+    onEnsurePermissionsViaRoot: (((List<String>, () -> Unit) -> Unit))? = null,
     onLoadWifiNetworks: () -> Unit = {},
     isDefaultSmsApp: () -> Boolean = { false },
     onBrowseAdb: (String) -> Unit,
@@ -173,7 +176,10 @@ fun SystemToolHostScreen(
             onRefresh = onRefresh,
             loadWallpaperPreview = loadWallpaperPreview,
             onLoadMessagePreviews = onLoadMessagePreviews,
+            onLoadBackupMessagePreviews = onLoadBackupMessagePreviews,
             onLoadCallLogPreviews = onLoadCallLogPreviews,
+            onLoadBackupCallLogPreviews = onLoadBackupCallLogPreviews,
+            onEnsurePermissionsViaRoot = onEnsurePermissionsViaRoot,
             onLoadWifiNetworks = onLoadWifiNetworks,
             isDefaultSmsApp = isDefaultSmsApp,
             onStartBackup = onStartSpecialBackup,
@@ -251,7 +257,10 @@ private fun SpecialDataScreen(
     onRefresh: () -> Unit,
     loadWallpaperPreview: suspend () -> Bitmap?,
     onLoadMessagePreviews: () -> Unit = {},
+    onLoadBackupMessagePreviews: ((String) -> Unit)? = null,
     onLoadCallLogPreviews: () -> Unit = {},
+    onLoadBackupCallLogPreviews: ((String) -> Unit)? = null,
+    onEnsurePermissionsViaRoot: (((List<String>, () -> Unit) -> Unit))? = null,
     onLoadWifiNetworks: () -> Unit = {},
     isDefaultSmsApp: () -> Boolean = { false },
     onStartBackup: (List<String>, String, String, Boolean, Uri?) -> Unit,
@@ -376,8 +385,22 @@ private fun SpecialDataScreen(
         if (needed.isEmpty()) {
             action()
         } else {
-            pendingActionAfterPerms = action
-            permLauncher.launch(needed.toTypedArray())
+            if (isRooted && onEnsurePermissionsViaRoot != null) {
+                onEnsurePermissionsViaRoot(needed) {
+                    val remaining = needed.filter {
+                        ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+                    }
+                    if (remaining.isEmpty()) {
+                        action()
+                    } else {
+                        pendingActionAfterPerms = action
+                        permLauncher.launch(remaining.toTypedArray())
+                    }
+                }
+            } else {
+                pendingActionAfterPerms = action
+                permLauncher.launch(needed.toTypedArray())
+            }
         }
     }
 
@@ -1399,10 +1422,12 @@ private fun SpecialDataScreen(
                 backups = scopedBackups,
                 messagePreviews = messagePreviews,
                 isLoadingPreviews = isLoadingPreviews,
+                isRooted = isRooted,
                 hasCloudConnected = hasCloudConnected,
                 onOpenCloudSetup = onOpenCloudSetup,
                 onBack = onBack,
                 onLoadMessagePreviews = onLoadMessagePreviews,
+                onLoadBackupMessagePreviews = onLoadBackupMessagePreviews,
                 isDefaultSmsApp = isDefaultSmsApp,
                 runWithPermissions = ::runWithPermissions,
                 onStartBackup = onStartBackup,
@@ -1418,10 +1443,12 @@ private fun SpecialDataScreen(
                 backups = scopedBackups,
                 callLogPreviews = callLogPreviews,
                 isLoadingPreviews = isLoadingPreviews,
+                isRooted = isRooted,
                 hasCloudConnected = hasCloudConnected,
                 onOpenCloudSetup = onOpenCloudSetup,
                 onBack = onBack,
                 onLoadCallLogPreviews = onLoadCallLogPreviews,
+                onLoadBackupCallLogPreviews = onLoadBackupCallLogPreviews,
                 runWithPermissions = ::runWithPermissions,
                 onStartBackup = onStartBackup,
                 onStartRestore = onStartRestore,
