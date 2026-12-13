@@ -54,6 +54,24 @@ class RevSafTreeEngine(
             onProgress(10, "scanning", folderName)
             val entries = mutableListOf<Triple<String, Uri, Long>>()
             collectSafFiles(treeUri, treeDocId, "", includeHidden, skipCache, entries)
+            if (entries.isEmpty()) {
+                // Some providers return no children through SAF even though the folder has files.
+                // For primary storage, fall back to reading the real directory (needs All-files access).
+                val vol = treeDocId.substringBefore(':', "")
+                val sub = treeDocId.substringAfter(':', "")
+                if (vol == "primary") {
+                    val dir = if (sub.isBlank()) android.os.Environment.getExternalStorageDirectory()
+                    else File(android.os.Environment.getExternalStorageDirectory(), sub)
+                    runCatching {
+                        dir.walkTopDown()
+                            .onEnter { d -> skipCache.not() || d.name.lowercase(Locale.US) !in setOf("cache", "code_cache", ".thumbnails", "thumbnails", "tmp", "temp") }
+                            .filter { it.isFile && (includeHidden || !it.name.startsWith(".")) }
+                            .forEach { f ->
+                                entries.add(Triple(f.relativeTo(dir).path.replace('\\', '/'), Uri.fromFile(f), f.lastModified()))
+                            }
+                    }
+                }
+            }
             if (entries.isEmpty()) error("ERR_EMPTY_FOLDER: Selected folder '$folderName' has no readable files.")
 
             onProgress(25, "archiving", folderName)
