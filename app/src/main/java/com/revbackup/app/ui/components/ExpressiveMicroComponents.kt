@@ -311,6 +311,8 @@ fun ConnectedGroupItem(
     titleColor: Color = MaterialTheme.colorScheme.onSurface,
     subtitleColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     trailing: (@Composable () -> Unit)? = null,
+    titleMaxLines: Int = 1,
+    subtitleMaxLines: Int = 2,
     onClick: (() -> Unit)? = null
 ) {
     val shape = connectedGroupShape(position)
@@ -346,7 +348,7 @@ fun ConnectedGroupItem(
                     text = title,
                     style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
                     color = titleColor,
-                    maxLines = 1,
+                    maxLines = titleMaxLines,
                     overflow = TextOverflow.Ellipsis
                 )
                 if (!subtitle.isNullOrBlank()) {
@@ -354,7 +356,7 @@ fun ConnectedGroupItem(
                         text = subtitle,
                         style = MaterialTheme.typography.bodySmall,
                         color = subtitleColor,
-                        maxLines = 2,
+                        maxLines = subtitleMaxLines,
                         overflow = TextOverflow.Ellipsis
                     )
                 }

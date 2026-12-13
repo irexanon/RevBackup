@@ -29,11 +29,16 @@ class BackupForegroundService : Service() {
             indeterminate = true,
             ongoing = true
         )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
-        }
+        val started = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        }.isSuccess
+        // If the OS refuses a foreground service (background-start limits, missing permission),
+        // the operation still runs in-process; just don't crash the app.
+        if (!started) stopSelf(startId)
         return START_NOT_STICKY
     }
 

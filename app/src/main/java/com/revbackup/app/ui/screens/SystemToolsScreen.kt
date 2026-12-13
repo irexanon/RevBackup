@@ -312,6 +312,7 @@ private fun SpecialDataScreen(
     var showMessagePreviewSheet by remember { mutableStateOf(false) }
     var showCallLogPreviewSheet by remember { mutableStateOf(false) }
     var showWifiNetworksSheet by remember { mutableStateOf(false) }
+    var showPermissionHelp by remember { mutableStateOf(false) }
 
     LaunchedEffect(focusPreset) {
         if (focusPreset == SpecialFocusPreset.WIFI) {
@@ -328,9 +329,13 @@ private fun SpecialDataScreen(
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
-        if (grants.values.any { it }) {
+        if (grants.isNotEmpty() && grants.values.all { it }) {
             onRefresh()
             pendingActionAfterPerms?.invoke()
+        } else {
+            // Denied (or blocked by Android's "restricted settings" for sideloaded apps):
+            // tell the user exactly where to allow it instead of failing silently.
+            showPermissionHelp = true
         }
         pendingActionAfterPerms = null
     }
@@ -371,6 +376,35 @@ private fun SpecialDataScreen(
             pendingActionAfterPerms = action
             permLauncher.launch(needed.toTypedArray())
         }
+    }
+
+    if (showPermissionHelp) {
+        AlertDialog(
+            onDismissRequest = { showPermissionHelp = false },
+            title = { Text("Permission needed") },
+            text = {
+                Text(
+                    "Android didn't allow this permission, so the backup can't read it.\n\n" +
+                        "1. Tap \"Open app settings\" below.\n" +
+                        "2. Open \"Permissions\" and allow Contacts, Calendar, SMS and Call logs as needed.\n" +
+                        "3. If a permission is greyed out: tap the ⋮ menu (top right) and choose " +
+                        "\"Allow restricted settings\", then try again.\n\n" +
+                        "Then come back and tap Backup again."
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showPermissionHelp = false
+                    runCatching {
+                        context.startActivity(
+                            Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                                .setData(Uri.fromParts("package", context.packageName, null))
+                        )
+                    }
+                }) { Text("Open app settings") }
+            },
+            dismissButton = { TextButton(onClick = { showPermissionHelp = false }) { Text("Not now") } }
+        )
     }
 
     BackHandler(onBack = onBack)

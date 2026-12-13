@@ -33,6 +33,8 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -142,12 +144,22 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
     val isScanningHealth by vm.isScanningHealth.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
-    var showSplash by remember { mutableStateOf(true) }
-    var onboardingStep by remember { mutableIntStateOf(0) }
-    var currentTab by remember { mutableIntStateOf(0) }
-    var activeSubScreen by remember { mutableStateOf<ActiveSubScreen?>(null) }
-    var specialFocus by remember { mutableStateOf(SpecialFocusPreset.ALL) }
-    var toolInitialTab by remember { mutableIntStateOf(0) }
+    // Navigation state is saveable so returning from a system settings screen (battery,
+    // all-files, notifications) or an activity recreation does not replay the splash or
+    // reset onboarding / tab / sub-screen.
+    var showSplash by rememberSaveable { mutableStateOf(true) }
+    var onboardingStep by rememberSaveable { mutableIntStateOf(0) }
+    var currentTab by rememberSaveable { mutableIntStateOf(0) }
+    var activeSubScreen by rememberSaveable { mutableStateOf<ActiveSubScreen?>(null) }
+    var specialFocus by rememberSaveable { mutableStateOf(SpecialFocusPreset.ALL) }
+    var toolInitialTab by rememberSaveable { mutableIntStateOf(0) }
+    // Keeps scroll positions / per-screen rememberSaveable state alive while a screen is
+    // off-composition (e.g. Settings -> sub page -> back).
+    val saveableHolder = rememberSaveableStateHolder()
+    // Remember the last real sub-screen so the exiting layer keeps saving under its own key
+    // while the transition animates (activeSubScreen is already null by then).
+    var lastSubScreen by remember { mutableStateOf(ActiveSubScreen.APPS) }
+    activeSubScreen?.let { if (lastSubScreen != it) lastSubScreen = it }
     var lastPausedMs by remember { mutableLongStateOf(0L) }
 
     fun handleHomeDestination(dest: HomeDestination) {
@@ -403,6 +415,14 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
         },
         label = "shell_layer_transition"
     ) { layer ->
+        saveableHolder.SaveableStateProvider(
+            when (layer) {
+            ShellLayer.OP_PROGRESS -> "layer_op"
+            ShellLayer.APP_DETAIL -> "layer_app_" + (appsState.inspectedApp?.packageName ?: "")
+            ShellLayer.SUB_SCREEN -> "layer_sub_" + (activeSubScreen ?: lastSubScreen).name
+            else -> "layer_main"
+        }
+        ) {
         when (layer) {
             ShellLayer.OP_PROGRESS -> {
                 Surface(
@@ -912,7 +932,8 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                                                 animationSpec = androidx.compose.animation.core.tween(durationMillis = 220),
                                                 label = "tab_crossfade"
                                             ) { tab ->
-                                                when (tab) {
+                                                saveableHolder.SaveableStateProvider("tab_$tab") {
+when (tab) {
                                                     0 -> HomeScreen(
                                                         overview = overview,
                                                         userAppsCount = appsState.userAppsCount,
@@ -1052,6 +1073,7 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                                                         }
                                                     )
                                                 }
+}
                                             }
                                         }
                                 }
@@ -1060,6 +1082,7 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                     }
                 }
             }
+        }
         }
     }
 }

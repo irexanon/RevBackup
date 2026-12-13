@@ -20,7 +20,13 @@ import java.util.concurrent.ConcurrentHashMap
  * hooks to [EngineEnvironment.foregroundBridge] without depending on Android UI/Notifications.
  */
 internal class RevOperationTracker(private val env: EngineEnvironment) {
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO +
+            kotlinx.coroutines.CoroutineExceptionHandler { _, t ->
+                // Never let a background-operation failure kill the whole app.
+                android.util.Log.e("RevOps", "Unhandled operation error", t)
+            }
+    )
 
     private val _activeOps = MutableStateFlow<List<OperationProgress>>(emptyList())
     val activeOps: StateFlow<List<OperationProgress>> = _activeOps.asStateFlow()

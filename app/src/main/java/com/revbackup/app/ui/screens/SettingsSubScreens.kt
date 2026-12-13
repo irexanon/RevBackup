@@ -14,6 +14,7 @@ import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -608,6 +609,8 @@ fun ActivityLogScreen(
     val cs = MaterialTheme.colorScheme
     val vault = LocalVaultColors.current
     var logFilter by remember { mutableStateOf("all") }
+    var showRawLogs by rememberSaveable { mutableStateOf(false) }
+    var expandedKeys by remember { mutableStateOf(emptySet<String>()) }
     var confirmClearLogs by remember { mutableStateOf(false) }
 
     val filteredLogs = remember(logs, logFilter) {
@@ -699,6 +702,35 @@ fun ActivityLogScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = actNavBottom + 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(false to "Activity", true to "Logs").forEach { (raw, label) ->
+                        FilterChip(
+                            selected = showRawLogs == raw,
+                            onClick = { showRawLogs = raw },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+            }
+            if (showRawLogs && filteredLogs.isNotEmpty()) {
+                item(key = "raw_logs") {
+                    VaultCard(contentPadding = PaddingValues(12.dp)) {
+                        androidx.compose.foundation.text.selection.SelectionContainer {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                filteredLogs.forEach { e ->
+                                    Text(
+                                        text = "${e.timestamp}  [${e.status.uppercase()}]  ${e.op} ${e.target}".trim() +
+                                            (e.detail.ifBlank { e.code }.takeIf { it.isNotBlank() }?.let { "\n  $it" } ?: ""),
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace),
+                                        color = if (e.status != "ok" && e.status != "skipped") vault.danger else cs.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if (logs.isNotEmpty()) {
                 item {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -739,7 +771,7 @@ fun ActivityLogScreen(
                         )
                     }
                 }
-            } else {
+            } else if (!showRawLogs) {
                 listOf("Today", "Yesterday", "Earlier").forEach { sectionLabel ->
                     val bucket = groupedByDay[sectionLabel].orEmpty()
                     if (bucket.isNotEmpty()) {
@@ -752,6 +784,7 @@ fun ActivityLogScreen(
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                 )
                                 bucket.forEachIndexed { idx, entry ->
+                                    val rowKey = "${entry.timestamp}|${entry.op}|${entry.target}|$idx"
                                     val isError = entry.status != "ok" && entry.status != "skipped"
                                     val isSkipped = entry.status == "skipped"
                                     val isRestore = entry.op.contains("restore", true)
@@ -793,6 +826,11 @@ fun ActivityLogScreen(
                                         iconBg = iconBg,
                                         iconTint = iconTint,
                                         position = groupPositionFor(idx, bucket.size),
+                                        titleMaxLines = if (expandedKeys.contains(rowKey)) Int.MAX_VALUE else 2,
+                                        subtitleMaxLines = if (expandedKeys.contains(rowKey)) Int.MAX_VALUE else 3,
+                                        onClick = {
+                                            expandedKeys = if (expandedKeys.contains(rowKey)) expandedKeys - rowKey else expandedKeys + rowKey
+                                        },
                                         trailing = {
                                             StatusPill(
                                                 text = statusLabel,

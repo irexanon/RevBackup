@@ -19,6 +19,7 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -765,7 +766,11 @@ fun CloudScreen(
             // Cloud Engines Status Card (Rooted)
             if (isRooted) {
                 item {
-                    CloudEnginesCard(
+                    var showEngines by rememberSaveable { mutableStateOf(false) }
+                    TextButton(onClick = { showEngines = !showEngines }) {
+                        Text(if (showEngines) "Hide advanced cloud engines" else "Advanced: cloud engines (rclone / restic)")
+                    }
+                    if (showEngines) CloudEnginesCard(
                         status = state.binaryStatus,
                         onFetchCloudBinaries = onFetchCloudBinaries,
                         onInstallGdriveCompanion = onInstallGdriveCompanion

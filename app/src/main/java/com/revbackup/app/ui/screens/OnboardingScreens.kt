@@ -464,13 +464,19 @@ fun GettingStartedScreen(
                         position = ConnectedGroupPosition.BOTTOM,
                         onGrant = {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                                runCatching {
-                                    context.startActivity(
-                                        Intent(
-                                            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                                            Uri.parse("package:${context.packageName}")
-                                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    )
+                                // No NEW_TASK: the system dialog must stay inside our task so
+                                // pressing "Allow" returns straight to this screen.
+                                val direct = Intent(
+                                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    Uri.parse("package:${context.packageName}")
+                                )
+                                val ok = runCatching { context.startActivity(direct) }.isSuccess
+                                if (!ok) {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                        )
+                                    }
                                 }
                             }
                         }
