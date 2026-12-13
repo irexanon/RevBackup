@@ -210,7 +210,7 @@ fun AppsScreen(
                                         "$shown/${filtered.size} selected" + if (hidden > 0) " · +$hidden hidden" else ""
                                 }
                                 isRestoreMode -> "${filtered.size} saved backup${if (filtered.size == 1) "" else "s"}"
-                                else -> "${filtered.size} apps"
+                                else -> "${filtered.size} app${if (filtered.size == 1) "" else "s"}"
                             }
                             Column(
                                 modifier = Modifier

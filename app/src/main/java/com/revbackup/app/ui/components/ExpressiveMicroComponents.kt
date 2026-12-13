@@ -311,7 +311,7 @@ fun ConnectedGroupItem(
     titleColor: Color = MaterialTheme.colorScheme.onSurface,
     subtitleColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     trailing: (@Composable () -> Unit)? = null,
-    titleMaxLines: Int = 1,
+    titleMaxLines: Int = 2,
     subtitleMaxLines: Int = 2,
     onClick: (() -> Unit)? = null
 ) {
