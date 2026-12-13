@@ -581,7 +581,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
             val toDelete = _appsState.value.backups.filter { !installedPkgs.contains(it.packageName) }
             if (toDelete.isEmpty()) {
                 engine.emitMessage("No backups of missing apps found on this device.")
-                return@launch
+                return@safeLaunch
             }
             var removed = 0
             toDelete.forEach { rec ->
