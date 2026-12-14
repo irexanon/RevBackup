@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
@@ -108,46 +109,111 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        // Crash recorder: store the stack trace so the next launch can show it (and the user can copy it).
-        val crashFile = java.io.File(filesDir, "last_crash.txt")
-        val previous = Thread.getDefaultUncaughtExceptionHandler()
-        Thread.setDefaultUncaughtExceptionHandler { t, e ->
-            runCatching {
-                crashFile.writeText(
-                    "RevBackup ${runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull()} " +
-                        "Android ${Build.VERSION.SDK_INT} ${Build.MANUFACTURER} ${Build.MODEL}\n" +
-                        "thread=${t.name}\n" + android.util.Log.getStackTraceString(e)
-                )
-            }
-            previous?.uncaughtException(t, e)
-        }
+        val crashFile = java.io.File(filesDir, RevBackupApplication.CRASH_FILE_NAME)
         super.onCreate(savedInstanceState)
         pendingLaunchIntent = intent
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
-        )
+        runCatching {
+            enableEdgeToEdge(
+                statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+                navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+            )
+        }
         setContent {
-            var crashText by remember { mutableStateOf(runCatching { crashFile.takeIf { it.exists() }?.readText() }.getOrNull()) }
-            if (crashText != null) {
-                val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
-                AlertDialog(
-                    onDismissRequest = { runCatching { crashFile.delete() }; crashText = null },
-                    title = { Text("RevBackup crashed last time") },
-                    text = {
-                        androidx.compose.foundation.lazy.LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
-                            item { Text(crashText!!.take(6000), style = MaterialTheme.typography.labelSmall) }
-                        }
-                    },
-                    confirmButton = {
-                        TextButton(onClick = {
-                            clipboard.setText(androidx.compose.ui.text.AnnotatedString(crashText!!))
-                        }) { Text("Copy error") }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = { runCatching { crashFile.delete() }; crashText = null }) { Text("Dismiss") }
-                    }
+            var crashText by remember {
+                mutableStateOf(
+                    runCatching { crashFile.takeIf { it.exists() }?.readText()?.takeIf { it.isNotBlank() } }.getOrNull()
                 )
+            }
+            if (crashText != null) {
+                val trace = crashText.orEmpty()
+                val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+                val recoveryScope = rememberCoroutineScope()
+                var copied by remember { mutableStateOf(false) }
+                RevBackupTheme(
+                    themePreference = ThemePreference.DARK,
+                    dynamicColor = false
+                ) {
+                    Surface(
+                        modifier = Modifier.fillMaxSize().testTag("crash_recovery_screen"),
+                        color = MaterialTheme.colorScheme.background
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .statusBarsPadding()
+                                .navigationBarsPadding()
+                                .padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text(
+                                text = "RevBackup recovered from a crash",
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                            Text(
+                                text = "Copy this error log to report the issue, or continue launching RevBackup.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Surface(
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainer
+                            ) {
+                                androidx.compose.foundation.lazy.LazyColumn(
+                                    modifier = Modifier.fillMaxSize().padding(12.dp)
+                                ) {
+                                    item {
+                                        Text(
+                                            text = trace.take(8000),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(trace))
+                                        copied = true
+                                    },
+                                    modifier = Modifier.weight(1f).testTag("crash_copy_button")
+                                ) {
+                                    Text(if (copied) "Copied" else "Copy error")
+                                }
+                                Button(
+                                    onClick = {
+                                        runCatching { crashFile.delete() }
+                                        crashText = null
+                                    },
+                                    modifier = Modifier.weight(1f).testTag("crash_continue_button")
+                                ) {
+                                    Text("Continue")
+                                }
+                            }
+                            TextButton(
+                                onClick = {
+                                    recoveryScope.launch {
+                                        runCatching {
+                                            com.revbackup.app.data.preferences.AppPreferencesRepository(applicationContext)
+                                                .resetAllPreferences()
+                                        }
+                                        runCatching { crashFile.delete() }
+                                        crashText = null
+                                    }
+                                },
+                                modifier = Modifier.align(Alignment.CenterHorizontally).testTag("crash_reset_prefs_button")
+                            ) {
+                                Text("Reset UI preferences & launch")
+                            }
+                        }
+                    }
+                }
+                return@setContent
             }
             val vm: RevBackupViewModel = viewModel()
             val uiPrefs by vm.uiPreferences.collectAsStateWithLifecycle()

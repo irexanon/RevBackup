@@ -7,17 +7,21 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.preferencesDataStore
 import com.revbackup.core.model.BackupPreset
 import com.revbackup.app.ui.theme.AppThemeStyle
 import com.revbackup.app.ui.theme.ThemePreference
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
 
 private val Context.revBackupDataStore: DataStore<Preferences> by preferencesDataStore(
-    name = "rev_backup_ui_prefs"
+    name = "rev_backup_ui_prefs",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
 )
 
 enum class AppSwipeAction(val label: String) {
@@ -151,7 +155,9 @@ class AppPreferencesRepository(private val context: Context) {
         val PINNED_QUICK_ACTIONS = stringPreferencesKey("pinned_quick_actions")
     }
 
-    val preferencesFlow: Flow<UiPreferences> = context.revBackupDataStore.data.map { prefs ->
+    val preferencesFlow: Flow<UiPreferences> = context.revBackupDataStore.data
+        .catch { emit(emptyPreferences()) }
+        .map { prefs ->
         val themeName = prefs[Keys.THEME] ?: ThemePreference.DARK.name
         val styleName = prefs[Keys.THEME_STYLE] ?: AppThemeStyle.OBSIDIAN_MINT.name
         val presets = prefs[Keys.BACKUP_PRESETS_JSON]?.let(::decodePresets) ?: defaultBackupPresets()
@@ -389,6 +395,10 @@ class AppPreferencesRepository(private val context: Context) {
             }
             prefs[Keys.APP_TAGS_JSON] = encodeAppTags(tags)
         }
+    }
+
+    suspend fun resetAllPreferences() {
+        context.revBackupDataStore.edit { it.clear() }
     }
 
     suspend fun clearAllCustomLabels() {

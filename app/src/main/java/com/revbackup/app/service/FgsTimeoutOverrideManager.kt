@@ -36,7 +36,8 @@ object FgsTimeoutOverrideManager {
     private fun isExtendTimeoutEnabled(context: Context): Boolean = runCatching {
         val cfgFile = java.io.File(java.io.File(context.filesDir, "revbackup"), "config.json")
         if (!cfgFile.exists()) return@runCatching false
-        org.json.JSONObject(cfgFile.readText()).optBoolean("extend_schedule_data_sync_timeout", false)
+        val o = org.json.JSONObject(cfgFile.readText())
+        o.optBoolean("extend_datasync_timeout", o.optBoolean("extend_schedule_data_sync_timeout", false))
     }.getOrDefault(false)
 
     suspend fun applyIfNeeded(context: Context): Boolean = mutex.withLock {

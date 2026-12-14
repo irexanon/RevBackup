@@ -13,7 +13,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -44,7 +43,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -325,7 +323,9 @@ fun ConnectedGroupItem(
 ) {
     val shape = connectedGroupShape(position)
     val haptics = LocalHapticFeedback.current
-    val isSwitchRow = toggleChecked != null && onToggleChange != null
+    val switchChecked = toggleChecked
+    val switchCallback = onToggleChange
+    val isSwitchRow = switchChecked != null && switchCallback != null
 
     val rowContent: @Composable () -> Unit = {
         Row(
@@ -373,9 +373,9 @@ fun ConnectedGroupItem(
                 }
             }
             when {
-                isSwitchRow -> {
+                switchChecked != null && switchCallback != null -> {
                     RevBackupSwitch(
-                        checked = toggleChecked,
+                        checked = switchChecked,
                         onCheckedChange = null,
                         enabled = enabled
                     )
@@ -394,22 +394,19 @@ fun ConnectedGroupItem(
     }
 
     when {
-        isSwitchRow -> {
+        switchChecked != null && switchCallback != null -> {
+            val source = remember { MutableInteractionSource() }
             Surface(
+                checked = switchChecked,
+                onCheckedChange = { next ->
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    switchCallback(next)
+                },
+                enabled = enabled,
                 shape = shape,
                 color = containerColor,
-                modifier = modifier
-                    .fillMaxWidth()
-                    .clip(shape)
-                    .toggleable(
-                        value = toggleChecked,
-                        enabled = enabled,
-                        role = Role.Switch,
-                        onValueChange = { next ->
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onToggleChange!!.invoke(next)
-                        }
-                    )
+                interactionSource = source,
+                modifier = modifier.fillMaxWidth()
             ) {
                 rowContent()
             }
