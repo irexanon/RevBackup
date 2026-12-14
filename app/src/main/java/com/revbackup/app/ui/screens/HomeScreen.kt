@@ -498,7 +498,7 @@ fun HomeScreen(
                                 overview.isRooted -> "Granted"
                                 shizukuStatus.permissionGranted -> "Shizuku"
                                 overview.rootBinaryDenied -> "Denied"
-                                else -> "Standard"
+                                else -> "Root not available"
                             }
                             val rootStatusCode = when {
                                 overview.isRooted -> "${overview.engineVersion.substringBefore('-').ifBlank { "1.0" }}:${overview.rootBackend.displayName}"
@@ -512,7 +512,6 @@ fun HomeScreen(
                                 else -> cs.primary
                             }
                             Surface(
-                                onClick = { showModeGuideSheet = true },
                                 shape = RoundedCornerShape(20.dp),
                                 color = cs.surface,
                                 modifier = Modifier

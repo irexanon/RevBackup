@@ -22,6 +22,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.revbackup.core.api.RevFormatters
 import com.revbackup.core.model.*
 import com.revbackup.app.ui.components.*
@@ -53,8 +54,9 @@ fun StorageLocationScreen(
     var selectedPath by remember(normalizedCurrent) { mutableStateOf(normalizedCurrent) }
     var showCustomDialog by remember { mutableStateOf(false) }
 
-    val internalVol = volumes.firstOrNull { !it.removable }
-    val internalBase = internalVol?.path ?: "/storage/emulated/0"
+    // Public internal storage (like Swift), never the app-private data dir.
+    val internalBase = runCatching { android.os.Environment.getExternalStorageDirectory().absolutePath }
+        .getOrNull()?.takeIf { it.isNotBlank() } ?: "/storage/emulated/0"
     val internalTarget = "$internalBase/RevBackup"
 
     val removableSd = volumes.firstOrNull { it.removable && !it.label.contains("usb", true) }
@@ -199,22 +201,20 @@ fun StorageLocationScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    Text(
-                                        text = selectedPath,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = cs.onSurfaceVariant,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
                                 }
-                                if (hasAllFiles) {
-                                    StatusPill(
-                                        text = "Protected",
-                                        icon = Icons.Rounded.VerifiedUser,
-                                        color = vault.onVerifiedContainer,
-                                        containerColor = vault.verifiedContainer
-                                    )
-                                }
+                            }
+
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "FOLDER LOCATION",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp),
+                                    color = cs.onSurfaceVariant
+                                )
+                                Text(
+                                    text = selectedPath,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = cs.onSurface
+                                )
                             }
 
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -232,7 +232,8 @@ fun StorageLocationScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Text(
-                                        text = if (vaultSizeBytes > 0L) "Backups: ${RevFormatters.formatBytes(vaultSizeBytes)}" else "Ready for backups",
+                                        text = "${(usedFraction * 100).toInt()}% used" +
+                                            if (vaultSizeBytes > 0L) " · Backups: ${RevFormatters.formatBytes(vaultSizeBytes)}" else "",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = cs.onSurfaceVariant
                                     )
@@ -285,30 +286,26 @@ fun StorageLocationScreen(
                             enabled = true,
                             onClick = { selectedPath = internalTarget }
                         )
-                        StorageOptionCard(
-                            title = removableSd?.label ?: "SD Card",
-                            subtitle = if (removableSd != null) sdPath else "No SD card detected",
-                            icon = Icons.Rounded.SdCard,
-                            selected = sdSelected,
-                            enabled = removableSd != null,
-                            onClick = { if (removableSd != null) selectedPath = sdPath }
-                        )
-                        StorageOptionCard(
-                            title = usbOtg?.label ?: "USB OTG drive",
-                            subtitle = if (usbOtg != null) usbPath else "Connect a USB drive to back up directly",
-                            icon = Icons.Rounded.Usb,
-                            selected = usbSelected,
-                            enabled = usbOtg != null,
-                            onClick = { if (usbOtg != null) selectedPath = usbPath }
-                        )
-                        StorageOptionCard(
-                            title = "Custom folder",
-                            subtitle = if (customSelected) selectedPath else "Pick any folder on your device",
-                            icon = Icons.Rounded.CreateNewFolder,
-                            selected = customSelected,
-                            enabled = true,
-                            onClick = { showCustomDialog = true }
-                        )
+                        if (removableSd != null) {
+                            StorageOptionCard(
+                                title = removableSd.label,
+                                subtitle = sdPath,
+                                icon = Icons.Rounded.SdCard,
+                                selected = sdSelected,
+                                enabled = true,
+                                onClick = { selectedPath = sdPath }
+                            )
+                        }
+                        if (usbOtg != null) {
+                            StorageOptionCard(
+                                title = usbOtg.label,
+                                subtitle = usbPath,
+                                icon = Icons.Rounded.Usb,
+                                selected = usbSelected,
+                                enabled = true,
+                                onClick = { selectedPath = usbPath }
+                            )
+                        }
                     }
                 }
             }
@@ -403,7 +400,7 @@ private fun StorageOptionCard(
                 }
                 Column {
                     Text(title, style = MaterialTheme.typography.titleMedium, color = titleCol)
-                    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = subCol, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = subCol)
                 }
             }
             if (selected) {

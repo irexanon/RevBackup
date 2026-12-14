@@ -2027,7 +2027,7 @@ internal fun SwiftWifiFlowScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            if (!wifiBatchNoticeDismissed) {
+            if (!isRooted && !wifiBatchNoticeDismissed) {
                 item(key = "wifi_batch_notice") {
                     WifiBatchRestoreNoticeCard(
                         onDismiss = onDismissWifiBatchNotice

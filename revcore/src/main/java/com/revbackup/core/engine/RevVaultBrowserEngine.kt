@@ -362,13 +362,13 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
 
     suspend fun listLocalVolumes(): List<StorageVolumeInfo> = withContext(Dispatchers.IO) {
         buildList {
-            add(StorageVolumeInfo(stateDir.absolutePath, "App Vault Storage", false, "vault"))
             val ext = Environment.getExternalStorageDirectory()
             if (ext != null && ext.exists()) {
-                add(StorageVolumeInfo(ext.absolutePath, "Internal Shared Storage", false, "primary"))
+                add(StorageVolumeInfo(ext.absolutePath, "Internal storage", false, "primary"))
             }
-            context.getExternalFilesDir(null)?.let {
-                add(StorageVolumeInfo(it.absolutePath, "App External Files", false, "app_ext"))
+            // Fallback only if shared storage is unavailable; app-private dirs are not user-facing.
+            if (isEmpty()) {
+                add(StorageVolumeInfo(stateDir.absolutePath, "App storage", false, "vault"))
             }
         }.distinctBy { it.path }
     }
