@@ -696,7 +696,11 @@ object RevArchiveEngine {
                         pendingLongName = null
                         pendingLongLink = null
 
-                        val rawName = pax?.get("path")?.let { String(it, Charsets.UTF_8) } ?: longName ?: hdr.name
+                        val sparseSpec = RevTarWire.parseSparsePax(pax)
+                        val rawName = sparseSpec?.realName?.takeIf { it.isNotBlank() }
+                            ?: pax?.get("path")?.let { String(it, Charsets.UTF_8) }
+                            ?: longName
+                            ?: hdr.name
                         val linkName = pax?.get("linkpath")?.let { String(it, Charsets.UTF_8) } ?: longLink ?: hdr.linkName
                         val entrySize = pax?.get("size")?.let { String(it, Charsets.UTF_8).toLongOrNull() } ?: hdr.size
                         val selinux = pax?.get(RevTarWire.PAX_SELINUX_KEY)?.let { String(it, Charsets.UTF_8) }
@@ -708,7 +712,8 @@ object RevArchiveEngine {
                         val isSupportedType = type == '0'.code.toByte() ||
                             type == 0.toByte() ||
                             type == '5'.code.toByte() ||
-                            type == '2'.code.toByte()
+                            type == '2'.code.toByte() ||
+                            (sparseSpec != null)
                         if (!isSupportedType) {
                             skippedSpecial++
                             val kindDesc = when (type.toInt().toChar()) {
@@ -795,19 +800,52 @@ object RevArchiveEngine {
                             else -> {
                                 outFile.parentFile?.mkdirs()
                                 if (RevPosixFs.isSymlink(outFile)) outFile.delete()
-                                BufferedOutputStream(FileOutputStream(outFile), IO_BUFFER_SIZE).use { fos ->
-                                    var left = entrySize
-                                    while (left > 0L) {
-                                        if (isCancelled()) throw InterruptedException("ERR_CANCELLED: Restore cancelled")
-                                        val want = minOf(ioBuf.size.toLong(), left).toInt()
-                                        val read = tarStream.read(ioBuf, 0, want)
-                                        if (read <= 0) break
-                                        fos.write(ioBuf, 0, read)
-                                        left -= read
-                                        bytesDone += read
+                                if (sparseSpec != null) {
+                                    var remainingPayload = entrySize
+                                    val extents = if (sparseSpec.formatMajor == 1 && sparseSpec.formatMinor == 0 && sparseSpec.extents.isEmpty()) {
+                                        val (parsedExtents, headerConsumed) = RevTarWire.readPax10SparseHeader(tarStream)
+                                        remainingPayload = (entrySize - headerConsumed).coerceAtLeast(0L)
+                                        parsedExtents
+                                    } else {
+                                        sparseSpec.extents
                                     }
+                                    RandomAccessFile(outFile, "rw").use { raf ->
+                                        raf.setLength(sparseSpec.realSize.coerceAtLeast(0L))
+                                        for (ext in extents) {
+                                            if (isCancelled()) throw InterruptedException("ERR_CANCELLED: Restore cancelled")
+                                            raf.seek(ext.offset)
+                                            var left = minOf(ext.length, remainingPayload)
+                                            while (left > 0L) {
+                                                if (isCancelled()) throw InterruptedException("ERR_CANCELLED: Restore cancelled")
+                                                val want = minOf(ioBuf.size.toLong(), left).toInt()
+                                                val read = tarStream.read(ioBuf, 0, want)
+                                                if (read <= 0) break
+                                                raf.write(ioBuf, 0, read)
+                                                left -= read
+                                                remainingPayload -= read
+                                                bytesDone += read
+                                            }
+                                        }
+                                    }
+                                    if (remainingPayload > 0L) {
+                                        RevTarWire.skipFully(tarStream, remainingPayload, ioBuf)
+                                    }
+                                    skipTarPadding(tarStream, entrySize, ioBuf)
+                                } else {
+                                    BufferedOutputStream(FileOutputStream(outFile), IO_BUFFER_SIZE).use { fos ->
+                                        var left = entrySize
+                                        while (left > 0L) {
+                                            if (isCancelled()) throw InterruptedException("ERR_CANCELLED: Restore cancelled")
+                                            val want = minOf(ioBuf.size.toLong(), left).toInt()
+                                            val read = tarStream.read(ioBuf, 0, want)
+                                            if (read <= 0) break
+                                            fos.write(ioBuf, 0, read)
+                                            left -= read
+                                            bytesDone += read
+                                        }
+                                    }
+                                    skipTarPadding(tarStream, entrySize, ioBuf)
                                 }
-                                skipTarPadding(tarStream, entrySize, ioBuf)
                                 val finalDest = RevSecurityGuards.requirePathUnderTarget(target.targetDir, relPath)
                                 if (entryXattrs.isNotEmpty()) pendingXattrsByFile[finalDest] = entryXattrs
                                 if (target.restoreSelinux && !selinux.isNullOrBlank()) pendingSelinuxByFile[finalDest] = selinux
@@ -936,10 +974,22 @@ object RevArchiveEngine {
             RevTarWire.writeTarEntry(out, entryName, stat, sourceFile, ioBuffer, isCancelled, onBytesWritten)
             return
         }
-        // Write TAR header + stream sparse extents without reading hole regions from disk:
+        val packedDataBytes = sparseExtents.sumOf { (it.last - it.first + 1L).coerceAtLeast(0L) }
+        val holeSavings = (stat.size - packedDataBytes).coerceAtLeast(0L)
+        val useGnuSparsePax = holeSavings >= 32L * 1024L && sparseExtents.size <= 512
+
         val paxRecords = linkedMapOf<String, ByteArray>()
-        if (entryName.length > 99) paxRecords["path"] = entryName.toByteArray(Charsets.UTF_8)
-        if (stat.size > 8_589_934_591L) paxRecords["size"] = stat.size.toString().toByteArray(Charsets.UTF_8)
+        if (entryName.toByteArray(Charsets.UTF_8).size > 99) paxRecords["path"] = entryName.toByteArray(Charsets.UTF_8)
+        val wireSize = if (useGnuSparsePax) packedDataBytes else stat.size
+        if (wireSize > 8_589_934_591L) paxRecords["size"] = wireSize.toString().toByteArray(Charsets.UTF_8)
+        if (useGnuSparsePax) {
+            paxRecords[RevTarWire.PAX_GNU_SPARSE_MAJOR] = "0".toByteArray(Charsets.UTF_8)
+            paxRecords[RevTarWire.PAX_GNU_SPARSE_MINOR] = "1".toByteArray(Charsets.UTF_8)
+            paxRecords[RevTarWire.PAX_GNU_SPARSE_NAME] = entryName.toByteArray(Charsets.UTF_8)
+            paxRecords[RevTarWire.PAX_GNU_SPARSE_REALSIZE] = stat.size.toString().toByteArray(Charsets.UTF_8)
+            paxRecords[RevTarWire.PAX_GNU_SPARSE_SIZE] = stat.size.toString().toByteArray(Charsets.UTF_8)
+            paxRecords[RevTarWire.PAX_GNU_SPARSE_MAP] = RevTarWire.encodeSparseMap(sparseExtents).toByteArray(Charsets.UTF_8)
+        }
         if (!stat.selinuxContext.isNullOrBlank()) paxRecords[RevTarWire.PAX_SELINUX_KEY] = stat.selinuxContext.toByteArray(Charsets.UTF_8)
         for ((xName, xVal) in stat.xattrs) {
             if (xName.isNotBlank() && xName != "security.selinux") {
@@ -960,7 +1010,7 @@ object RevArchiveEngine {
                 mode = stat.mode,
                 uid = stat.uid,
                 gid = stat.gid,
-                size = stat.size,
+                size = wireSize,
                 mtimeSec = stat.mtimeSec,
                 typeFlag = '0'.code.toByte(),
                 linkName = ""
@@ -970,11 +1020,11 @@ object RevArchiveEngine {
             var cursor = 0L
             for (ext in sparseExtents) {
                 if (isCancelled()) throw InterruptedException("ERR_CANCELLED: Backup cancelled")
-                if (ext.first > cursor) {
+                if (!useGnuSparsePax && ext.first > cursor) {
                     writeZeroSpan(out, ext.first - cursor, onBytesWritten)
                     cursor = ext.first
                 }
-                val len = (ext.last - ext.first + 1L).coerceAtMost(stat.size - cursor)
+                val len = (ext.last - ext.first + 1L).coerceAtMost(stat.size - ext.first)
                 if (len > 0L) {
                     raf.seek(ext.first)
                     var left = len
@@ -985,16 +1035,16 @@ object RevArchiveEngine {
                         if (read <= 0) break
                         out.write(ioBuffer, 0, read)
                         left -= read
-                        cursor += read
+                        cursor = ext.first + (len - left)
                         onBytesWritten(read.toLong())
                     }
                 }
             }
-            if (cursor < stat.size) {
+            if (!useGnuSparsePax && cursor < stat.size) {
                 writeZeroSpan(out, stat.size - cursor, onBytesWritten)
             }
         }
-        val rem = (stat.size % RevTarWire.TAR_BLOCK).toInt()
+        val rem = (wireSize % RevTarWire.TAR_BLOCK).toInt()
         if (rem != 0) out.write(ByteArray(RevTarWire.TAR_BLOCK - rem))
     }
 

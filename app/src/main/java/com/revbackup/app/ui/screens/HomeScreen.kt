@@ -114,7 +114,8 @@ fun HomeScreen(
     onNavigate: (HomeDestination) -> Unit,
     onCancelOp: (String) -> Unit,
     onDismissOp: (String) -> Unit,
-    onInspectProgress: () -> Unit
+    onInspectProgress: () -> Unit,
+    compactStorageInfo: Boolean = false
 ) {
     val vault = LocalVaultColors.current
     val cs = MaterialTheme.colorScheme
@@ -317,7 +318,61 @@ fun HomeScreen(
                             modifier = Modifier.padding(20.dp),
                             verticalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
-                            // Storage Header + Metric + Wavy Progress
+                            // Storage Header + Metric + Wavy Progress (or compact 1-line bar)
+                            if (compactStorageInfo) {
+                                Surface(
+                                    onClick = { onNavigate(HomeDestination.STORAGE_LOCATION) },
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = cs.surface.copy(alpha = 0.72f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("home_storage_strip")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Storage,
+                                                contentDescription = null,
+                                                tint = cs.primary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = "${RevFormatters.formatBytes(storageStats.first)} free / ${RevFormatters.formatBytes(storageStats.second)}",
+                                                style = MaterialTheme.typography.labelLarge.copy(fontFamily = MonoFontFamily, fontWeight = FontWeight.SemiBold),
+                                                color = cs.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = usedPctLabel,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                                color = cs.primary
+                                            )
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                                contentDescription = "Storage details",
+                                                tint = cs.onSurfaceVariant,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -433,6 +488,7 @@ fun HomeScreen(
                                         )
                                     }
                                 }
+                            }
                             }
 
                             // Embedded Root Status Sub-Card with M3E Scallop/Clover Badge

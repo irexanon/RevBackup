@@ -9,6 +9,7 @@ import android.graphics.drawable.BitmapDrawable
 import android.os.Build
 import android.os.Environment
 import com.revbackup.core.api.RevFormatters
+import com.revbackup.core.crypto.RevPasswordKeyring
 import com.revbackup.core.crypto.RevRecoveryKit
 import com.revbackup.core.crypto.RevVaultCrypto
 import com.revbackup.core.daemon.RevDaemonClient
@@ -419,6 +420,8 @@ class RevAppBackupEngine(
         installer: LocalPackageInstaller,
         silentBackend: RevDaemonClient.Backend? = null,
         installerPackage: String = "",
+        allowDowngrade: Boolean = false,
+        inPlaceDowngrade: Boolean = false,
         onProgress: (Int, String, String) -> Unit
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
@@ -427,18 +430,25 @@ class RevAppBackupEngine(
             if (!rawMfFile.exists()) error("ERR_BAD_REF: manifest.json missing")
             val rawManifest = JSONObject(rawMfFile.readText())
             val pkg = rawManifest.optString("package", rawManifest.optString("scope_id", dir.parentFile?.name.orEmpty()))
-            val effectivePass = passphrase.ifBlank { resolvePassphrase(pkg) }
+            val candidatePasswords = store.resolveCandidatePasswords(pkg, passphrase)
+            val primaryPass = candidatePasswords.firstOrNull().orEmpty()
+            val oldPasses = candidatePasswords.drop(1)
+            val unsealRes = RevPasswordKeyring.unsealManifestWithFallback(dir, rawManifest, primaryPass, oldPasses, strict = false)
+            val effectivePass = unsealRes.matchedPassphrase.ifBlank { primaryPass }
             val unifiedMf = unified.inspectBackup(ref, effectivePass)
                 ?: error("ERR_BAD_REF: Cannot parse manifest")
 
             val encrypted = unifiedMf.encrypted
-            if (encrypted && effectivePass.isBlank()) {
+            if (encrypted && candidatePasswords.isEmpty()) {
                 error("ERR_PASSPHRASE_REQUIRED: Enter passphrase to decrypt backup")
             }
 
             val wantedKeys = if (selectedItems.isEmpty()) setOf("apk") else selectedItems.map { it.apiKey }.toSet()
             val stageDir = File(context.cacheDir, "vdb_rest_${System.currentTimeMillis()}").apply { mkdirs() }
             val summaryParts = mutableListOf<String>()
+            if (unsealRes.usedFallbackPassword) {
+                summaryParts.add("decrypted via keyring")
+            }
 
             try {
                 // Restore readable shared media/obb/external parts if selected
@@ -455,7 +465,7 @@ class RevAppBackupEngine(
                         continue
                     }
                     val partStream = if (encrypted || RevVaultCrypto.isEncryptedContainer(arcFile)) {
-                        RevVaultCrypto.openDecryptingStream(arcFile, effectivePass)
+                        RevPasswordKeyring.openDecryptingStreamWithFallback(arcFile, effectivePass, oldPasses).stream
                     } else {
                         BufferedInputStream(FileInputStream(arcFile), 256 * 1024)
                     }
@@ -502,7 +512,7 @@ class RevAppBackupEngine(
                     val apkStream = try {
                         if (encrypted || RevVaultCrypto.isEncryptedContainer(archiveFile)) {
                             onProgress(45, "decrypting", "aes-256-gcm")
-                            RevVaultCrypto.openDecryptingStream(archiveFile, effectivePass)
+                            RevPasswordKeyring.openDecryptingStreamWithFallback(archiveFile, effectivePass, oldPasses).stream
                         } else {
                             BufferedInputStream(FileInputStream(archiveFile), 256 * 1024)
                         }
@@ -539,8 +549,61 @@ class RevAppBackupEngine(
                         error("ERR_WRONG_PASSWORD: Wrong password or corrupted archive")
                     }
 
-                    val effectiveInstaller = installerPackage.ifBlank { unifiedMf.appMeta?.installerPackage.orEmpty() }
-                    val daemonInstallMsg = if (silentBackend != null && extractedApks.isNotEmpty()) {
+                    val installedVc = runCatching {
+                        val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            store.env.packageManager.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0L))
+                        } else {
+                            @Suppress("DEPRECATION")
+                            store.env.packageManager.getPackageInfo(pkg, 0)
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pi.longVersionCode else @Suppress("DEPRECATION") pi.versionCode.toLong()
+                    }.getOrDefault(-1L)
+                    val backupVc = unifiedMf.appMeta?.versionCode ?: 0L
+                    val isDowngrade = installedVc > 0L && backupVc > 0L && backupVc < installedVc
+
+                    val cfg = store.readConfig()
+                    val effectiveInstaller = when {
+                        installerPackage.isNotBlank() -> installerPackage
+                        cfg.forcePlayStoreInstaller -> "com.android.vending"
+                        else -> unifiedMf.appMeta?.installerPackage.orEmpty()
+                    }
+
+                    var downgradeInstallMsg: String? = null
+                    if (isDowngrade && silentBackend == RevDaemonClient.Backend.ROOT && extractedApks.isNotEmpty()) {
+                        if (!allowDowngrade) {
+                            error("ERR_APK_DOWNGRADE: Installed version ($installedVc) is newer than backup ($backupVc). Enable APK downgrade in Restore options to proceed.")
+                        }
+                        val quotedApks = extractedApks.joinToString(" ") { RootShell.shellSingleQuote(it.absolutePath) }
+                        val instArg = if (effectiveInstaller.isNotBlank()) "-i ${RootShell.shellSingleQuote(effectiveInstaller)} " else ""
+                        if (inPlaceDowngrade) {
+                            onProgress(72, "downgrading-inplace", pkg)
+                            val res = RootShell.execRoot("pm install -r -d $instArg$quotedApks", timeoutSec = 90)
+                            if (res.ok && res.stdout.contains("Success", ignoreCase = true)) {
+                                downgradeInstallMsg = "Downgraded $pkg in-place (v$installedVc -> v$backupVc)"
+                            }
+                        } else {
+                            // Capture automatic .downgrade pre-uninstall safety snapshot of existing APK
+                            onProgress(68, "safety-snapshot", pkg)
+                            runCatching {
+                                val currentAi = store.env.packageManager.getApplicationInfo(pkg, 0)
+                                val safetyDir = File(unified.scopeRoot(BackupKind.APP, pkg), ".downgrade").apply { mkdirs() }
+                                val srcApk = File(currentAi.sourceDir)
+                                if (srcApk.exists() && srcApk.canRead()) {
+                                    srcApk.copyTo(File(safetyDir, "pre_downgrade_${installedVc}.apk"), overwrite = true)
+                                }
+                                File(safetyDir, "meta.txt").writeText("pkg=$pkg\nfrom_vc=$installedVc\nto_vc=$backupVc\nts=${store.nowIso()}\n")
+                            }
+                            onProgress(74, "uninstalling-newer", pkg)
+                            RootShell.execRoot("pm uninstall ${RootShell.shellSingleQuote(pkg)}", timeoutSec = 45)
+                            onProgress(82, "installing-older", pkg)
+                            val res = RootShell.execRoot("pm install -r $instArg$quotedApks", timeoutSec = 90)
+                            if (res.ok && res.stdout.contains("Success", ignoreCase = true)) {
+                                downgradeInstallMsg = "Downgraded $pkg cleanly with .downgrade safety snapshot (v$installedVc -> v$backupVc)"
+                            }
+                        }
+                    }
+
+                    val daemonInstallMsg = downgradeInstallMsg ?: if (silentBackend != null && extractedApks.isNotEmpty()) {
                         onProgress(75, "installing", pkg)
                         val dRes = RevDaemonClient.installApks(
                             context = context,

@@ -50,7 +50,10 @@ import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Person
@@ -106,8 +109,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.revbackup.app.service.DefaultSmsRoleHelper
+import com.revbackup.app.ui.components.DefaultSmsRoleStepperSheet
 import com.revbackup.app.ui.components.DestructiveConfirmDialog
+import com.revbackup.app.ui.components.EncryptedRcsExplainerSheet
 import com.revbackup.app.ui.components.VaultCard
+import com.revbackup.app.ui.components.WifiBatchRestoreNoticeCard
 import com.revbackup.app.ui.theme.LocalVaultColors
 import com.revbackup.core.api.RevFormatters
 import com.revbackup.core.model.CallLogPreviewItem
@@ -439,6 +445,7 @@ internal fun SwiftMessagesFlowScreen(
     backups: List<SpecialBackupRecord>,
     messagePreviews: List<MessagePreviewItem>,
     isLoadingPreviews: Boolean,
+    isRooted: Boolean = false,
     hasCloudConnected: Boolean,
     onOpenCloudSetup: () -> Unit,
     onBack: () -> Unit,
@@ -448,7 +455,9 @@ internal fun SwiftMessagesFlowScreen(
     onStartBackup: (List<String>, String, String, Boolean, Uri?) -> Unit,
     onStartRestore: (String, List<String>, String) -> Unit,
     onDeleteBackup: (String) -> Unit,
-    onShareBackup: (String) -> Unit
+    onShareBackup: (String) -> Unit,
+    onGrantRcsAppOp: () -> Unit = {},
+    onOpenOfflineMessages: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
@@ -456,6 +465,7 @@ internal fun SwiftMessagesFlowScreen(
     var selectedBackupForRestore by remember { mutableStateOf<SpecialBackupRecord?>(null) }
     var showLocationSheet by remember { mutableStateOf(false) }
     var showDefaultSmsNote by remember { mutableStateOf(false) }
+    var showRcsExplainer by remember { mutableStateOf(false) }
     var pendingDeleteAll by remember { mutableStateOf(false) }
     var pendingDeleteSingle by remember { mutableStateOf<SpecialBackupRecord?>(null) }
 
@@ -500,7 +510,31 @@ internal fun SwiftMessagesFlowScreen(
                 topBar = {
                     SwiftScreenTopBar(
                         title = "Messages backup",
-                        onBack = onBack
+                        onBack = onBack,
+                        trailing = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = onOpenOfflineMessages,
+                                    modifier = Modifier.testTag("messages_open_offline_viewer")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Forum,
+                                        contentDescription = "Browse offline message backups",
+                                        tint = cs.onSurfaceVariant
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { showRcsExplainer = true },
+                                    modifier = Modifier.testTag("messages_rcs_explainer_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Info,
+                                        contentDescription = "Why encrypted RCS needs restricted access",
+                                        tint = cs.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
                     )
                 },
                 floatingActionButton = {
@@ -905,45 +939,31 @@ internal fun SwiftMessagesFlowScreen(
     }
 
     if (showDefaultSmsNote) {
-        AlertDialog(
-            onDismissRequest = { showDefaultSmsNote = false },
-            containerColor = cs.surfaceContainerLow,
-            title = {
-                Text(
-                    text = "Note",
-                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
-                )
-            },
-            text = {
-                Text(
-                    text = "To restore messages on your device, RevBackup needs to be the default SMS app. After you're done restoring, you will be prompted to set your previous SMS app as default again.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = cs.onSurfaceVariant
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showDefaultSmsNote = false
-                        val intent = DefaultSmsRoleHelper.createRequestRoleIntent(context)
-                        if (intent != null) {
-                            runCatching { smsRoleLauncher.launch(intent) }
-                        }
-                    },
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = cs.primaryContainer,
-                        contentColor = cs.onPrimaryContainer
-                    )
-                ) {
-                    Text("Change SMS app", fontWeight = FontWeight.SemiBold)
+        DefaultSmsRoleStepperSheet(
+            isCurrentlyDefault = isDefaultSmsApp(),
+            onRequestRole = {
+                val intent = DefaultSmsRoleHelper.createRequestRoleIntent(context)
+                if (intent != null) {
+                    runCatching { smsRoleLauncher.launch(intent) }
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { showDefaultSmsNote = false }) {
-                    Text("Got it")
+            onContinueRestore = {
+                showDefaultSmsNote = false
+                val rec = selectedBackupForRestore
+                if (rec != null) {
+                    mode = MessagesSubMode.DASHBOARD
+                    onStartRestore(rec.ref, listOf("messages"), "")
                 }
-            }
+            },
+            onDismiss = { showDefaultSmsNote = false }
+        )
+    }
+
+    if (showRcsExplainer) {
+        EncryptedRcsExplainerSheet(
+            canGrantPrivilegedAppOp = isRooted,
+            onGrantAppOp = onGrantRcsAppOp,
+            onDismiss = { showRcsExplainer = false }
         )
     }
 
@@ -1437,7 +1457,8 @@ internal fun SwiftWallpapersFlowScreen(
     onRefresh: () -> Unit,
     onStartBackup: (List<String>, String, String, Boolean, Uri?) -> Unit,
     onStartRestore: (String, List<String>, String) -> Unit,
-    onDeleteBackup: (String) -> Unit
+    onDeleteBackup: (String) -> Unit,
+    onOpenWallpaperViewer: (Bitmap?) -> Unit = {}
 ) {
     val cs = MaterialTheme.colorScheme
     var inspectedBackup by remember { mutableStateOf<SpecialBackupRecord?>(null) }
@@ -1582,7 +1603,19 @@ internal fun SwiftWallpapersFlowScreen(
             topBar = {
                 SwiftScreenTopBar(
                     title = "Wallpapers backup",
-                    onBack = onBack
+                    onBack = onBack,
+                    trailing = {
+                        IconButton(
+                            onClick = { onOpenWallpaperViewer(wallpaperPreview) },
+                            modifier = Modifier.testTag("wallpaper_open_fullscreen_viewer")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Fullscreen,
+                                contentDescription = "Open fullscreen wallpaper viewer",
+                                tint = cs.onSurfaceVariant
+                            )
+                        }
+                    }
                 )
             }
         ) { pad ->
@@ -1871,6 +1904,8 @@ internal fun SwiftWifiFlowScreen(
     wifiNetworks: List<WifiNetworkEntry>,
     isRooted: Boolean,
     hasCloudConnected: Boolean,
+    wifiBatchNoticeDismissed: Boolean = false,
+    onDismissWifiBatchNotice: () -> Unit = {},
     onOpenCloudSetup: () -> Unit,
     onBack: () -> Unit,
     onLoadWifiNetworks: () -> Unit,
@@ -1902,6 +1937,14 @@ internal fun SwiftWifiFlowScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            if (!wifiBatchNoticeDismissed) {
+                item(key = "wifi_batch_notice") {
+                    WifiBatchRestoreNoticeCard(
+                        onDismiss = onDismissWifiBatchNotice
+                    )
+                }
+            }
+
             // WiFi networks on device card
             item {
                 VaultCard(

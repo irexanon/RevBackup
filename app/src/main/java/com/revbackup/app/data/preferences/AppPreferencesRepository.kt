@@ -20,6 +20,21 @@ private val Context.revBackupDataStore: DataStore<Preferences> by preferencesDat
     name = "rev_backup_ui_prefs"
 )
 
+enum class AppSwipeAction(val label: String) {
+    BACKUP("Backup"),
+    RESTORE("Restore"),
+    LAUNCH("Launch"),
+    LABELS("Labels"),
+    FAVORITE("Favorite"),
+    DETAILS("Details"),
+    NONE("None");
+
+    companion object {
+        fun fromNameOrDefault(name: String, fallback: AppSwipeAction): AppSwipeAction =
+            entries.firstOrNull { it.name.equals(name.trim(), ignoreCase = true) } ?: fallback
+    }
+}
+
 data class UiPreferences(
     val theme: ThemePreference = ThemePreference.DARK,
     val themeStyle: AppThemeStyle = AppThemeStyle.OBSIDIAN_MINT,
@@ -49,6 +64,13 @@ data class UiPreferences(
     val autoCloudUpload: Boolean = false,
     val autoCloudWifiOnly: Boolean = true,
     val folderBookmarks: List<com.revbackup.core.model.FolderBookmark> = emptyList(),
+    // v2.6.0 UX preferences
+    val compactStorageInfo: Boolean = false,
+    val wifiBatchNoticeDismissed: Boolean = false,
+    val suppressIncompleteMessagesReminder: Boolean = false,
+    val leftSwipeActions: List<AppSwipeAction> = listOf(AppSwipeAction.BACKUP, AppSwipeAction.LABELS),
+    val rightSwipeActions: List<AppSwipeAction> = listOf(AppSwipeAction.RESTORE, AppSwipeAction.FAVORITE),
+    val appLanguageTag: String = "",
     val loaded: Boolean = false
 )
 
@@ -100,6 +122,12 @@ class AppPreferencesRepository(private val context: Context) {
         val AUTO_CLOUD_UPLOAD = booleanPreferencesKey("auto_cloud_upload")
         val AUTO_CLOUD_WIFI_ONLY = booleanPreferencesKey("auto_cloud_wifi_only")
         val FOLDER_BOOKMARKS_JSON = stringPreferencesKey("folder_bookmarks_json")
+        val COMPACT_STORAGE_INFO = booleanPreferencesKey("compact_storage_info")
+        val WIFI_BATCH_NOTICE_DISMISSED = booleanPreferencesKey("wifi_batch_notice_dismissed")
+        val SUPPRESS_INCOMPLETE_MSG_REMINDER = booleanPreferencesKey("suppress_incomplete_msg_reminder")
+        val LEFT_SWIPE_ACTIONS = stringPreferencesKey("left_swipe_actions")
+        val RIGHT_SWIPE_ACTIONS = stringPreferencesKey("right_swipe_actions")
+        val APP_LANGUAGE_TAG = stringPreferencesKey("app_language_tag")
     }
 
     val preferencesFlow: Flow<UiPreferences> = context.revBackupDataStore.data.map { prefs ->
@@ -108,6 +136,10 @@ class AppPreferencesRepository(private val context: Context) {
         val presets = prefs[Keys.BACKUP_PRESETS_JSON]?.let(::decodePresets) ?: defaultBackupPresets()
         val tags = prefs[Keys.APP_TAGS_JSON]?.let(::decodeAppTags) ?: emptyMap()
         val bookmarks = prefs[Keys.FOLDER_BOOKMARKS_JSON]?.let(::decodeFolderBookmarks) ?: emptyList()
+        val leftSwipes = prefs[Keys.LEFT_SWIPE_ACTIONS]?.let { decodeSwipeActions(it, listOf(AppSwipeAction.BACKUP, AppSwipeAction.LABELS)) }
+            ?: listOf(AppSwipeAction.BACKUP, AppSwipeAction.LABELS)
+        val rightSwipes = prefs[Keys.RIGHT_SWIPE_ACTIONS]?.let { decodeSwipeActions(it, listOf(AppSwipeAction.RESTORE, AppSwipeAction.FAVORITE)) }
+            ?: listOf(AppSwipeAction.RESTORE, AppSwipeAction.FAVORITE)
         UiPreferences(
             theme = runCatching { ThemePreference.valueOf(themeName) }.getOrDefault(ThemePreference.DARK),
             themeStyle = runCatching { AppThemeStyle.valueOf(styleName) }.getOrDefault(AppThemeStyle.OBSIDIAN_MINT),
@@ -136,6 +168,12 @@ class AppPreferencesRepository(private val context: Context) {
             autoCloudUpload = prefs[Keys.AUTO_CLOUD_UPLOAD] ?: false,
             autoCloudWifiOnly = prefs[Keys.AUTO_CLOUD_WIFI_ONLY] ?: true,
             folderBookmarks = bookmarks,
+            compactStorageInfo = prefs[Keys.COMPACT_STORAGE_INFO] ?: false,
+            wifiBatchNoticeDismissed = prefs[Keys.WIFI_BATCH_NOTICE_DISMISSED] ?: false,
+            suppressIncompleteMessagesReminder = prefs[Keys.SUPPRESS_INCOMPLETE_MSG_REMINDER] ?: false,
+            leftSwipeActions = leftSwipes,
+            rightSwipeActions = rightSwipes,
+            appLanguageTag = prefs[Keys.APP_LANGUAGE_TAG] ?: "",
             loaded = true
         )
     }
@@ -181,6 +219,37 @@ class AppPreferencesRepository(private val context: Context) {
 
     suspend fun setSusfsHintDismissed(dismissed: Boolean) {
         context.revBackupDataStore.edit { it[Keys.SUSFS_HINT_DISMISSED] = dismissed }
+    }
+
+    suspend fun setCompactStorageInfo(compact: Boolean) {
+        context.revBackupDataStore.edit { it[Keys.COMPACT_STORAGE_INFO] = compact }
+    }
+
+    suspend fun setWifiBatchNoticeDismissed(dismissed: Boolean) {
+        context.revBackupDataStore.edit { it[Keys.WIFI_BATCH_NOTICE_DISMISSED] = dismissed }
+    }
+
+    suspend fun setSuppressIncompleteMessagesReminder(suppressed: Boolean) {
+        context.revBackupDataStore.edit { it[Keys.SUPPRESS_INCOMPLETE_MSG_REMINDER] = suppressed }
+    }
+
+    suspend fun setSwipeActions(left: List<AppSwipeAction>, right: List<AppSwipeAction>) {
+        context.revBackupDataStore.edit {
+            it[Keys.LEFT_SWIPE_ACTIONS] = left.take(2).joinToString(",") { a -> a.name }
+            it[Keys.RIGHT_SWIPE_ACTIONS] = right.take(2).joinToString(",") { a -> a.name }
+        }
+    }
+
+    suspend fun setAppLanguageTag(tag: String) {
+        context.revBackupDataStore.edit { it[Keys.APP_LANGUAGE_TAG] = tag.trim() }
+    }
+
+    private fun decodeSwipeActions(raw: String, fallback: List<AppSwipeAction>): List<AppSwipeAction> {
+        val parsed = raw.split(",").mapNotNull { token ->
+            val t = token.trim()
+            if (t.isBlank()) null else AppSwipeAction.fromNameOrDefault(t, AppSwipeAction.NONE)
+        }.take(2)
+        return parsed.ifEmpty { fallback }
     }
 
     suspend fun saveBackupPresets(presets: List<BackupPreset>) {

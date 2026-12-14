@@ -291,3 +291,33 @@ data class ScheduleNoticeEntity(
     val detail: String,
     val createdAtMs: Long
 )
+
+@Entity(
+    tableName = "diagnostic_logs",
+    indices = [
+        Index(value = ["timestampMs"]),
+        Index(value = ["level"]),
+        Index(value = ["category"])
+    ]
+)
+data class DiagnosticLogEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val timestampMs: Long,
+    val level: String,
+    val category: String,
+    val tag: String,
+    val message: String,
+    val detail: String = ""
+) {
+    fun toModel(): com.revbackup.core.model.DiagnosticLogEntry =
+        com.revbackup.core.model.DiagnosticLogEntry(
+            id = id,
+            timestampMs = timestampMs,
+            level = level,
+            category = category,
+            tag = tag,
+            message = message,
+            detail = detail
+        )
+}
+

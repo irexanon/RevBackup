@@ -193,7 +193,21 @@ object BackupHealthScanner {
             )
         }
 
-        // 6. Storage space check
+        // 6. Storage space & vault accessibility check
+        val vaultDir = store.backupsRoot
+        if (!vaultDir.exists() || !vaultDir.canRead()) {
+            score -= 20
+            issues.add(
+                BackupHealthIssue(
+                    id = "vault_inaccessible",
+                    title = "Backup folder unavailable",
+                    detail = "RevBackup cannot read ${vaultDir.absolutePath}. Re-grant All Files Access or choose a readable backup folder.",
+                    severity = HealthSeverity.CRITICAL,
+                    actionLabel = "Fix Folder",
+                    actionKey = "open_storage_location"
+                )
+            )
+        }
         if (overview.freeStorageBytes in 1L..(500L * 1024 * 1024)) {
             score -= 15
             issues.add(
@@ -208,26 +222,57 @@ object BackupHealthScanner {
             )
         }
 
-        // 7. Cloud offsite redundancy check
-        val hasCloud = destinations.any { it.id != "local" }
-        if (!hasCloud) {
-            score -= 5
+        // 7. Incomplete PC / USB copy & orphaned backup folder detection
+        val incompleteDirs = detectIncompleteBackupFolders(store)
+        if (incompleteDirs.isNotEmpty()) {
+            score -= 12
+            val preview = incompleteDirs.take(3).joinToString(", ")
             issues.add(
                 BackupHealthIssue(
-                    id = "no_cloud",
-                    title = "Local-only backups",
-                    detail = "Add a cloud destination (Google Drive, WebDAV, S3, or Telegram) so backups survive device loss.",
+                    id = "incomplete_copy",
+                    title = "${incompleteDirs.size} incomplete backup folder(s) detected",
+                    detail = "Possible interrupted PC/USB copy or missing manifest/archive files ($preview). Re-copy the entire RevBackup folder or remove broken snapshots.",
                     severity = HealthSeverity.WARNING,
-                    actionLabel = "Add Cloud",
-                    actionKey = "open_cloud"
+                    actionLabel = "Guided Fix",
+                    actionKey = "open_guided_fix"
+                )
+            )
+        }
+
+        // 8. Android 15+ 6-hour dataSync FGS quota check
+        val fgsQuota = DataSyncFgsRuntimeLedger(store.stateDir).computeQuotaStatus()
+        if (fgsQuota.exhausted || fgsQuota.nearLimit) {
+            score -= if (fgsQuota.exhausted) 12 else 5
+            val minsLeft = (fgsQuota.remainingMs / 60_000L).coerceAtLeast(0L)
+            issues.add(
+                BackupHealthIssue(
+                    id = "fgs_quota",
+                    title = if (fgsQuota.exhausted) "Background 6h FGS quota reached" else "Background FGS quota low (${minsLeft}m left)",
+                    detail = "Android limits dataSync foreground services to 6 hours per 24h. Pause heavy scheduled batches or check Diagnostic Logs.",
+                    severity = if (fgsQuota.exhausted) HealthSeverity.CRITICAL else HealthSeverity.WARNING,
+                    actionLabel = "Logs",
+                    actionKey = "open_diagnostic_logs"
+                )
+            )
+        }
+
+        // 9. Cloud offsite redundancy check (informational)
+        val hasCloud = destinations.any { it.id != "local" }
+        if (!hasCloud) {
+            issues.add(
+                BackupHealthIssue(
+                    id = "local_vault_ok",
+                    title = "Local vault mode active",
+                    detail = "${backups.size} local snapshot(s) stored at ${vaultDir.absolutePath}.",
+                    severity = HealthSeverity.OK
                 )
             )
         } else {
             issues.add(
                 BackupHealthIssue(
                     id = "cloud_ok",
-                    title = "Offsite cloud sync configured",
-                    detail = "${destinations.count { it.id != "local" }} cloud destination(s) ready.",
+                    title = "Offsite sync configured",
+                    detail = "${destinations.count { it.id != "local" }} remote destination(s) ready.",
                     severity = HealthSeverity.OK
                 )
             )
@@ -243,4 +288,58 @@ object BackupHealthScanner {
             issues = issues
         )
     }
+
+    private fun detectIncompleteBackupFolders(store: RevVaultStore): List<String> {
+        val incomplete = mutableListOf<String>()
+        val roots = store.allBackupRoots().filter { it.exists() && it.isDirectory }
+        for (root in roots) {
+            val pkgDirs = root.listFiles()?.filter {
+                it.isDirectory && !it.name.startsWith("_") && !it.name.startsWith(".") && it.name != "saved_apks"
+            }.orEmpty()
+            for (pkgDir in pkgDirs) {
+                val snapDirs = pkgDir.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") }.orEmpty()
+                if (snapDirs.isEmpty()) {
+                    val hasLooseFiles = pkgDir.listFiles()?.any { it.isFile } == true
+                    if (hasLooseFiles) incomplete.add(pkgDir.name)
+                    continue
+                }
+                for (snap in snapDirs) {
+                    val manifest = File(snap, "manifest.json")
+                    val encManifest = File(snap, "manifest.json.rvb2")
+                    val unified = File(snap, ".manifest")
+                    val hasAnyManifest = manifest.exists() || encManifest.exists() || unified.exists()
+                    val hasAnyPayload = snap.listFiles()?.any { f ->
+                        f.isFile && (
+                            f.name.endsWith(".apk") ||
+                                f.name.endsWith(".zip") ||
+                                f.name.endsWith(".tar") ||
+                                f.name.endsWith(".zst") ||
+                                f.name.endsWith(".gz") ||
+                                f.name.endsWith(".rvb2")
+                            )
+                    } == true
+                    if (!hasAnyManifest || !hasAnyPayload) {
+                        incomplete.add("${pkgDir.name}/${snap.name}")
+                    }
+                }
+            }
+        }
+        return incomplete.distinct()
+    }
+
+    fun buildShareableReport(report: BackupHealthReport, vaultPath: String = ""): String = buildString {
+        appendLine("=== RevBackup Health Scan Report ===")
+        appendLine("Scanned: ${report.scannedAt}")
+        appendLine("Score: ${report.score}/100")
+        if (vaultPath.isNotBlank()) appendLine("Vault: $vaultPath")
+        appendLine("Verified: ${report.verifiedSnapshots} | Corrupted: ${report.corruptedSnapshots}")
+        appendLine("Unbacked User Apps: ${report.missingAppsCount} | Outdated: ${report.updatedAppsCount}")
+        appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})")
+        appendLine("------------------------------------")
+        report.issues.forEach { issue ->
+            appendLine("[${issue.severity.name}] ${issue.title}")
+            appendLine("  ${issue.detail}")
+        }
+    }
 }
+

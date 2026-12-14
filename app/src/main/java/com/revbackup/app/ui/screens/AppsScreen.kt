@@ -58,6 +58,8 @@ import com.revbackup.app.ui.viewmodel.AppFilter
 import com.revbackup.app.ui.viewmodel.AppSortOrder
 import com.revbackup.app.ui.viewmodel.AppsScreenMode
 import com.revbackup.app.ui.viewmodel.AppsUiState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import com.revbackup.app.data.preferences.AppSwipeAction
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -100,10 +102,17 @@ fun AppsScreen(
     onMountApp: (String, Boolean) -> Unit,
     onSetAppTags: (String, String) -> Unit = { _, _ -> },
     onSelectAppsByTag: (String) -> Unit = {},
-    onInstallApkBundle: (Uri) -> Unit = {}
+    onInstallApkBundle: (Uri) -> Unit = {},
+    leftSwipeActions: List<AppSwipeAction> = listOf(AppSwipeAction.BACKUP, AppSwipeAction.LABELS),
+    rightSwipeActions: List<AppSwipeAction> = listOf(AppSwipeAction.RESTORE, AppSwipeAction.FAVORITE),
+    onOpenSwipeActionsEditor: () -> Unit = {},
+    onQuickSwipeBackup: (AppEntry) -> Unit = {}
 ) {
     val vault = LocalVaultColors.current
+    val appContext = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val listState = rememberLazyListState()
     var isRefreshing by remember { mutableStateOf(false) }
     var showBatchBackupSheet by remember { mutableStateOf(false) }
     var showBatchRestoreDialog by remember { mutableStateOf(false) }
@@ -140,6 +149,7 @@ fun AppsScreen(
 
     BackHandler {
         when {
+            drawerState.isOpen -> scope.launch { drawerState.close() }
             state.searchBarOpen && state.searchQuery.isNotEmpty() -> onSearchChange("")
             (state.selectedPackages.isNotEmpty() || explicitSelectMode) && state.screenMode == AppsScreenMode.LOCAL_APPS -> {
                 explicitSelectMode = false
@@ -149,6 +159,75 @@ fun AppsScreen(
         }
     }
 
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        gesturesEnabled = state.screenMode == AppsScreenMode.LOCAL_APPS,
+        drawerContent = {
+            ModalDrawerSheet(
+                modifier = Modifier
+                    .widthIn(max = 300.dp)
+                    .testTag("apps_filter_drawer")
+            ) {
+                LazyColumn(
+                    contentPadding = PaddingValues(vertical = 12.dp, horizontal = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    item {
+                        Text(
+                            text = "App Filters & Labels",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                    val drawerFilters = listOf(
+                        Triple(AppFilter.USER, "User apps (${state.userAppsCount})", Icons.Rounded.Apps),
+                        Triple(AppFilter.BACKED_UP, "Backed up (${state.backedUpAppsCount})", Icons.Rounded.CloudDone),
+                        Triple(AppFilter.NOT_BACKED_UP, "Not backed up (${state.unbackedUserAppsCount})", Icons.Rounded.CloudOff),
+                        Triple(AppFilter.UPDATED, "Updated (${state.updatedSinceBackupPackages.size})", Icons.Rounded.SystemUpdateAlt),
+                        Triple(AppFilter.NOT_INSTALLED, "Not installed (${state.notInstalledBackedUpCount})", Icons.Rounded.DeleteOutline),
+                        Triple(AppFilter.SYSTEM, "System apps", Icons.Rounded.Android),
+                        Triple(AppFilter.SPLIT, "Split APKs", Icons.Rounded.Layers),
+                        Triple(AppFilter.EXCLUDED, "Excluded / Blacklist", Icons.Rounded.Block)
+                    )
+                    items(drawerFilters) { (f, lbl, ic) ->
+                        NavigationDrawerItem(
+                            selected = state.filter == f,
+                            onClick = {
+                                onFilterChange(f)
+                                scope.launch { drawerState.close() }
+                            },
+                            icon = { Icon(ic, contentDescription = null) },
+                            label = { Text(lbl, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        )
+                    }
+                    if (allTags.isNotEmpty()) {
+                        item {
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                            Text(
+                                text = "Labels",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                            )
+                        }
+                        items(allTags) { tag ->
+                            NavigationDrawerItem(
+                                selected = state.searchQuery.equals("#$tag", ignoreCase = true),
+                                onClick = {
+                                    onSearchChange("#$tag")
+                                    onSearchBarToggle(true)
+                                    scope.launch { drawerState.close() }
+                                },
+                                icon = { Icon(Icons.AutoMirrored.Rounded.Label, contentDescription = null) },
+                                label = { Text("#$tag") }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    ) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
@@ -279,8 +358,14 @@ fun AppsScreen(
 
                             CircularIconButton(
                                 icon = Icons.Rounded.FilterList,
-                                contentDescription = "Filter and sort apps",
-                                onClick = { showFilterSheet = true },
+                                contentDescription = "Filter drawer and sort",
+                                onClick = {
+                                    if (state.screenMode == AppsScreenMode.LOCAL_APPS) {
+                                        scope.launch { drawerState.open() }
+                                    } else {
+                                        showFilterSheet = true
+                                    }
+                                },
                                 containerColor = if (hasAdvancedFilter) cs.primary else cs.surfaceContainerHigh,
                                 contentColor = if (hasAdvancedFilter) cs.onPrimary else cs.onSurface,
                                 size = 40.dp,
@@ -342,6 +427,11 @@ fun AppsScreen(
                                         text = { Text("Filter & sort…") },
                                         leadingIcon = { Icon(Icons.Rounded.Tune, contentDescription = null) },
                                         onClick = { overflowExpanded = false; showFilterSheet = true }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Customize swipe actions") },
+                                        leadingIcon = { Icon(Icons.Rounded.Swipe, contentDescription = null) },
+                                        onClick = { overflowExpanded = false; onOpenSwipeActionsEditor() }
                                     )
                                     DropdownMenuItem(
                                         text = { Text("Refresh app list") },
@@ -585,13 +675,15 @@ fun AppsScreen(
                         )
                     } else {
                         val cs = MaterialTheme.colorScheme
+                        Box(modifier = Modifier.fillMaxSize()) {
                         LazyColumn(
+                            state = listState,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .testTag("apps_lazy_list"),
                             contentPadding = PaddingValues(
                                 start = 16.dp,
-                                end = 16.dp,
+                                end = if (filtered.size >= 18) 30.dp else 16.dp,
                                 top = 6.dp,
                                 bottom = 104.dp
                             ),
@@ -602,6 +694,51 @@ fun AppsScreen(
                                 key = { _, it -> "${it.userId}:${it.packageName}" },
                                 contentType = { _, _ -> "stitch_app_row" }
                             ) { index, app ->
+                                val primaryLeftSwipe = leftSwipeActions.firstOrNull { it != AppSwipeAction.NONE } ?: AppSwipeAction.NONE
+                                val primaryRightSwipe = rightSwipeActions.firstOrNull { it != AppSwipeAction.NONE } ?: AppSwipeAction.NONE
+                                fun runSwipeAction(action: AppSwipeAction) {
+                                    when (action) {
+                                        AppSwipeAction.BACKUP -> onQuickSwipeBackup(app)
+                                        AppSwipeAction.RESTORE -> onInspectApp(app)
+                                        AppSwipeAction.LABELS -> editingTagsForApp = app
+                                        AppSwipeAction.FAVORITE -> {
+                                            val cur = appTags[app.packageName].orEmpty().toMutableList()
+                                            if (cur.any { it.equals("Favorites", true) }) {
+                                                cur.removeAll { it.equals("Favorites", true) }
+                                            } else {
+                                                cur.add("Favorites")
+                                            }
+                                            onSetAppTags(app.packageName, cur.joinToString(", "))
+                                        }
+                                        AppSwipeAction.LAUNCH -> {
+                                            val launchIntent = runCatching {
+                                                appContext.packageManager.getLaunchIntentForPackage(app.packageName)
+                                            }.getOrNull()
+                                            if (launchIntent != null) {
+                                                runCatching { appContext.startActivity(launchIntent) }
+                                            } else {
+                                                onInspectApp(app)
+                                            }
+                                        }
+                                        AppSwipeAction.DETAILS -> onInspectApp(app)
+                                        AppSwipeAction.NONE -> Unit
+                                    }
+                                }
+                                val swipeState = rememberSwipeToDismissBoxState(
+                                    confirmValueChange = { value ->
+                                        when (value) {
+                                            SwipeToDismissBoxValue.StartToEnd -> {
+                                                if (primaryRightSwipe != AppSwipeAction.NONE) runSwipeAction(primaryRightSwipe)
+                                                false
+                                            }
+                                            SwipeToDismissBoxValue.EndToStart -> {
+                                                if (primaryLeftSwipe != AppSwipeAction.NONE) runSwipeAction(primaryLeftSwipe)
+                                                false
+                                            }
+                                            SwipeToDismissBoxValue.Settled -> false
+                                        }
+                                    }
+                                )
                                 val isSelected = state.selectedPackages.contains(app.packageName)
                                 val isEncrypted = encryptedPackages.contains(app.packageName)
                                 val iconBmp by produceState(
@@ -620,6 +757,30 @@ fun AppsScreen(
                                 )
                                 val metaColor = if (isSelected) cs.onSecondaryContainer else cs.onSurfaceVariant
 
+                                SwipeToDismissBox(
+                                    state = swipeState,
+                                    enableDismissFromStartToEnd = !inSelectionMode && primaryRightSwipe != AppSwipeAction.NONE,
+                                    enableDismissFromEndToStart = !inSelectionMode && primaryLeftSwipe != AppSwipeAction.NONE,
+                                    backgroundContent = {
+                                        val isStart = swipeState.dismissDirection == SwipeToDismissBoxValue.StartToEnd
+                                        val activeAct = if (isStart) primaryRightSwipe else primaryLeftSwipe
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .clip(segShape)
+                                                .background(if (isStart) cs.primaryContainer else cs.secondaryContainer)
+                                                .padding(horizontal = 20.dp),
+                                            contentAlignment = if (isStart) Alignment.CenterStart else Alignment.CenterEnd
+                                        ) {
+                                            Text(
+                                                text = activeAct.label,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (isStart) cs.onPrimaryContainer else cs.onSecondaryContainer
+                                            )
+                                        }
+                                    }
+                                ) {
                                 Surface(
                                     shape = segShape,
                                     color = rowBg,
@@ -840,7 +1001,13 @@ fun AppsScreen(
                                         }
                                     }
                                 }
+                                }
                             }
+                        }
+                        AlphabetFastScroller(
+                            listState = listState,
+                            itemLabels = filtered.map { it.label }
+                        )
                         }
                     }
                 }
@@ -973,6 +1140,7 @@ fun AppsScreen(
                 }
             }
         }
+    }
     }
 
     if (showFilterSheet) {

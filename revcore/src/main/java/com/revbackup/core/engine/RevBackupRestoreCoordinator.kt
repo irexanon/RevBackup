@@ -110,15 +110,40 @@ internal class RevBackupRestoreCoordinator(
                     OperationProgress(opid = opid, title = title, type = "backup", percent = pct, phase = phase, item = item)
                 )
             }
+            val cfg = store.readConfig()
+            val effectiveStrategy = request.multipleBackupStrategy ?: cfg.multipleBackupStrategy
+            val existingBackups = browser.listLocalBackups(app.packageName)
+            val dataChanged = if (effectiveStrategy == MultipleBackupStrategy.CONDITIONAL_DATA ||
+                effectiveStrategy == MultipleBackupStrategy.CONDITIONAL_APK_OR_DATA
+            ) {
+                privilegedAppEngine.hasAppChangedSinceBackup(app, existingBackups.maxByOrNull { it.createdAt }, request.userId, backend)
+            } else false
+            val placement = com.revbackup.core.store.RevMultipleBackupEngine.decidePlacement(
+                strategy = effectiveStrategy,
+                app = app,
+                existingBackups = existingBackups,
+                dataChangedSinceLatest = dataChanged
+            )
+
             val res = if (backend != null && (isRooted || needsPrivileged)) {
                 privilegedAppEngine.backupAppWithRevCore(app, request, backend, systemManager, progressCb)
             } else {
                 appEngine.backupAppApk(app, request, progressCb)
             }
             res.onSuccess { rec ->
-                val cfg = store.readConfig()
+                // If conditional/single strategy decided to update latest in-place, delete superseded previous ref after new one succeeds atomically
+                if (placement.action == com.revbackup.core.store.RevMultipleBackupEngine.BackupPlacementAction.UPDATE_LATEST_IN_PLACE &&
+                    !placement.replaceRef.isNullOrBlank() && placement.replaceRef != rec.ref
+                ) {
+                    runCatching { appEngine.deleteBackup(placement.replaceRef) }
+                }
                 if (!request.manual && cfg.autoBackupKeep > 0) {
-                    appEngine.prunePackageBackups(app.packageName, cfg.autoBackupKeep)
+                    val retStrat = com.revbackup.core.store.RevMultipleBackupEngine.toRetentionStrategy(
+                        strategy = effectiveStrategy,
+                        maxBackups = cfg.autoBackupKeep,
+                        maxAgeDays = cfg.maxBackupAgeDays
+                    )
+                    store.unifiedStore.applyRetention(com.revbackup.core.store.BackupKind.APP, app.packageName, retStrat)
                 }
                 val uploadTarget = cloudCoordinator.resolveUploadDestination(request.destId, autoCloudUpload, autoCloudWifiOnly)
                 var cloudNote = ""
@@ -231,6 +256,19 @@ internal class RevBackupRestoreCoordinator(
                         )
                     )
                 }
+                val effectiveStrategy = req.multipleBackupStrategy ?: cfg.multipleBackupStrategy
+                val existingForApp = browser.listLocalBackups(app.packageName)
+                val dataChangedForApp = if (effectiveStrategy == MultipleBackupStrategy.CONDITIONAL_DATA ||
+                    effectiveStrategy == MultipleBackupStrategy.CONDITIONAL_APK_OR_DATA
+                ) {
+                    privilegedAppEngine.hasAppChangedSinceBackup(app, existingForApp.maxByOrNull { it.createdAt }, req.userId, backend)
+                } else false
+                val placement = com.revbackup.core.store.RevMultipleBackupEngine.decidePlacement(
+                    strategy = effectiveStrategy,
+                    app = app,
+                    existingBackups = existingForApp,
+                    dataChangedSinceLatest = dataChangedForApp
+                )
                 val res = if (backend != null && isRooted) {
                     privilegedAppEngine.backupAppWithRevCore(app, req, backend, systemManager, progressCb)
                 } else {
@@ -239,8 +277,18 @@ internal class RevBackupRestoreCoordinator(
                 val appElapsedMs = System.currentTimeMillis() - appStartMs
                 res.onSuccess { rec ->
                     bytesDone += rec.sizeBytes.coerceAtLeast(app.apkSizeBytes)
+                    if (placement.action == com.revbackup.core.store.RevMultipleBackupEngine.BackupPlacementAction.UPDATE_LATEST_IN_PLACE &&
+                        !placement.replaceRef.isNullOrBlank() && placement.replaceRef != rec.ref
+                    ) {
+                        runCatching { appEngine.deleteBackup(placement.replaceRef) }
+                    }
                     if (!req.manual && cfg.autoBackupKeep > 0) {
-                        appEngine.prunePackageBackups(app.packageName, cfg.autoBackupKeep)
+                        val retStrat = com.revbackup.core.store.RevMultipleBackupEngine.toRetentionStrategy(
+                            strategy = effectiveStrategy,
+                            maxBackups = cfg.autoBackupKeep,
+                            maxAgeDays = cfg.maxBackupAgeDays
+                        )
+                        store.unifiedStore.applyRetention(com.revbackup.core.store.BackupKind.APP, app.packageName, retStrat)
                     }
                     if (uploadTarget != null) {
                         cloudCoordinator.uploadDirToDestination(uploadTarget.first, uploadTarget.second, app.packageName, File(rec.ref))
@@ -442,6 +490,7 @@ internal class RevBackupRestoreCoordinator(
                 val progressCb: (Int, String, String) -> Unit = { _, phase, _ ->
                     tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "restore-batch", percent = pct, n = idx, of = backups.size, item = appLabel, phase = phase))
                 }
+                val cfgForBatch = store.readConfig()
                 val res = if (backend != null && isRooted) {
                     privilegedAppEngine.restoreAppWithOutcomes(
                         ref = rec.ref,
@@ -449,10 +498,14 @@ internal class RevBackupRestoreCoordinator(
                         selectedItems = items,
                         backend = backend,
                         installer = installer,
+                        spoofInstaller = cfgForBatch.forcePlayStoreInstaller,
                         systemManager = systemManager,
                         includeSsaid = includeSsaid,
                         includeNetpolicy = includeNetpolicy,
                         deepSpoof = deepSpoof,
+                        allowDowngrade = cfgForBatch.allowBatchApkDowngrades,
+                        inPlaceDowngrade = cfgForBatch.inPlaceApkDowngrades,
+                        includeMagiskDenyList = cfgForBatch.includeMagiskDenyList,
                         onProgress = progressCb
                     )
                 } else {
@@ -463,6 +516,8 @@ internal class RevBackupRestoreCoordinator(
                         selectedItems = items,
                         installer = installer,
                         silentBackend = backend,
+                        allowDowngrade = cfgForBatch.allowBatchApkDowngrades,
+                        inPlaceDowngrade = cfgForBatch.inPlaceApkDowngrades,
                         onProgress = progressCb
                     ).map { msg ->
                         val dt = System.currentTimeMillis() - t0

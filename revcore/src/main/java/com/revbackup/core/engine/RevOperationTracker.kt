@@ -4,6 +4,7 @@ import com.revbackup.core.api.EngineEnvironment
 import com.revbackup.core.model.AppEntry
 import com.revbackup.core.model.BackupRequest
 import com.revbackup.core.model.OperationProgress
+import com.revbackup.core.model.PersistedTaskError
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -13,23 +14,31 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Tracks active/completed operations, job cancellation, messages, and forwards lifecycle
- * hooks to [EngineEnvironment.foregroundBridge] without depending on Android UI/Notifications.
+ * Tracks active/completed operations, job cancellation, messages, process-death error
+ * persistence (`TaskErrors.txt`), and forwards lifecycle hooks to [EngineEnvironment.foregroundBridge].
  */
-internal class RevOperationTracker(private val env: EngineEnvironment) {
+internal class RevOperationTracker(
+    private val env: EngineEnvironment,
+    private val onDiagnosticLog: (suspend (level: String, category: String, tag: String, message: String, detail: String) -> Unit)? = null
+) {
     val scope = CoroutineScope(
         SupervisorJob() + Dispatchers.IO +
             kotlinx.coroutines.CoroutineExceptionHandler { _, t ->
-                // Never let a background-operation failure kill the whole app.
                 android.util.Log.e("RevOps", "Unhandled operation error", t)
             }
     )
 
+    private val errorPersistence = TaskErrorPersistence(env.stateDir)
+
     private val _activeOps = MutableStateFlow<List<OperationProgress>>(emptyList())
     val activeOps: StateFlow<List<OperationProgress>> = _activeOps.asStateFlow()
+
+    private val _persistedErrors = MutableStateFlow<List<PersistedTaskError>>(errorPersistence.readAll())
+    val persistedErrors: StateFlow<List<PersistedTaskError>> = _persistedErrors.asStateFlow()
 
     private val _lastMessage = MutableStateFlow<String?>(null)
     val lastMessage: StateFlow<String?> = _lastMessage.asStateFlow()
@@ -55,13 +64,40 @@ internal class RevOperationTracker(private val env: EngineEnvironment) {
         _lastMessage.value = null
     }
 
+    fun dismissPersistedError(id: String) {
+        _persistedErrors.value = errorPersistence.removeById(id)
+    }
+
+    fun clearPersistedErrors() {
+        errorPersistence.clearAll()
+        _persistedErrors.value = emptyList()
+    }
+
+    fun recordPersistedError(
+        opTitle: String,
+        opType: String,
+        item: String,
+        errorMessage: String,
+        summaryDetail: String = ""
+    ) {
+        val entry = PersistedTaskError(
+            id = "err-${System.currentTimeMillis()}-${opType.hashCode()}",
+            timestampMs = System.currentTimeMillis(),
+            opTitle = opTitle,
+            opType = opType,
+            item = item,
+            errorMessage = errorMessage,
+            summaryDetail = summaryDetail
+        )
+        _persistedErrors.value = errorPersistence.append(entry)
+    }
+
     fun upsertOp(progress: OperationProgress) {
         val now = android.os.SystemClock.elapsedRealtime()
         val prevMs = lastUiEmitMs[progress.opid] ?: 0L
         val prevPhase = lastUiPhase[progress.opid]
         val isTerminalOrInitial = progress.done || prevPhase == null || prevPhase != progress.phase
         if (!isTerminalOrInitial && (now - prevMs) < 200L) {
-            // Coalesce high-frequency intermediate UI progress updates to ~5 Hz
             return
         }
         lastUiEmitMs[progress.opid] = now
@@ -73,10 +109,45 @@ internal class RevOperationTracker(private val env: EngineEnvironment) {
             val filtered = base.filterNot { it.opid == progress.opid }
             (listOf(progress) + filtered).take(20)
         }
+
+        if (isTerminalOrInitial && onDiagnosticLog != null) {
+            val level = when {
+                progress.done && !progress.ok -> "ERROR"
+                progress.done && progress.errorMessage.isNotBlank() -> "WARN"
+                else -> "INFO"
+            }
+            val msg = buildString {
+                append(progress.title)
+                append(" [").append(progress.phase).append("]")
+                if (progress.item.isNotBlank()) append(" — ").append(progress.item)
+            }
+            val detail = progress.errorMessage.ifBlank { progress.summaryDetail }
+            scope.launch {
+                onDiagnosticLog.invoke(level, progress.type.ifBlank { "op" }, progress.opid, msg, detail)
+            }
+        }
+
         if (progress.done) {
             lastUiEmitMs.remove(progress.opid)
             lastUiPhase.remove(progress.opid)
             lastNotifEmitMs.remove(progress.opid)
+            if (!progress.ok && progress.phase != "cancelled") {
+                recordPersistedError(
+                    opTitle = progress.title,
+                    opType = progress.type,
+                    item = progress.item,
+                    errorMessage = progress.errorMessage.ifBlank { "Operation failed (${progress.phase})" },
+                    summaryDetail = progress.summaryDetail
+                )
+            } else if (progress.errorMessage.isNotBlank() && progress.phase != "cancelled") {
+                recordPersistedError(
+                    opTitle = progress.title,
+                    opType = progress.type,
+                    item = progress.item,
+                    errorMessage = progress.errorMessage,
+                    summaryDetail = progress.summaryDetail
+                )
+            }
             env.foregroundBridge.onOperationFinished(progress, notificationSoundsEnabled)
         } else {
             val prevNotif = lastNotifEmitMs[progress.opid] ?: 0L
@@ -127,3 +198,4 @@ internal class RevOperationTracker(private val env: EngineEnvironment) {
         }
     }
 }
+

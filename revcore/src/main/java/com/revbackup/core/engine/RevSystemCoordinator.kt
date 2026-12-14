@@ -9,20 +9,26 @@ import com.revbackup.core.model.*
 import com.revbackup.core.privilege.ShizukuBridge
 import com.revbackup.core.system.RevSystemManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.File
 
 /**
  * Coordinates system tools: Shizuku, ADB tree, SysMount, InstallSource, Config/Export,
- * Audit log, Maintenance, VerifierHealth, and BootSweep.
+ * AppLabelConfigs, Labs Tools, Persistent SLog diagnostics, FGS Quota, and BootSweep.
  */
 internal class RevSystemCoordinator(
     private val store: RevVaultStore,
     private val browser: RevVaultBrowserEngine,
     private val appEngine: RevAppBackupEngine,
     private val systemManager: RevSystemManager,
+    private val labsEngine: RevLabsToolsEngine,
+    private val backupCoordinator: RevBackupRestoreCoordinator,
     private val tracker: RevOperationTracker,
+    private val loadAppsProvider: suspend (Int) -> Pair<List<AppEntry>, List<BackupRecord>>,
     private val isRootedProvider: () -> Boolean,
     private val onRefreshVault: suspend () -> Unit
 ) : RevSystemFacade {
@@ -134,6 +140,40 @@ internal class RevSystemCoordinator(
             updated
         }
 
+    override suspend fun saveAppLabelConfig(config: AppLabelConfig): RevResult<AppEngineConfig> =
+        RevResult.catching {
+            val current = store.readConfig()
+            val updatedList = current.appLabelConfigs.filterNot { it.id == config.id } + config
+            val updated = current.copy(appLabelConfigs = updatedList)
+            store.writeConfig(updated)
+            store.appendAudit("app-config-save", config.name, "ok", "Saved App Config for label '${config.labelName}'", "ERR_NONE")
+            updated
+        }
+
+    override suspend fun deleteAppLabelConfig(configId: String): RevResult<AppEngineConfig> =
+        RevResult.catching {
+            val current = store.readConfig()
+            val updated = current.copy(appLabelConfigs = current.appLabelConfigs.filterNot { it.id == configId })
+            store.writeConfig(updated)
+            store.appendAudit("app-config-delete", configId, "ok", "Deleted App Config $configId", "ERR_NONE")
+            updated
+        }
+
+    override suspend fun runAppLabelConfig(
+        config: AppLabelConfig,
+        appTags: Map<String, List<String>>
+    ): RevResult<String> = RevResult.catching {
+        val cfg = store.readConfig()
+        val (apps, _) = loadAppsProvider(0)
+        val targets = RevScheduleRunner.selectAppsForLabelConfig(apps, config, appTags, cfg.favoritePackages)
+        if (targets.isEmpty()) {
+            return@catching "No installed apps matched label '${config.labelName}'."
+        }
+        val req = RevScheduleRunner.buildRequestFromLabelConfig(config, "local", cfg)
+        backupCoordinator.startBatchBackup(apps = targets, template = req)
+        "Started '${config.name}' for ${targets.size} app(s)…"
+    }
+
     override suspend fun toggleExcludedPackage(packageName: String): RevResult<AppEngineConfig> =
         RevResult.catching {
             val current = store.readConfig()
@@ -164,6 +204,64 @@ internal class RevSystemCoordinator(
             onSuccess = { RevResult.Ok(it) },
             onFailure = { RevResult.Err(RevError.fromThrowable(it, "ERR_CONFIG_IMPORT")) }
         )
+
+    override suspend fun exportPortableSettingsJson(hostPrefsJson: String): RevResult<File> =
+        labsEngine.exportPortableSettingsJson(
+            runCatching { JSONObject(hostPrefsJson.ifBlank { "{}" }) }.getOrDefault(JSONObject())
+        ).fold(
+            onSuccess = { RevResult.Ok(it) },
+            onFailure = { RevResult.Err(RevError.fromThrowable(it, "ERR_SETTINGS_EXPORT")) }
+        )
+
+    override suspend fun importPortableSettingsJson(rawJsonText: String): RevResult<String> =
+        labsEngine.importPortableSettingsJson(rawJsonText).fold(
+            onSuccess = { RevResult.Ok(it.toString()) },
+            onFailure = { RevResult.Err(RevError.fromThrowable(it, "ERR_SETTINGS_IMPORT")) }
+        )
+
+    override suspend fun deleteGmsFilesForApps(packages: List<String>, userId: Int): RevResult<GmsCleanupResult> =
+        if (!isRooted) RevResult.Err(RevError.PrivilegeRequired("Deleting GMS/FCM files requires root access."))
+        else labsEngine.deleteGmsFilesForApps(packages, userId).fold(
+            onSuccess = { RevResult.Ok(it) },
+            onFailure = { RevResult.Err(RevError.fromThrowable(it, "ERR_GMS_CLEAN")) }
+        )
+
+    override suspend fun collectRawPackageVisibility(): RevResult<RawPackageVisibilityReport> =
+        RevResult.catching { labsEngine.collectRawPackageVisibility() }
+
+    override suspend fun grantReadRestrictedMessagesAppOp(): RevResult<String> = RevResult.catching {
+        val shizuku = ShizukuBridge.probeStatus(store.context)
+        val backend = when {
+            isRooted -> RevDaemonClient.Backend.ROOT
+            shizuku.running && shizuku.permissionGranted -> RevDaemonClient.Backend.SHIZUKU
+            else -> return RevResult.Err(RevError.PrivilegeRequired("Root or Shizuku is required to grant restricted messages AppOp."))
+        }
+        val ok = systemManager.grantReadRestrictedMessagesAppOp(backend)
+        if (!ok) return RevResult.Err(RevError.IoError("Failed to grant READ_RESTRICTED_MESSAGES AppOp via $backend"))
+        "Granted READ_RESTRICTED_MESSAGES AppOp via ${backend.name}"
+    }
+
+    override fun observeDiagnosticLogs(limit: Int): Flow<List<DiagnosticLogEntry>> =
+        store.indexRepository.observeDiagnosticLogs(limit)
+
+    override suspend fun clearDiagnosticLogs(): RevResult<Boolean> = RevResult.catching {
+        store.indexRepository.clearDiagnosticLogs()
+        true
+    }
+
+    override suspend fun exportDiagnosticLogsText(limit: Int): RevResult<String> = RevResult.catching {
+        store.indexRepository.exportDiagnosticLogsText(limit)
+    }
+
+    override suspend fun getFgsQuotaStatus(): RevResult<FgsQuotaStatus> = RevResult.catching {
+        DataSyncFgsRuntimeLedger(store.stateDir).computeQuotaStatus()
+    }
+
+    override fun observePersistedTaskErrors(): StateFlow<List<PersistedTaskError>> = tracker.persistedErrors
+
+    override fun dismissPersistedTaskError(id: String) = tracker.dismissPersistedError(id)
+
+    override fun clearPersistedTaskErrors() = tracker.clearPersistedErrors()
 
     override suspend fun loadAuditLog(): RevResult<List<AuditLogEntry>> =
         RevResult.catching { store.readAuditLog() }
@@ -208,8 +306,8 @@ internal class RevSystemCoordinator(
 
     override suspend fun checkModuleUpdate(): RevResult<ModuleUpdateInfo> = RevResult.Ok(
         ModuleUpdateInfo(
-            currentVersion = "RevCore 2.0.0",
-            latestVersion = "RevCore 2.0.0",
+            currentVersion = "RevCore 2.6.0",
+            latestVersion = "RevCore 2.6.0",
             updateAvailable = false,
             notes = "Self-contained RevCore engine bundled directly inside RevBackup — no external root module needed."
         )
@@ -240,3 +338,4 @@ internal class RevSystemCoordinator(
 
     override fun licenseText(): String = RevSystemManager.readLicenseText()
 }
+

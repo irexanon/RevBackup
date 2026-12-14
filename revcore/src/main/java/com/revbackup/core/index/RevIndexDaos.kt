@@ -129,3 +129,22 @@ interface ScheduleNoticeDao {
     @Query("DELETE FROM schedule_notices WHERE id NOT IN (SELECT id FROM schedule_notices ORDER BY createdAtMs DESC LIMIT :keep)")
     suspend fun pruneToRecent(keep: Int = 50)
 }
+
+@Dao
+interface DiagnosticLogDao {
+    @Query("SELECT * FROM diagnostic_logs ORDER BY timestampMs DESC, id DESC LIMIT :limit")
+    fun observeRecent(limit: Int = 500): Flow<List<DiagnosticLogEntity>>
+
+    @Query("SELECT * FROM diagnostic_logs ORDER BY timestampMs DESC, id DESC LIMIT :limit")
+    suspend fun getRecent(limit: Int = 1000): List<DiagnosticLogEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entry: DiagnosticLogEntity)
+
+    @Query("DELETE FROM diagnostic_logs")
+    suspend fun clearAll()
+
+    @Query("DELETE FROM diagnostic_logs WHERE id NOT IN (SELECT id FROM diagnostic_logs ORDER BY timestampMs DESC, id DESC LIMIT :keep)")
+    suspend fun pruneToRecent(keep: Int = 2000)
+}
+

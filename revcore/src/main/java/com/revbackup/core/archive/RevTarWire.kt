@@ -15,6 +15,101 @@ internal object RevTarWire {
     const val IO_BUFFER_SIZE = 512 * 1024
     const val PAX_XATTR_PREFIX = "SCHILY.xattr."
     const val PAX_SELINUX_KEY = "SCHILY.xattr.security.selinux"
+    const val PAX_GNU_SPARSE_MAJOR = "GNU.sparse.major"
+    const val PAX_GNU_SPARSE_MINOR = "GNU.sparse.minor"
+    const val PAX_GNU_SPARSE_NAME = "GNU.sparse.name"
+    const val PAX_GNU_SPARSE_REALSIZE = "GNU.sparse.realsize"
+    const val PAX_GNU_SPARSE_SIZE = "GNU.sparse.size"
+    const val PAX_GNU_SPARSE_MAP = "GNU.sparse.map"
+
+    data class SparseExtent(val offset: Long, val length: Long)
+
+    data class SparseSpec(
+        val realSize: Long,
+        val extents: List<SparseExtent>,
+        val formatMajor: Int = 0,
+        val formatMinor: Int = 1,
+        val realName: String = ""
+    )
+
+    fun encodeSparseMap(extents: List<LongRange>): String =
+        extents.joinToString(",") { r -> "${r.first},${(r.last - r.first + 1L).coerceAtLeast(0L)}" }
+
+    /**
+     * Parses GNU Sparse PAX 0.1 (`GNU.sparse.map` + `GNU.sparse.size` / `GNU.sparse.realsize`)
+     * or PAX 1.0 (`GNU.sparse.major=1`, `GNU.sparse.minor=0`, `GNU.sparse.realsize`).
+     */
+    fun parseSparsePax(pax: Map<String, ByteArray>?): SparseSpec? {
+        if (pax == null) return null
+        val major = pax[PAX_GNU_SPARSE_MAJOR]?.let { String(it, Charsets.UTF_8).trim().toIntOrNull() }
+        val minor = pax[PAX_GNU_SPARSE_MINOR]?.let { String(it, Charsets.UTF_8).trim().toIntOrNull() }
+        val realSize = pax[PAX_GNU_SPARSE_REALSIZE]?.let { String(it, Charsets.UTF_8).trim().toLongOrNull() }
+            ?: pax[PAX_GNU_SPARSE_SIZE]?.let { String(it, Charsets.UTF_8).trim().toLongOrNull() }
+        val realName = pax[PAX_GNU_SPARSE_NAME]?.let { String(it, Charsets.UTF_8) }.orEmpty()
+        val mapStr = pax[PAX_GNU_SPARSE_MAP]?.let { String(it, Charsets.UTF_8).trim() }
+
+        if (mapStr != null && realSize != null && realSize >= 0L) {
+            val nums = mapStr.split(',').mapNotNull { it.trim().toLongOrNull() }
+            val extents = mutableListOf<SparseExtent>()
+            var i = 0
+            while (i + 1 < nums.size) {
+                val off = nums[i]
+                val len = nums[i + 1]
+                if (off >= 0L && len >= 0L) extents.add(SparseExtent(off, len))
+                i += 2
+            }
+            return SparseSpec(
+                realSize = realSize,
+                extents = extents,
+                formatMajor = major ?: 0,
+                formatMinor = minor ?: 1,
+                realName = realName
+            )
+        }
+        if (major == 1 && minor == 0 && realSize != null && realSize >= 0L) {
+            return SparseSpec(
+                realSize = realSize,
+                extents = emptyList(),
+                formatMajor = 1,
+                formatMinor = 0,
+                realName = realName
+            )
+        }
+        return null
+    }
+
+    /**
+     * Reads the inline 512-byte padded GNU PAX 1.0 sparse extent map header from [input].
+     * Returns Pair(extents, bytesConsumedFromPayload).
+     */
+    fun readPax10SparseHeader(input: InputStream): Pair<List<SparseExtent>, Long> {
+        val lineBuf = ByteArrayOutputStream()
+        var consumed = 0L
+        fun readLine(): String? {
+            lineBuf.reset()
+            while (true) {
+                val b = input.read()
+                if (b < 0) return if (lineBuf.size() == 0) null else lineBuf.toString("UTF-8")
+                consumed++
+                if (b == '\n'.code) return lineBuf.toString("UTF-8")
+                lineBuf.write(b)
+            }
+        }
+        val count = readLine()?.trim()?.toIntOrNull()?.coerceIn(0, 1_000_000) ?: 0
+        val extents = ArrayList<SparseExtent>(count)
+        repeat(count) {
+            val off = readLine()?.trim()?.toLongOrNull() ?: 0L
+            val len = readLine()?.trim()?.toLongOrNull() ?: 0L
+            if (off >= 0L && len >= 0L) extents.add(SparseExtent(off, len))
+        }
+        val rem = (consumed % TAR_BLOCK).toInt()
+        if (rem != 0) {
+            val pad = TAR_BLOCK - rem
+            skipFully(input, pad.toLong(), ByteArray(TAR_BLOCK))
+            consumed += pad
+        }
+        return extents to consumed
+    }
 
     data class TarHeader(
         val name: String,

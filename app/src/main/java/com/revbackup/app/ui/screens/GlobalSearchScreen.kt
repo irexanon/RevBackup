@@ -36,9 +36,10 @@ import com.revbackup.app.ui.theme.LocalVaultColors
 private enum class GlobalSearchFilter(val label: String) {
     ALL("All"),
     APPS("Apps"),
+    FOLDERS("Folders"),
+    ACTIONS("Actions"),
     BACKUPS("Snapshots"),
-    PHONE_DATA("Phone data"),
-    CLOUD("Cloud")
+    PHONE_DATA("Phone data")
 }
 
 private data class QuickToolResult(
@@ -142,12 +143,32 @@ fun GlobalSearchScreen(
         }.take(if (q.isEmpty()) 4 else 20)
     }
 
+    val quickActionEntries = remember {
+        listOf(
+            QuickToolResult("Backup all apps", "Run batch backup for installed apps", "batch backup all apps", Icons.Rounded.Backup, HomeDestination.BACKUP_ALL_APPS),
+            QuickToolResult("Backup unbacked apps", "Filter apps with no backup yet", "missing unbacked apps new", Icons.Rounded.CloudOff, HomeDestination.APPS_UNBACKED),
+            QuickToolResult("Restore apps from device", "Batch restore saved local app snapshots", "restore apps device reinstall", Icons.Rounded.Restore, HomeDestination.RESTORE_ALL_DEVICE),
+            QuickToolResult("Restore folders", "Restore saved folder backups", "restore folders directory", Icons.Rounded.FolderZip, HomeDestination.RESTORE_FOLDERS)
+        )
+    }
+    val matchedQuickActions = remember(quickActionEntries, q, filter) {
+        if (filter != GlobalSearchFilter.ALL && filter != GlobalSearchFilter.ACTIONS) emptyList()
+        else quickActionEntries.filter { act ->
+            q.isEmpty() ||
+                act.title.contains(q, ignoreCase = true) ||
+                act.subtitle.contains(q, ignoreCase = true) ||
+                act.keywords.contains(q, ignoreCase = true)
+        }
+    }
+
     val matchedPathBackups = remember(pathBackups, q, filter) {
-        if (filter != GlobalSearchFilter.ALL && filter != GlobalSearchFilter.BACKUPS) emptyList()
+        if (filter != GlobalSearchFilter.ALL && filter != GlobalSearchFilter.BACKUPS && filter != GlobalSearchFilter.FOLDERS) emptyList()
         else pathBackups.filter { rec ->
-            q.isNotEmpty() && (
-                rec.sourcePath.contains(q, ignoreCase = true) ||
-                    rec.ref.contains(q, ignoreCase = true)
+            (q.isEmpty() && filter == GlobalSearchFilter.FOLDERS) || (
+                q.isNotEmpty() && (
+                    rec.sourcePath.contains(q, ignoreCase = true) ||
+                        rec.ref.contains(q, ignoreCase = true)
+                    )
                 )
         }.take(10)
     }
@@ -163,23 +184,26 @@ fun GlobalSearchScreen(
     }
 
     val matchedTools = remember(quickTools, q, filter) {
-        if (filter != GlobalSearchFilter.ALL && filter != GlobalSearchFilter.PHONE_DATA) emptyList()
+        if (filter != GlobalSearchFilter.ALL && filter != GlobalSearchFilter.PHONE_DATA && filter != GlobalSearchFilter.FOLDERS) emptyList()
         else quickTools.filter { tool ->
-            q.isEmpty() ||
-                tool.title.contains(q, ignoreCase = true) ||
-                tool.subtitle.contains(q, ignoreCase = true) ||
-                tool.keywords.contains(q, ignoreCase = true)
+            (filter != GlobalSearchFilter.FOLDERS || tool.dest == HomeDestination.PATHS) && (
+                q.isEmpty() ||
+                    tool.title.contains(q, ignoreCase = true) ||
+                    tool.subtitle.contains(q, ignoreCase = true) ||
+                    tool.keywords.contains(q, ignoreCase = true)
+                )
         }
     }
 
     val matchedCloud = remember(destinations, q, filter) {
-        if (filter != GlobalSearchFilter.ALL && filter != GlobalSearchFilter.CLOUD) emptyList()
+        if (filter != GlobalSearchFilter.ALL) emptyList()
         else destinations.filter { it.id != "local" }.filter { d ->
-            q.isEmpty() ||
+            q.isNotEmpty() && (
                 d.name.contains(q, ignoreCase = true) ||
-                d.type.contains(q, ignoreCase = true) ||
-                d.pathOrRemote.contains(q, ignoreCase = true) ||
-                d.host.contains(q, ignoreCase = true)
+                    d.type.contains(q, ignoreCase = true) ||
+                    d.pathOrRemote.contains(q, ignoreCase = true) ||
+                    d.host.contains(q, ignoreCase = true)
+                )
         }
     }
 
@@ -194,9 +218,10 @@ fun GlobalSearchScreen(
         }
     }
 
-    val hasAnyResult = matchedApps.isNotEmpty() || matchedBackups.isNotEmpty() ||
-        matchedPathBackups.isNotEmpty() || matchedSpecialBackups.isNotEmpty() ||
-        matchedTools.isNotEmpty() || matchedCloud.isNotEmpty() || matchedSchedules.isNotEmpty()
+    val hasAnyResult = matchedApps.isNotEmpty() || matchedQuickActions.isNotEmpty() ||
+        matchedBackups.isNotEmpty() || matchedPathBackups.isNotEmpty() ||
+        matchedSpecialBackups.isNotEmpty() || matchedTools.isNotEmpty() ||
+        matchedCloud.isNotEmpty() || matchedSchedules.isNotEmpty()
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -329,6 +354,25 @@ fun GlobalSearchScreen(
                                     title = "No matching items",
                                     subtitle = "Try searching by app name, package ID, tag, backup note, Wi-Fi, or cloud destination."
                                 )
+                            }
+                        }
+                    }
+
+                    if (matchedQuickActions.isNotEmpty()) {
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                SectionHeader(title = "Quick actions")
+                                matchedQuickActions.forEachIndexed { idx, act ->
+                                    ConnectedGroupItem(
+                                        title = act.title,
+                                        subtitle = act.subtitle,
+                                        icon = act.icon,
+                                        iconBg = MaterialTheme.colorScheme.primaryContainer,
+                                        iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        position = groupPositionFor(idx, matchedQuickActions.size),
+                                        onClick = { onNavigateHomeDest(act.dest) }
+                                    )
+                                }
                             }
                         }
                     }

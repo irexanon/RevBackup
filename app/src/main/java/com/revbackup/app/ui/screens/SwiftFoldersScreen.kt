@@ -1310,6 +1310,13 @@ internal fun SwiftFoldersScreen(
                                 }
                             }
 
+                            if (restoreStrategyIdx == 2 && customRestoreLocation.isNotBlank() && customRestoreLocation != bm.uriOrPath) {
+                                com.revbackup.app.ui.components.CustomLocationDestructiveWarningBanner(
+                                    targetPath = customRestoreLocation,
+                                    modifier = Modifier.testTag("folder_custom_restore_warning_banner")
+                                )
+                            }
+
                             Button(
                                 onClick = {
                                     val target = customRestoreLocation.ifBlank { bm.uriOrPath }

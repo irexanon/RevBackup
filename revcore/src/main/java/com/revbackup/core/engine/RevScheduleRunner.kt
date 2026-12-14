@@ -66,6 +66,11 @@ internal class RevScheduleRunner(
         true
     }
 
+    override suspend fun reorderSchedules(orderedIds: List<String>): RevResult<Boolean> = RevResult.catching {
+        store.reorderSchedules(orderedIds)
+        true
+    }
+
     override suspend fun runScheduleNow(job: ScheduleJob, appTags: Map<String, List<String>>): RevResult<String> =
         RevResult.catching {
             val cfg = store.readConfig()
@@ -80,6 +85,17 @@ internal class RevScheduleRunner(
                     store.saveSchedule(job.copy(lastRun = store.nowIso()))
                     return@catching "Running phone data backup (${cats.size} categories)…"
                 }
+                "wifi" -> {
+                    if (!isRooted) return@catching "Wi-Fi backup requires Root access."
+                    specialCoordinator.startSpecialBackup(listOf("wifi"), "", job.destId)
+                    store.saveSchedule(job.copy(lastRun = store.nowIso()))
+                    return@catching "Running Wi-Fi networks backup…"
+                }
+                "wallpapers" -> {
+                    specialCoordinator.startSpecialBackup(listOf("wallpaper"), "", job.destId)
+                    store.saveSchedule(job.copy(lastRun = store.nowIso()))
+                    return@catching "Running wallpapers backup…"
+                }
                 "folders" -> {
                     val path = job.folderPath.trim()
                     if (path.isBlank()) return@catching "No folder configured on '${job.name}'."
@@ -91,9 +107,23 @@ internal class RevScheduleRunner(
                     store.saveSchedule(job.copy(lastRun = store.nowIso()))
                     return@catching "Running folder backup for $path…"
                 }
+                "app_config" -> {
+                    val labelCfg = cfg.appLabelConfigs.firstOrNull { it.id == job.configId }
+                        ?: cfg.appLabelConfigs.firstOrNull { it.labelName.equals(job.tagFilter, ignoreCase = true) }
+                        ?: return@catching "App Config '${job.configId.ifBlank { job.name }}' not found."
+                    val (apps, _) = loadAppsProvider(0)
+                    val targets = selectAppsForLabelConfig(apps, labelCfg, effectiveTags, cfg.favoritePackages)
+                    if (targets.isEmpty()) return@catching "No installed apps matched config '${labelCfg.name}'."
+                    backupCoordinator.startBatchBackup(
+                        apps = targets,
+                        template = buildRequestFromLabelConfig(labelCfg, job.destId, cfg)
+                    )
+                    store.saveSchedule(job.copy(lastRun = store.nowIso()))
+                    return@catching "Running config '${labelCfg.name}' for ${targets.size} app(s)…"
+                }
             }
             val (apps, _) = loadAppsProvider(0)
-            val targets = selectTargetApps(apps, job, effectiveTags)
+            val targets = selectTargetApps(apps, job, effectiveTags, cfg.favoritePackages)
             if (targets.isEmpty()) return@catching "No installed apps matched '${job.name}'."
             val items = resolveItems(job.items, isRooted)
             val mode = BackupMode.entries.firstOrNull { it.apiKey.equals(job.mode, ignoreCase = true) } ?: BackupMode.FULL
@@ -108,7 +138,10 @@ internal class RevScheduleRunner(
                     items = items,
                     destId = job.destId,
                     verify = cfg.verifyByDefault,
-                    manual = false
+                    manual = false,
+                    multipleBackupStrategy = cfg.multipleBackupStrategy,
+                    perPartSizeLimits = cfg.perPartSizeLimits,
+                    includeMagiskDenyList = cfg.includeMagiskDenyList
                 )
             )
             store.saveSchedule(job.copy(lastRun = store.nowIso()))
@@ -125,7 +158,7 @@ internal class RevScheduleRunner(
         val autoBackedUp = checkNewInstalledPackages()
         val enabled = store.readSchedules().filter {
             it.enabled && (it.action.equals("backup", ignoreCase = true) || it.action.equals("restore", ignoreCase = true))
-        }
+        }.sortedBy { it.sortOrder }
         if (trigger == "manual") {
             if (enabled.isEmpty()) {
                 return@catching ScheduleTickSummary(0, 0, 0, autoBackedUp, "No active schedule found. Turn on a schedule first.")
@@ -155,6 +188,11 @@ internal class RevScheduleRunner(
                     SchedulePlannerMath.BLOCK_NOT_CHARGING to "Waiting for charger"
                 batteryPercent < job.minBattery ->
                     SchedulePlannerMath.BLOCK_LOW_BATTERY to "Battery $batteryPercent% below ${job.minBattery}% minimum"
+                (job.category == "wifi" || (job.category == "phone_data" && "wifi" in job.items)) && !isRooted ->
+                    SchedulePlannerMath.BLOCK_WIFI_PRIVILEGED to "Wi-Fi backup requires Root access"
+                job.category == "phone_data" && "messages" in job.items &&
+                    ContextCompat.checkSelfPermission(env.appContext, Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED ->
+                    SchedulePlannerMath.BLOCK_MISSING_PERMISSIONS to "Grant SMS permission in RevBackup to run scheduled messages backup"
                 else -> null
             }
             if (blockPair != null) {
@@ -342,20 +380,20 @@ internal class RevScheduleRunner(
                     isRooted = isRooted,
                     onProgress = { _, _, _ -> }
                 )
-                if ("messages" in cats) {
+                if ("messages" in cats && !prefs.suppressIncompleteMessagesReminder) {
                     val hasSmsPerm = ContextCompat.checkSelfPermission(
                         env.appContext,
                         Manifest.permission.READ_SMS
                     ) == PackageManager.PERMISSION_GRANTED
                     if (!hasSmsPerm) {
-                        env.foregroundBridge.onScheduleNotice(
+                        env.foregroundBridge.onIncompleteMessagesReminder(
                             "Scheduled messages backup incomplete",
                             "Grant SMS permission in RevBackup so scheduled jobs can back up messages."
                         )
                     } else if (prefs.messagesIncludeRcs && !isRooted) {
-                        env.foregroundBridge.onScheduleNotice(
-                            "SMS backed up (RCS skipped)",
-                            "Standard SMS/MMS backed up. Root mode is needed for RCS database backup."
+                        env.foregroundBridge.onIncompleteMessagesReminder(
+                            "SMS backed up (encrypted RCS skipped)",
+                            "Standard SMS/MMS backed up. Open RevBackup to grant restricted messages access or use Root."
                         )
                     }
                 }
@@ -367,6 +405,57 @@ internal class RevScheduleRunner(
                 }
                 store.saveSchedule(job.copy(lastRun = store.nowIso()))
                 store.appendAudit("schedule-run", job.name, "ok", "Scheduled phone data backup (${cats.joinToString(", ")})", "ERR_NONE")
+                return
+            }
+            "wifi" -> {
+                if (!isRooted) error("${SchedulePlannerMath.BLOCK_WIFI_PRIVILEGED}: Root access required for Wi-Fi backup")
+                val res = phoneDataEngine.backupSpecialLocal(
+                    categories = listOf("wifi"),
+                    passphrase = store.readGlobalPassphrase(),
+                    systemManager = systemManager,
+                    isRooted = true,
+                    onProgress = { _, _, _ -> }
+                )
+                res.onSuccess {
+                    if (job.keepCount > 0) phoneDataEngine.pruneSpecialBackups(job.keepCount)
+                }
+                store.saveSchedule(job.copy(lastRun = store.nowIso()))
+                store.appendAudit("schedule-run", job.name, "ok", "Scheduled Wi-Fi backup", "ERR_NONE")
+                return
+            }
+            "wallpapers" -> {
+                val res = phoneDataEngine.backupSpecialLocal(
+                    categories = listOf("wallpaper"),
+                    passphrase = "",
+                    systemManager = systemManager,
+                    isRooted = isRooted,
+                    onProgress = { _, _, _ -> }
+                )
+                res.onSuccess {
+                    if (job.keepCount > 0) phoneDataEngine.pruneSpecialBackups(job.keepCount)
+                }
+                store.saveSchedule(job.copy(lastRun = store.nowIso()))
+                store.appendAudit("schedule-run", job.name, "ok", "Scheduled wallpapers backup", "ERR_NONE")
+                return
+            }
+            "app_config" -> {
+                val cfg = store.readConfig()
+                val labelCfg = cfg.appLabelConfigs.firstOrNull { it.id == job.configId }
+                    ?: cfg.appLabelConfigs.firstOrNull { it.labelName.equals(job.tagFilter, ignoreCase = true) }
+                    ?: error("ERR_NOT_FOUND: App Config '${job.configId.ifBlank { job.name }}' not found")
+                val (apps, _) = loadAppsProvider(0)
+                val targets = selectAppsForLabelConfig(apps, labelCfg, prefs.appTags, cfg.favoritePackages)
+                if (targets.isEmpty()) return
+                backupCoordinator.startBatchBackup(
+                    apps = targets,
+                    template = buildRequestFromLabelConfig(labelCfg, job.destId, cfg)
+                )
+                tracker.awaitRunningOperations()
+                if (labelCfg.maxBackups > 0) {
+                    targets.forEach { appEngine.prunePackageBackups(it.packageName, labelCfg.maxBackups) }
+                }
+                store.saveSchedule(job.copy(lastRun = store.nowIso()))
+                store.appendAudit("schedule-run", job.name, "ok", "Ran App Config '${labelCfg.name}' for ${targets.size} app(s)", "ERR_NONE")
                 return
             }
             "folders" -> {
@@ -411,7 +500,10 @@ internal class RevScheduleRunner(
                 apps = targets,
                 template = BackupRequest(
                     packageName = "", mode = mode, compression = codec,
-                    items = items, destId = job.destId, verify = true, manual = false
+                    items = items, destId = job.destId, verify = true, manual = false,
+                    multipleBackupStrategy = cfg.multipleBackupStrategy,
+                    perPartSizeLimits = cfg.perPartSizeLimits,
+                    includeMagiskDenyList = cfg.includeMagiskDenyList
                 )
             )
             tracker.awaitRunningOperations()
@@ -427,7 +519,9 @@ internal class RevScheduleRunner(
             val req = BackupRequest(
                 packageName = app.packageName, mode = BackupMode.FULL,
                 compression = CompressionCodec.GZIP, items = items,
-                destId = job.destId, verify = true, manual = false
+                destId = job.destId, verify = true, manual = false,
+                multipleBackupStrategy = cfg.multipleBackupStrategy,
+                perPartSizeLimits = cfg.perPartSizeLimits
             )
             val res = appEngine.backupAppApk(app, req) { _, _, _ -> }
             res.onSuccess { rec ->
@@ -523,6 +617,58 @@ internal class RevScheduleRunner(
         private const val PREFS_PKG_SNAPSHOT = "revbackup_pkg_snapshot"
         private const val KEY_INITIALIZED = "initialized"
 
+        fun selectAppsForLabelConfig(
+            apps: List<AppEntry>,
+            config: AppLabelConfig,
+            appTags: Map<String, List<String>> = emptyMap(),
+            favoritePackages: Set<String> = emptySet()
+        ): List<AppEntry> {
+            val lbl = config.labelName.trim()
+            return when {
+                lbl.isBlank() || lbl.equals("All User Apps", ignoreCase = true) ->
+                    apps.filter { !it.isSystem && !it.excluded && it.isInstalled }
+                lbl.equals("Favorites", ignoreCase = true) ->
+                    apps.filter { it.isInstalled && !it.excluded && it.packageName in favoritePackages }
+                else -> apps.filter { app ->
+                    app.isInstalled && !app.excluded &&
+                        appTags[app.packageName].orEmpty().any { it.equals(lbl, ignoreCase = true) }
+                }
+            }
+        }
+
+        fun buildRequestFromLabelConfig(
+            config: AppLabelConfig,
+            destId: String,
+            globalConfig: AppEngineConfig
+        ): BackupRequest {
+            val resolvedItems = config.items
+                .mapNotNull { key -> BackupItemType.entries.firstOrNull { it.apiKey == key } }
+                .toMutableSet()
+                .apply {
+                    if (isEmpty()) addAll(listOf(BackupItemType.APK, BackupItemType.DATA))
+                    if (config.includeRuntimePerms || config.includeSpecialData) add(BackupItemType.PERMISSIONS)
+                    if (config.includeSsaid) add(BackupItemType.SSAID)
+                }
+            val mode = BackupMode.entries.firstOrNull { it.apiKey.equals(config.mode, ignoreCase = true) } ?: BackupMode.FULL
+            val codec = CompressionCodec.entries.firstOrNull { it.apiKey.equals(config.compression, ignoreCase = true) }
+                ?: CompressionCodec.ZSTD
+            return BackupRequest(
+                packageName = "",
+                mode = mode,
+                compression = codec,
+                items = resolvedItems,
+                destId = destId,
+                encryptData = config.encryptData,
+                verify = globalConfig.verifyByDefault,
+                includeSsaid = config.includeSsaid,
+                manual = false,
+                multipleBackupStrategy = config.multipleBackupStrategy,
+                backupCacheOverride = config.backupCache,
+                perPartSizeLimits = config.sizeLimits,
+                includeMagiskDenyList = config.includeMagiskDenyList
+            )
+        }
+
         fun selectTargetApps(apps: List<AppEntry>, job: ScheduleJob, appTags: Map<String, List<String>> = emptyMap(), favoritePackages: Set<String> = emptySet()): List<AppEntry> =
             when (job.targetMode) {
                 "all" -> apps.filter { !it.isSystem && !it.excluded && it.isInstalled }
@@ -597,3 +743,4 @@ internal class RevScheduleRunner(
         }
     }
 }
+

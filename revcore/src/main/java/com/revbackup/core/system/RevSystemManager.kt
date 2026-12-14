@@ -159,6 +159,60 @@ class RevSystemManager(
         RevDaemonClient.putSystemSetting(context, backend, "secure", settingKey, merged)
     }
 
+    /**
+     * Captures Magisk Hide / DenyList entries for [packageName] (`magisk --denylist ls`).
+     */
+    suspend fun captureMagiskDenyList(packageName: String): List<String> = withContext(Dispatchers.IO) {
+        if (!RevSecurityGuards.isValidPackageName(packageName)) return@withContext emptyList()
+        val res = RootShell.execRoot("magisk --denylist ls 2>/dev/null || true", timeoutSec = 6)
+        if (!res.ok || res.stdout.isBlank()) return@withContext emptyList()
+        res.stdout.lineSequence()
+            .map { it.trim() }
+            .filter { it.startsWith("$packageName|") || it == packageName }
+            .distinct()
+            .toList()
+    }
+
+    /**
+     * Restores Magisk Hide / DenyList entries for [packageName] (`magisk --denylist add <pkg> [proc]`).
+     */
+    suspend fun restoreMagiskDenyList(packageName: String, entries: List<String>): Int = withContext(Dispatchers.IO) {
+        if (entries.isEmpty() || !RevSecurityGuards.isValidPackageName(packageName)) return@withContext 0
+        var applied = 0
+        for (raw in entries) {
+            val parts = raw.split('|', limit = 2)
+            val pkg = parts.getOrNull(0)?.trim().orEmpty()
+            val proc = parts.getOrNull(1)?.trim().orEmpty()
+            if (pkg != packageName) continue
+            val qPkg = RootShell.shellSingleQuote(pkg)
+            val cmd = if (proc.isNotBlank()) {
+                "magisk --denylist add $qPkg ${RootShell.shellSingleQuote(proc)} 2>/dev/null"
+            } else {
+                "magisk --denylist add $qPkg 2>/dev/null"
+            }
+            if (RootShell.execRoot(cmd, timeoutSec = 5).ok) applied++
+        }
+        applied
+    }
+
+    /**
+     * Grants `READ_RESTRICTED_MESSAGES` AppOp via Root or Shizuku daemon so RevBackup can access
+     * restricted/encrypted SMS/RCS provider rows without failing silently.
+     */
+    suspend fun grantReadRestrictedMessagesAppOp(backend: RevDaemonClient.Backend): Boolean = withContext(Dispatchers.IO) {
+        val pkg = context.packageName
+        if (backend == RevDaemonClient.Backend.ROOT) {
+            val uid = android.os.Process.myUid() / 100_000
+            val res = RootShell.execRoot(
+                "cmd appops set --user $uid ${RootShell.shellSingleQuote(pkg)} READ_RESTRICTED_MESSAGES allow 2>/dev/null || appops set ${RootShell.shellSingleQuote(pkg)} READ_RESTRICTED_MESSAGES allow 2>/dev/null",
+                timeoutSec = 6
+            )
+            return@withContext res.ok
+        }
+        val daemon = RevDaemonClient.getOrBind(context, backend) ?: return@withContext false
+        runCatching { daemon.setAppOp(pkg, "READ_RESTRICTED_MESSAGES", "allow") == 0 }.getOrDefault(false)
+    }
+
     // ---- Root Phone Data (Wi-Fi / Bluetooth / RCS / Private DNS / System Settings) ----
 
 

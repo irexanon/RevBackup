@@ -16,7 +16,9 @@ import com.revbackup.core.installer.InstallResultBus
 import com.revbackup.core.model.*
 import com.revbackup.core.privilege.PrivilegeManager
 import com.revbackup.app.data.preferences.AppPreferencesRepository
+import com.revbackup.app.data.preferences.AppSwipeAction
 import com.revbackup.app.data.preferences.UiPreferences
+import com.revbackup.app.service.BootReceiverController
 import com.revbackup.app.service.ExactScheduleAlarmScheduler
 import com.revbackup.app.service.PackageChangeReceiver
 import com.revbackup.app.service.ScheduleWorker
@@ -180,7 +182,15 @@ data class AutomateUiState(
     val configExports: List<ConfigExportEntry> = emptyList(),
     val provenanceJson: String = "",
     val exportedReportFile: File? = null,
-    val scheduleNotices: List<ScheduleNoticeEntity> = emptyList()
+    val scheduleNotices: List<ScheduleNoticeEntity> = emptyList(),
+    val oldPasswords: List<String> = emptyList(),
+    val fgsQuota: FgsQuotaStatus = FgsQuotaStatus(usedMsInLast24h = 0L),
+    val savedApks: List<SavedApkEntry> = emptyList(),
+    val packageVisibilityReport: RawPackageVisibilityReport? = null,
+    val offlineMessageThreads: List<OfflineConversationSummary> = emptyList(),
+    val offlineMessagesByThread: Map<String, List<OfflineChatMessage>> = emptyMap(),
+    val offlineMessagesLoading: Boolean = false,
+    val offlineMessagesError: String? = null
 )
 
 class RevBackupViewModel(application: Application) : AndroidViewModel(application) {
@@ -203,6 +213,12 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
     val overview: StateFlow<EnvironmentOverview> = engine.overview
     val activeOps: StateFlow<List<OperationProgress>> = engine.observeProgress()
     val snackbarMessage: StateFlow<String?> = engine.lastMessage
+    val persistedTaskErrors: StateFlow<List<PersistedTaskError>> = engine.system.observePersistedTaskErrors()
+    val diagnosticLogs: StateFlow<List<DiagnosticLogEntry>> = engine.system.observeDiagnosticLogs(500).stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
 
     val uiPreferences: StateFlow<UiPreferences> = prefsRepo.preferencesFlow.stateIn(
         scope = viewModelScope,
@@ -1517,14 +1533,22 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
             val exports = engine.system.listConfigExports().getOrDefault(emptyList())
             val prov = engine.system.readProvenanceJson().getOrDefault("")
             val passStatus = engine.vault.getPassphraseStatus().getOrDefault(PassphraseStatus())
+            val oldPwds = engine.vault.readOldPasswords().getOrDefault(emptyList())
+            val fgsQuota = engine.system.getFgsQuotaStatus().getOrDefault(FgsQuotaStatus(usedMsInLast24h = 0L))
+            val savedApks = engine.vault.listSavedApks().getOrDefault(emptyList())
             val verifier = engine.system.checkVerifierHealth().getOrNull()
-            ExactScheduleAlarmScheduler.syncAll(getApplication<Application>().applicationContext, schedules)
+            val appCtx = getApplication<Application>().applicationContext
+            ExactScheduleAlarmScheduler.syncAll(appCtx, schedules)
+            BootReceiverController.syncWithSchedules(appCtx, schedules)
             _automateState.update {
                 it.copy(
                     schedules = schedules,
                     auditLogs = logs,
                     config = cfg,
                     globalPassSet = passStatus.globalSet,
+                    oldPasswords = oldPwds,
+                    fgsQuota = fgsQuota,
+                    savedApks = savedApks,
                     verifierHealth = verifier,
                     configExports = exports,
                     provenanceJson = prov
@@ -1546,6 +1570,14 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
                 engine.emitMessage("Deleted schedule")
                 refreshAutomate()
             }
+        }
+    }
+
+    fun reorderSchedules(orderedIds: List<String>) {
+        safeLaunch {
+            engine.schedules.reorderSchedules(orderedIds)
+                .onOk { refreshAutomate() }
+                .onErr { engine.emitMessage(it.message) }
         }
     }
 
@@ -1836,6 +1868,267 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
     ) {
         safeLaunch {
             prefsRepo.updateFolderBackupSettings(includeHidden, skipCache, preserveTimestamps, encrypt)
+        }
+    }
+
+    // ---- v2.6.0 Parity Features (Keyring, Bulk Delete, AppLabelConfigs, Labs, SLog, UI Prefs) ----
+
+    fun setCompactStorageInfo(compact: Boolean) {
+        safeLaunch { prefsRepo.setCompactStorageInfo(compact) }
+    }
+
+    fun dismissWifiBatchNotice() {
+        safeLaunch { prefsRepo.setWifiBatchNoticeDismissed(true) }
+    }
+
+    fun setSuppressIncompleteMessagesReminder(suppressed: Boolean) {
+        safeLaunch { prefsRepo.setSuppressIncompleteMessagesReminder(suppressed) }
+    }
+
+    fun setSwipeActions(left: List<AppSwipeAction>, right: List<AppSwipeAction>) {
+        safeLaunch {
+            prefsRepo.setSwipeActions(left, right)
+            engine.emitMessage("Updated app swipe actions")
+        }
+    }
+
+    fun setAppLanguageTag(tag: String) {
+        safeLaunch {
+            prefsRepo.setAppLanguageTag(tag)
+            withContext(Dispatchers.Main) {
+                val appCtx = getApplication<Application>().applicationContext
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                    val lm = appCtx.getSystemService(android.app.LocaleManager::class.java)
+                    lm?.applicationLocales = if (tag.isBlank()) {
+                        android.os.LocaleList.getEmptyLocaleList()
+                    } else {
+                        android.os.LocaleList.forLanguageTags(tag)
+                    }
+                } else {
+                    val locale = if (tag.isBlank()) java.util.Locale.getDefault() else java.util.Locale.forLanguageTag(tag)
+                    java.util.Locale.setDefault(locale)
+                    val res = appCtx.resources
+                    val config = android.content.res.Configuration(res.configuration)
+                    config.setLocale(locale)
+                    @Suppress("DEPRECATION")
+                    res.updateConfiguration(config, res.displayMetrics)
+                }
+                engine.emitMessage(if (tag.isBlank()) "Language set to System Default" else "Language updated ($tag)")
+            }
+        }
+    }
+
+    fun addOldPassword(password: String) {
+        if (password.isBlank()) return
+        safeLaunch {
+            engine.vault.addOldPassword(password).onOk { list ->
+                _automateState.update { it.copy(oldPasswords = list) }
+                engine.emitMessage("Added historical password to keyring")
+            }.onErr { engine.emitMessage(it.message) }
+        }
+    }
+
+    fun removeOldPassword(index: Int) {
+        safeLaunch {
+            engine.vault.removeOldPassword(index).onOk { list ->
+                _automateState.update { it.copy(oldPasswords = list) }
+                engine.emitMessage("Removed password from keyring")
+            }.onErr { engine.emitMessage(it.message) }
+        }
+    }
+
+    fun clearOldPasswords() {
+        safeLaunch {
+            engine.vault.clearOldPasswords().onOk {
+                _automateState.update { it.copy(oldPasswords = emptyList()) }
+                engine.emitMessage("Cleared old passwords keyring")
+            }
+        }
+    }
+
+    fun bulkDeleteBackups(options: BulkDeleteOptions) {
+        safeLaunch {
+            engine.vault.bulkDeleteBackups(options).onOk { res ->
+                engine.emitMessage(
+                    "Deleted ${res.deletedCount} snapshot(s) · Freed ${RevFormatters.formatBytes(res.freedBytes)} " +
+                        "(kept ${res.keptLatestCount} latest, ${res.skippedProtectedCount} protected)"
+                )
+                refreshApps()
+                refreshAutomate()
+            }.onErr { engine.emitMessage(it.message) }
+        }
+    }
+
+    fun saveAppLabelConfig(config: AppLabelConfig) {
+        safeLaunch {
+            engine.system.saveAppLabelConfig(config).onOk { saved ->
+                _automateState.update { it.copy(config = saved) }
+                engine.emitMessage("Saved App Config '${config.name}'")
+            }.onErr { engine.emitMessage(it.message) }
+        }
+    }
+
+    fun deleteAppLabelConfig(configId: String) {
+        safeLaunch {
+            engine.system.deleteAppLabelConfig(configId).onOk { saved ->
+                _automateState.update { it.copy(config = saved) }
+                engine.emitMessage("Deleted App Config")
+            }.onErr { engine.emitMessage(it.message) }
+        }
+    }
+
+    fun runAppLabelConfig(config: AppLabelConfig) {
+        safeLaunch {
+            engine.system.runAppLabelConfig(config, uiPreferences.value.appTags).onOk { msg ->
+                engine.emitMessage(msg)
+                if (activeOps.value.any { !it.done }) _showOpProgressOverlay.value = true
+            }.onErr { engine.emitMessage(it.message) }
+        }
+    }
+
+    fun deleteGmsFilesForApps(packages: List<String>) {
+        safeLaunch {
+            engine.system.deleteGmsFilesForApps(packages, _appsState.value.selectedUserId).onOk { res ->
+                engine.emitMessage("Cleaned ${res.filesDeleted} GMS/FCM file(s) across ${res.packagesProcessed} app(s)")
+            }.onErr { engine.emitMessage(it.message) }
+        }
+    }
+
+    fun runRawPackageVisibilityDiagnostic() {
+        safeLaunch {
+            engine.system.collectRawPackageVisibility().onOk { report ->
+                _automateState.update { it.copy(packageVisibilityReport = report) }
+                engine.emitMessage("Detected ${report.totalVisible} packages (${report.userAppsCount} user, ${report.systemAppsCount} system)")
+            }.onErr { engine.emitMessage(it.message) }
+        }
+    }
+
+    fun saveImportedApkBundle(uri: Uri) {
+        safeLaunch {
+            engine.vault.saveImportedApkBundle(uri).onOk { entry ->
+                engine.emitMessage("Saved ${entry.fileName} to Saved APKs")
+                refreshAutomate()
+            }.onErr { engine.emitMessage(it.message) }
+        }
+    }
+
+    fun deleteSavedApk(absolutePath: String) {
+        safeLaunch {
+            engine.vault.deleteSavedApk(absolutePath).onOk {
+                engine.emitMessage("Removed saved APK")
+                refreshAutomate()
+            }
+        }
+    }
+
+    fun exportPortableSettingsJson() {
+        safeLaunch {
+            val prefs = uiPreferences.value
+            val hostJson = org.json.JSONObject().apply {
+                put("theme", prefs.theme.name)
+                put("theme_style", prefs.themeStyle.name)
+                put("amoled_black", prefs.amoledBlack)
+                put("compact_storage_info", prefs.compactStorageInfo)
+                put("app_tags", org.json.JSONObject(prefs.appTags.mapValues { org.json.JSONArray(it.value) }))
+            }.toString()
+            engine.system.exportPortableSettingsJson(hostJson).onOk { file ->
+                _shareableBackupFile.value = file
+                engine.emitMessage("Exported settings JSON: ${file.name}")
+            }.onErr { engine.emitMessage(it.message) }
+        }
+    }
+
+    fun importPortableSettingsJson(rawJsonText: String) {
+        safeLaunch {
+            engine.system.importPortableSettingsJson(rawJsonText).onOk { hostPrefsRaw ->
+                runCatching {
+                    val obj = org.json.JSONObject(hostPrefsRaw)
+                    if (obj.has("compact_storage_info")) {
+                        prefsRepo.setCompactStorageInfo(obj.optBoolean("compact_storage_info", false))
+                    }
+                    obj.optJSONObject("app_tags")?.let { tagsObj ->
+                        val map = mutableMapOf<String, List<String>>()
+                        val keys = tagsObj.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            val arr = tagsObj.optJSONArray(k) ?: continue
+                            val list = (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }
+                            if (list.isNotEmpty()) map[k] = list
+                        }
+                        if (map.isNotEmpty()) prefsRepo.saveAppTags(map)
+                    }
+                }
+                refreshAutomate()
+                refreshApps()
+                engine.emitMessage("Imported settings bundle")
+            }.onErr { engine.emitMessage(it.message) }
+        }
+    }
+
+    fun grantReadRestrictedMessagesAppOp() {
+        safeLaunch {
+            engine.system.grantReadRestrictedMessagesAppOp()
+                .onOk { engine.emitMessage(it) }
+                .onErr { engine.emitMessage(it.message) }
+        }
+    }
+
+    fun clearDiagnosticLogs() {
+        safeLaunch {
+            engine.system.clearDiagnosticLogs()
+            engine.emitMessage("Diagnostic logs cleared")
+        }
+    }
+
+    fun exportDiagnosticLogsForShare() {
+        safeLaunch {
+            engine.system.exportDiagnosticLogsText(1500).onOk { text ->
+                val outFile = File(getApplication<Application>().cacheDir, "revbackup-slog-${System.currentTimeMillis()}.txt")
+                outFile.writeText(text)
+                _shareableBackupFile.value = outFile
+            }.onErr { engine.emitMessage(it.message) }
+        }
+    }
+
+    fun buildShareableHealthReport(report: BackupHealthReport): String =
+        engine.vault.buildShareableHealthReport(report)
+
+    fun dismissPersistedTaskError(id: String) = engine.system.dismissPersistedTaskError(id)
+
+    fun clearPersistedTaskErrors() = engine.system.clearPersistedTaskErrors()
+
+    fun loadOfflineMessagesFromBackup(backupRef: String, passphrase: String = "") {
+        safeLaunch {
+            _automateState.update { it.copy(offlineMessagesLoading = true, offlineMessagesError = null) }
+            engine.vault.loadOfflineMessagesFromBackup(backupRef, passphrase).onOk { (threads, byThread) ->
+                _automateState.update {
+                    it.copy(
+                        offlineMessageThreads = threads,
+                        offlineMessagesByThread = byThread,
+                        offlineMessagesLoading = false,
+                        offlineMessagesError = null
+                    )
+                }
+            }.onErr { err ->
+                _automateState.update {
+                    it.copy(
+                        offlineMessagesLoading = false,
+                        offlineMessagesError = err.message
+                    )
+                }
+            }
+        }
+    }
+
+    fun launchInstalledApp(packageName: String) {
+        val ctx = getApplication<Application>().applicationContext
+        val intent = ctx.packageManager.getLaunchIntentForPackage(packageName)
+        if (intent != null) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { ctx.startActivity(intent) }
+                .onFailure { engine.emitMessage("Could not launch $packageName") }
+        } else {
+            engine.emitMessage("No launchable activity for $packageName")
         }
     }
 

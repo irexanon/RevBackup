@@ -49,7 +49,10 @@ internal class RevEngineImpl(private val env: EngineEnvironment) : RevEngine, Re
     private val telegramClient = TelegramCloudClient(env.appContext)
     private val apkBundleImporter = ApkBundleImporter(env.appContext, installer)
     private val swiftImporter = SwiftBackupImporter(env.appContext, store, installer, phoneDataEngine)
-    private val tracker = RevOperationTracker(env)
+    private val labsEngine = RevLabsToolsEngine(store)
+    private val tracker = RevOperationTracker(env) { level, category, tag, message, detail ->
+        store.indexRepository.logDiagnostic(level, category, tag, message, detail)
+    }
 
     private val _overview = MutableStateFlow(EnvironmentOverview())
     override val overview: StateFlow<EnvironmentOverview> = _overview.asStateFlow()
@@ -103,7 +106,10 @@ internal class RevEngineImpl(private val env: EngineEnvironment) : RevEngine, Re
         browser = browser,
         appEngine = appEngine,
         systemManager = systemManager,
+        labsEngine = labsEngine,
+        backupCoordinator = backupCoordinator,
         tracker = tracker,
+        loadAppsProvider = { uid -> listAppsInternal(uid) },
         isRootedProvider = { isRooted },
         onRefreshVault = { probeEnvironment(reattachOps = false) }
     )
@@ -475,6 +481,41 @@ internal class RevEngineImpl(private val env: EngineEnvironment) : RevEngine, Re
         )
     }
 
+    override fun buildShareableHealthReport(report: BackupHealthReport): String =
+        BackupHealthScanner.buildShareableReport(report, store.backupsRoot.absolutePath)
+
+    override suspend fun bulkDeleteBackups(options: BulkDeleteOptions): RevResult<BulkDeleteResult> =
+        RevResult.catching {
+            val res = com.revbackup.core.store.RevMultipleBackupEngine.bulkDeleteBackups(store.unifiedStore, options)
+            if (res.deletedCount > 0) {
+                store.appendAudit(
+                    op = "bulk-delete",
+                    target = "${res.deletedCount} snapshot(s)",
+                    status = "ok",
+                    detail = "Freed ${RevVaultStore.formatBytes(res.freedBytes)} (kept ${res.keptLatestCount} latest, ${res.skippedProtectedCount} protected)",
+                    code = "ERR_NONE"
+                )
+                probeEnvironment(reattachOps = false)
+            }
+            res
+        }
+
+    override suspend fun readOldPasswords(): RevResult<List<String>> = RevResult.catching {
+        store.readOldPasswords()
+    }
+
+    override suspend fun addOldPassword(password: String): RevResult<List<String>> = RevResult.catching {
+        store.addOldPassword(password)
+    }
+
+    override suspend fun removeOldPassword(index: Int): RevResult<List<String>> = RevResult.catching {
+        store.removeOldPassword(index)
+    }
+
+    override suspend fun clearOldPasswords(): RevResult<Boolean> = RevResult.catching {
+        store.clearOldPasswords()
+    }
+
     override suspend fun installApkBundleUri(uri: Uri): RevResult<String> = RevResult.catching {
         val opid = "apkimp-${UUID.randomUUID().toString().take(8)}"
         val title = "Install APK Bundle"
@@ -496,4 +537,26 @@ internal class RevEngineImpl(private val env: EngineEnvironment) : RevEngine, Re
         }
         opid
     }
+
+    override suspend fun saveImportedApkBundle(uri: Uri): RevResult<SavedApkEntry> =
+        labsEngine.saveImportedApkBundle(uri).fold(
+            onSuccess = { RevResult.Ok(it) },
+            onFailure = { RevResult.Err(RevError.fromThrowable(it, "ERR_SAVE_APK")) }
+        )
+
+    override suspend fun listSavedApks(): RevResult<List<SavedApkEntry>> =
+        RevResult.catching { labsEngine.listSavedApks() }
+
+    override suspend fun deleteSavedApk(absolutePath: String): RevResult<Boolean> =
+        RevResult.catching { labsEngine.deleteSavedApk(absolutePath) }
+
+    override suspend fun loadOfflineMessagesFromBackup(
+        backupRef: String,
+        passphrase: String
+    ): RevResult<Pair<List<OfflineConversationSummary>, Map<String, List<OfflineChatMessage>>>> =
+        labsEngine.loadOfflineMessagesFromBackup(backupRef, passphrase).fold(
+            onSuccess = { RevResult.Ok(it) },
+            onFailure = { RevResult.Err(RevError.fromThrowable(it, "ERR_OFFLINE_MSG")) }
+        )
 }
+

@@ -94,7 +94,22 @@ interface RevVaultFacade {
         shizukuStatus: ShizukuStatus
     ): RevResult<BackupHealthReport>
 
+    fun buildShareableHealthReport(report: BackupHealthReport): String
+
+    suspend fun bulkDeleteBackups(options: BulkDeleteOptions): RevResult<BulkDeleteResult>
+    suspend fun readOldPasswords(): RevResult<List<String>>
+    suspend fun addOldPassword(password: String): RevResult<List<String>>
+    suspend fun removeOldPassword(index: Int): RevResult<List<String>>
+    suspend fun clearOldPasswords(): RevResult<Boolean>
+
     suspend fun installApkBundleUri(uri: Uri): RevResult<String>
+    suspend fun saveImportedApkBundle(uri: Uri): RevResult<SavedApkEntry>
+    suspend fun listSavedApks(): RevResult<List<SavedApkEntry>>
+    suspend fun deleteSavedApk(absolutePath: String): RevResult<Boolean>
+    suspend fun loadOfflineMessagesFromBackup(
+        backupRef: String,
+        passphrase: String = ""
+    ): RevResult<Pair<List<OfflineConversationSummary>, Map<String, List<OfflineChatMessage>>>>
 }
 
 /**
@@ -171,10 +186,27 @@ interface RevSystemFacade {
     suspend fun toggleExcludedPackage(packageName: String): RevResult<AppEngineConfig>
     suspend fun saveBackupProfile(profile: BackupConfigProfile): RevResult<AppEngineConfig>
     suspend fun deleteBackupProfile(profileId: String): RevResult<AppEngineConfig>
+    suspend fun saveAppLabelConfig(config: AppLabelConfig): RevResult<AppEngineConfig>
+    suspend fun deleteAppLabelConfig(configId: String): RevResult<AppEngineConfig>
+    suspend fun runAppLabelConfig(config: AppLabelConfig, appTags: Map<String, List<String>> = emptyMap()): RevResult<String>
     suspend fun generateAgeKeypair(): RevResult<String>
     suspend fun exportEncryptedConfig(passphrase: String): RevResult<String>
     suspend fun listConfigExports(): RevResult<List<ConfigExportEntry>>
     suspend fun importEncryptedConfig(ref: String, passphrase: String): RevResult<String>
+    suspend fun exportPortableSettingsJson(hostPrefsJson: String = "{}"): RevResult<File>
+    suspend fun importPortableSettingsJson(rawJsonText: String): RevResult<String>
+
+    suspend fun deleteGmsFilesForApps(packages: List<String>, userId: Int = 0): RevResult<GmsCleanupResult>
+    suspend fun collectRawPackageVisibility(): RevResult<RawPackageVisibilityReport>
+    suspend fun grantReadRestrictedMessagesAppOp(): RevResult<String>
+
+    fun observeDiagnosticLogs(limit: Int = 500): Flow<List<DiagnosticLogEntry>>
+    suspend fun clearDiagnosticLogs(): RevResult<Boolean>
+    suspend fun exportDiagnosticLogsText(limit: Int = 1000): RevResult<String>
+    suspend fun getFgsQuotaStatus(): RevResult<FgsQuotaStatus>
+    fun observePersistedTaskErrors(): StateFlow<List<PersistedTaskError>>
+    fun dismissPersistedTaskError(id: String)
+    fun clearPersistedTaskErrors()
 
     suspend fun loadAuditLog(): RevResult<List<AuditLogEntry>>
     suspend fun exportAuditLogFile(): RevResult<File>
@@ -197,6 +229,7 @@ interface RevScheduleFacade {
     suspend fun loadScheduleRuns(limit: Int = 50): RevResult<List<ScheduleRunRecord>>
     suspend fun saveSchedule(job: ScheduleJob): RevResult<String>
     suspend fun deleteSchedule(id: String): RevResult<Boolean>
+    suspend fun reorderSchedules(orderedIds: List<String>): RevResult<Boolean>
     suspend fun runScheduleNow(job: ScheduleJob, appTags: Map<String, List<String>> = emptyMap()): RevResult<String>
     suspend fun runScheduledTick(
         isCharging: Boolean = false,

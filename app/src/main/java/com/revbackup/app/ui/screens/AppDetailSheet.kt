@@ -474,11 +474,15 @@ fun AppDetailScreen(
                                 rightTag = if (!app.isSystem) "app_detail_uninstall_button" else "app_detail_info_button"
                             )
 
-                            Text(
-                                text = "Installed size: ${RevFormatters.formatBytes(totalBytes)} (${selectedItems.size} backup parts active)",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = cs.onSurfaceVariant
-                            )
+                            if (sizeBreakdown == null) {
+                                ShimmerBlock(modifier = Modifier.fillMaxWidth(0.7f).height(18.dp))
+                            } else {
+                                Text(
+                                    text = "Installed size: ${RevFormatters.formatBytes(totalBytes)} (${selectedItems.size} backup parts active)",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = cs.onSurfaceVariant
+                                )
+                            }
 
                             // APKs & Data 2-Column Breakdown
                             Row(
@@ -509,11 +513,15 @@ fun AppDetailScreen(
                                                 color = cs.primary,
                                                 fontWeight = FontWeight.Medium
                                             )
-                                            Text(
-                                                text = RevFormatters.formatBytes(apkBytes),
-                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                                                color = cs.onSurface
-                                            )
+                                            if (sizeBreakdown == null && app.apkSizeBytes <= 0L) {
+                                                ShimmerBlock(modifier = Modifier.width(64.dp).height(14.dp))
+                                            } else {
+                                                Text(
+                                                    text = RevFormatters.formatBytes(apkBytes),
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                                    color = cs.onSurface
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -542,12 +550,16 @@ fun AppDetailScreen(
                                                 color = cs.primary,
                                                 fontWeight = FontWeight.Medium
                                             )
-                                            Text(
-                                                text = if (dataBytes > 0L) RevFormatters.formatBytes(dataBytes)
-                                                else if (isRooted) "Included" else "Root / Ext.",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                                                color = cs.onSurface
-                                            )
+                                            if (sizeBreakdown == null) {
+                                                ShimmerBlock(modifier = Modifier.width(64.dp).height(14.dp))
+                                            } else {
+                                                Text(
+                                                    text = if (dataBytes > 0L) RevFormatters.formatBytes(dataBytes)
+                                                    else if (isRooted) "Included" else "Root / Ext.",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                                    color = cs.onSurface
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -677,9 +689,36 @@ fun AppDetailScreen(
                                 )
                             }
                         } else {
+                            var selectedSnapshotIdx by remember(backups) { mutableIntStateOf(0) }
+                            val safeIdx = selectedSnapshotIdx.coerceIn(0, backups.lastIndex)
+                            if (backups.size > 1) {
+                                ScrollableTabRow(
+                                    selectedTabIndex = safeIdx,
+                                    edgePadding = 0.dp,
+                                    containerColor = cs.surfaceContainer,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("app_detail_snapshot_tabs")
+                                ) {
+                                    backups.forEachIndexed { idx, snap ->
+                                        Tab(
+                                            selected = safeIdx == idx,
+                                            onClick = { selectedSnapshotIdx = idx },
+                                            text = {
+                                                Text(
+                                                    text = if (idx == 0) "Latest (v${snap.versionName})" else "#${idx + 1} · v${snap.versionName}",
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                            val visibleBackups = if (backups.size > 1) listOf(backups[safeIdx]) else backups
                             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                                backups.forEachIndexed { idx, rec ->
-                                    var recMenuOpen by remember { mutableStateOf(false) }
+                                visibleBackups.forEachIndexed { idx, rec ->
+                                    var recMenuOpen by remember(rec.ref) { mutableStateOf(false) }
 
                                     if (idx > 0) {
                                         HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.55f))
@@ -1732,6 +1771,9 @@ private fun SwiftRestoreBottomSheet(
     var asSystem by remember { mutableStateOf(false) }
     var includeSsaid by remember { mutableStateOf(false) }
     var includeNetpolicy by remember { mutableStateOf(false) }
+    var allowDowngrade by remember { mutableStateOf(false) }
+    var inPlaceDowngrade by remember { mutableStateOf(false) }
+    var includeMagiskDenyList by remember { mutableStateOf(true) }
     var showAdvanced by remember { mutableStateOf(false) }
     var selectedItems by remember(record.ref) {
         mutableStateOf(
@@ -1858,6 +1900,35 @@ private fun SwiftRestoreBottomSheet(
                                     modifier = Modifier.testTag("restore_ssaid_switch")
                                 )
                             }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("Allow APK downgrade (older version)", style = MaterialTheme.typography.bodySmall)
+                                Switch(
+                                    checked = allowDowngrade,
+                                    onCheckedChange = {
+                                        allowDowngrade = it
+                                        if (!it) inPlaceDowngrade = false
+                                    },
+                                    modifier = Modifier.testTag("restore_allow_downgrade_switch")
+                                )
+                            }
+                            if (allowDowngrade) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("In-place downgrade (pm install -r -d)", style = MaterialTheme.typography.bodySmall)
+                                    Switch(
+                                        checked = inPlaceDowngrade,
+                                        onCheckedChange = { inPlaceDowngrade = it },
+                                        modifier = Modifier.testTag("restore_inplace_downgrade_switch")
+                                    )
+                                }
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("Restore Magisk DenyList state", style = MaterialTheme.typography.bodySmall)
+                                Switch(
+                                    checked = includeMagiskDenyList,
+                                    onCheckedChange = { includeMagiskDenyList = it },
+                                    modifier = Modifier.testTag("restore_magisk_denylist_switch")
+                                )
+                            }
                         }
                     }
                 }
@@ -1879,7 +1950,10 @@ private fun SwiftRestoreBottomSheet(
                             deepSpoof = isRooted && deepSpoof,
                             asSystem = isRooted && asSystem,
                             dataOnly = isRooted && dataOnly,
-                            cleanRestore = isRooted && cleanRestore
+                            cleanRestore = isRooted && cleanRestore,
+                            allowDowngrade = allowDowngrade,
+                            inPlaceDowngrade = isRooted && inPlaceDowngrade,
+                            includeMagiskDenyList = isRooted && includeMagiskDenyList
                         )
                     )
                 },

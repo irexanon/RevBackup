@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
 import com.revbackup.core.archive.RevArchiveEngine
+import com.revbackup.core.crypto.RevPasswordKeyring
 import com.revbackup.core.crypto.RevRecoveryKit
 import com.revbackup.core.crypto.RevSealedMetadata
 import com.revbackup.core.daemon.RevDaemonClient
@@ -112,24 +113,32 @@ class RevPrivilegedAppEngine(
         val cfg = store.readConfig()
         val includeGlobs = request.includeGlobs.ifEmpty { cfg.appIncludeGlobs[app.packageName].orEmpty() }
         val excludeGlobs = request.excludeGlobs.ifEmpty { cfg.appExcludeGlobs[app.packageName].orEmpty() }
-        val excludeCache = !cfg.includeCache
+        val excludeCache = !(request.backupCacheOverride ?: cfg.includeCache)
         val maxSizeMb = if (request.maxSizeMb > 0) request.maxSizeMb else (cfg.appMaxSizeMb[app.packageName] ?: 0)
+        val partLimits = request.perPartSizeLimits ?: cfg.perPartSizeLimits
         val effectivePass = request.passphrase.ifBlank { resolvePassphrase(app.packageName) }
         val encryptData = request.encryptData && effectivePass.isNotBlank()
 
-        if (maxSizeMb > 0 && backend == RevDaemonClient.Backend.ROOT &&
+        var skipDataForLimit = false
+        if (backend == RevDaemonClient.Backend.ROOT &&
             (BackupItemType.DATA in request.items || BackupItemType.DATA_DE in request.items)
         ) {
-            val cePath = if (BackupItemType.DATA in request.items) "/data/user/${request.userId}/${app.packageName}" else ""
-            val dePath = if (BackupItemType.DATA_DE in request.items) "/data/user_de/${request.userId}/${app.packageName}" else ""
-            val estBytes = app.apkSizeBytes +
-                (if (cePath.isNotBlank()) RevDaemonClient.measurePathBytes(context, backend, cePath) else 0L) +
-                (if (dePath.isNotBlank()) RevDaemonClient.measurePathBytes(context, backend, dePath) else 0L)
-            val limitBytes = maxSizeMb.toLong() * 1024L * 1024L
-            if (estBytes > limitBytes) {
-                return@withContext Result.failure(
-                    IllegalStateException("ERR_SIZE_LIMIT: ${app.packageName} exceeds max size limit (${RevVaultStore.formatBytes(estBytes)} > $maxSizeMb MiB)")
-                )
+            val dataLimitMb = partLimits.dataMb
+            if (maxSizeMb > 0 || dataLimitMb > 0) {
+                val cePath = if (BackupItemType.DATA in request.items) "/data/user/${request.userId}/${app.packageName}" else ""
+                val dePath = if (BackupItemType.DATA_DE in request.items) "/data/user_de/${request.userId}/${app.packageName}" else ""
+                val dataBytes =
+                    (if (cePath.isNotBlank()) RevDaemonClient.measurePathBytes(context, backend, cePath) else 0L) +
+                        (if (dePath.isNotBlank()) RevDaemonClient.measurePathBytes(context, backend, dePath) else 0L)
+                val estBytes = app.apkSizeBytes + dataBytes
+                if (maxSizeMb > 0 && estBytes > maxSizeMb.toLong() * 1024L * 1024L) {
+                    return@withContext Result.failure(
+                        IllegalStateException("ERR_SIZE_LIMIT: ${app.packageName} exceeds max size limit (${RevVaultStore.formatBytes(estBytes)} > $maxSizeMb MiB)")
+                    )
+                }
+                if (dataLimitMb > 0 && dataBytes > dataLimitMb.toLong() * 1024L * 1024L) {
+                    skipDataForLimit = true
+                }
             }
         }
 
@@ -220,7 +229,14 @@ class RevPrivilegedAppEngine(
             val wantsPrivateData = (BackupItemType.DATA in request.items || BackupItemType.DATA_DE in request.items) &&
                 backend == RevDaemonClient.Backend.ROOT
 
-            if (wantsPrivateData) {
+            if (wantsPrivateData && skipDataForLimit) {
+                if (BackupItemType.DATA in request.items) {
+                    recordPart(UnifiedBackupPart("data", status = PartStatus.SKIPPED, errorCode = "ERR_PART_SIZE_LIMIT", errorMessage = "Skipped: app data exceeds ${partLimits.dataMb} MiB limit"))
+                }
+                if (BackupItemType.DATA_DE in request.items) {
+                    recordPart(UnifiedBackupPart("data_de", status = PartStatus.SKIPPED, errorCode = "ERR_PART_SIZE_LIMIT", errorMessage = "Skipped: DE data exceeds ${partLimits.dataMb} MiB limit"))
+                }
+            } else if (wantsPrivateData) {
                 onProgress(60, "stopping", app.packageName)
                 RevDaemonClient.forceStop(context, backend, app.packageName)
                 val cePath = if (BackupItemType.DATA in request.items) "/data/user/${request.userId}/${app.packageName}" else ""
@@ -518,6 +534,23 @@ class RevPrivilegedAppEngine(
                         userId = request.userId,
                         isRooted = (backend == RevDaemonClient.Backend.ROOT)
                     )
+                    val partLimitMb = partLimits.limitMbForPart(itemType.apiKey)
+                    if (partLimitMb > 0) {
+                        val estPartBytes = RevDaemonClient.measurePathBytes(context, backend, resolvedSubDir)
+                        if (estPartBytes > partLimitMb.toLong() * 1024L * 1024L) {
+                            recordPart(
+                                UnifiedBackupPart(
+                                    partId = itemType.apiKey,
+                                    status = PartStatus.SKIPPED,
+                                    errorCode = "ERR_PART_SIZE_LIMIT",
+                                    errorMessage = "Skipped: ${itemType.apiKey} (${RevVaultStore.formatBytes(estPartBytes)}) exceeds ${partLimitMb} MiB limit",
+                                    durationMs = System.currentTimeMillis() - t0,
+                                    sourcePath = subDir
+                                )
+                            )
+                            continue
+                        }
+                    }
                     val freeExt = store.getStorageStats().first
                     val extSpace = if (freeExt > 2L * 1024L * 1024L * 1024L || freeExt <= 0L) {
                         Result.success(freeExt)
@@ -708,6 +741,15 @@ class RevPrivilegedAppEngine(
                     }
                 }
 
+                val magiskDeferred = if ((request.includeMagiskDenyList || cfg.includeMagiskDenyList) &&
+                    backend == RevDaemonClient.Backend.ROOT && systemManager != null
+                ) {
+                    async(Dispatchers.IO) {
+                        val t0 = System.currentTimeMillis()
+                        runCatching { systemManager.captureMagiskDenyList(app.packageName) } to (System.currentTimeMillis() - t0)
+                    }
+                } else null
+
                 netpolicyDeferred?.await()?.let { (res, dt) ->
                     res.onSuccess { np ->
                         if (np != null) {
@@ -718,6 +760,15 @@ class RevPrivilegedAppEngine(
                         }
                     }.onFailure { err ->
                         recordPart(UnifiedBackupPart("netpolicy", status = PartStatus.FAILED, errorCode = "ERR_NETPOLICY", errorMessage = err.message ?: "Netpolicy capture failed", durationMs = dt))
+                    }
+                }
+
+                magiskDeferred?.await()?.let { (res, dt) ->
+                    res.onSuccess { entries ->
+                        if (entries.isNotEmpty()) {
+                            extraFields.put("magisk_denylist", JSONArray(entries))
+                            recordPart(UnifiedBackupPart("magisk_denylist", status = PartStatus.SUCCESS, durationMs = dt))
+                        }
                     }
                 }
             }
@@ -839,6 +890,9 @@ class RevPrivilegedAppEngine(
         deepSpoof: Boolean = false,
         asSystem: Boolean = false,
         cleanRestore: Boolean = false,
+        allowDowngrade: Boolean = false,
+        inPlaceDowngrade: Boolean = false,
+        includeMagiskDenyList: Boolean = false,
         onProgress: (percent: Int, phase: String, item: String) -> Unit
     ): Result<RestoreExecutionOutcome> = withContext(Dispatchers.IO) {
         val dir = File(ref)
@@ -846,10 +900,14 @@ class RevPrivilegedAppEngine(
         if (!mf.exists()) return@withContext Result.failure(IllegalStateException("ERR_BAD_REF: Missing manifest.json"))
         val rawManifest = JSONObject(mf.readText())
         val pkg = rawManifest.optString("package", rawManifest.optString("scope_id", dir.parentFile?.name.orEmpty()))
-        val initialPass = passphrase.ifBlank { resolvePassphrase(pkg) }
-        val manifest = runCatching {
-            RevSealedMetadata.unsealManifest(dir, rawManifest, initialPass, strict = true).first
+        val candidatePasswords = store.resolveCandidatePasswords(pkg, passphrase)
+        val primaryPass = candidatePasswords.firstOrNull().orEmpty()
+        val oldPasses = candidatePasswords.drop(1)
+        val unsealRes = runCatching {
+            RevPasswordKeyring.unsealManifestWithFallback(dir, rawManifest, primaryPass, oldPasses, strict = true)
         }.getOrElse { return@withContext Result.failure(it) }
+        val manifest = unsealRes.manifest
+        val resolvedPassphrase = unsealRes.matchedPassphrase.ifBlank { primaryPass }
 
         val skipReason = RevSecurityGuards.skipReasonForPackage(
             packageName = pkg,
@@ -860,19 +918,22 @@ class RevPrivilegedAppEngine(
             return@withContext Result.failure(IllegalStateException("ERR_SKIPPED_PACKAGE: $skipReason"))
         }
 
+        val cfg = store.readConfig()
         val originalInstaller = manifest.optString("installer_package", "")
-        val targetInstaller = if (spoofInstaller) "com.android.vending" else originalInstaller
+        val targetInstaller = if (spoofInstaller || cfg.forcePlayStoreInstaller) "com.android.vending" else originalInstaller
 
         val partOutcomes = mutableListOf<PartOutcome>()
         val timingSpans = linkedMapOf<String, Long>()
         val apkStart = System.currentTimeMillis()
         val baseRes = appEngine.restoreAppLocal(
             ref = ref,
-            passphrase = passphrase,
+            passphrase = resolvedPassphrase,
             selectedItems = selectedItems,
             installer = installer,
             silentBackend = backend,
-            installerPackage = targetInstaller
+            installerPackage = targetInstaller,
+            allowDowngrade = allowDowngrade || cfg.allowBatchApkDowngrades,
+            inPlaceDowngrade = inPlaceDowngrade || cfg.inPlaceApkDowngrades
         ) { pct, phase, item ->
             onProgress((pct * 60) / 100, phase, item)
         }
@@ -897,7 +958,7 @@ class RevPrivilegedAppEngine(
 
         runCatching {
             val userId = manifest.optInt("user_id", manifest.optInt("user", 0))
-            val effectivePass = passphrase.ifBlank { resolvePassphrase(pkg) }
+            val effectivePass = resolvedPassphrase.ifBlank { resolvePassphrase(pkg) }
             val wantedKeys = if (selectedItems.isEmpty()) setOf("apk") else selectedItems.map { it.apiKey }.toSet()
             val itemsMeta = manifest.optJSONArray("items_meta") ?: manifest.optJSONArray("parts") ?: JSONArray()
             val extraSummary = mutableListOf<String>()
@@ -1178,6 +1239,22 @@ class RevPrivilegedAppEngine(
                     }
                 }.onFailure { err ->
                     partOutcomes.add(PartOutcome("netpolicy", "Network Policy", PartOutcomeStatus.FAILED, durationMs = System.currentTimeMillis() - t0, errorCode = "ERR_NETPOLICY", errorMessage = err.message ?: "Netpolicy failed"))
+                }
+            }
+            if ((includeMagiskDenyList || cfg.includeMagiskDenyList) && backend == RevDaemonClient.Backend.ROOT && systemManager != null) {
+                val t0 = System.currentTimeMillis()
+                runCatching {
+                    val denyArr = manifest.optJSONArray("magisk_denylist")
+                    if (denyArr != null && denyArr.length() > 0) {
+                        val entries = (0 until denyArr.length()).mapNotNull { denyArr.optString(it).takeIf(String::isNotBlank) }
+                        val restoredDeny = systemManager.restoreMagiskDenyList(pkg, entries)
+                        if (restoredDeny > 0) {
+                            extraSummary.add("Magisk DenyList ($restoredDeny)")
+                            partOutcomes.add(PartOutcome("magisk_denylist", "Magisk DenyList", PartOutcomeStatus.SUCCESS, durationMs = System.currentTimeMillis() - t0))
+                        }
+                    }
+                }.onFailure { err ->
+                    partOutcomes.add(PartOutcome("magisk_denylist", "Magisk DenyList", PartOutcomeStatus.FAILED, durationMs = System.currentTimeMillis() - t0, errorCode = "ERR_MAGISK_DENYLIST", errorMessage = err.message ?: "Magisk DenyList restore failed"))
                 }
             }
             if (asSystem && backend == RevDaemonClient.Backend.ROOT && systemManager != null) {

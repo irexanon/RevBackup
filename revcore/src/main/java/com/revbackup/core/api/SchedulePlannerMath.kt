@@ -14,11 +14,26 @@ import java.util.concurrent.TimeUnit
 object SchedulePlannerMath {
 
     const val BLOCK_NO_WIFI = "BlockedNoWifi"
+    const val BLOCK_WIFI_PRIVILEGED = "BlockedWifiPrivileged"
+    const val BLOCK_WIFI_READ_FAIL = "BlockedWifiReadFail"
     const val BLOCK_NOT_CHARGING = "BlockedNotCharging"
     const val BLOCK_LOW_BATTERY = "BlockedLowBattery"
     const val BLOCK_HOT_DEVICE = "BlockedHotDevice"
+    const val BLOCK_MISSING_PERMISSIONS = "BlockedMissingPermissions"
     const val RETRY_DELAY_MS = 15L * 60L * 1000L
     const val MAX_RETRY_ATTEMPTS = 3
+
+    fun humanizeBlockReason(code: String): String = when (code) {
+        BLOCK_NO_WIFI -> "Waiting for Wi-Fi"
+        BLOCK_WIFI_PRIVILEGED -> "Wi-Fi backup needs Root/Shizuku"
+        BLOCK_WIFI_READ_FAIL -> "Unable to read Wi-Fi config"
+        BLOCK_NOT_CHARGING -> "Waiting for charger"
+        BLOCK_LOW_BATTERY -> "Battery below minimum"
+        BLOCK_HOT_DEVICE -> "Paused — device too warm"
+        BLOCK_MISSING_PERMISSIONS -> "Missing required permission"
+        "" -> ""
+        else -> code
+    }
 
     fun parseIsoMillis(iso: String): Long {
         if (iso.isBlank()) return 0L

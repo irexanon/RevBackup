@@ -25,7 +25,8 @@ data class PhoneDataEnginePrefs(
     val autoCloudWifiOnly: Boolean = true,
     val appTags: Map<String, List<String>> = emptyMap(),
     val notificationSoundsEnabled: Boolean = true,
-    val preferredAccessMode: String = "auto"
+    val preferredAccessMode: String = "auto",
+    val suppressIncompleteMessagesReminder: Boolean = false
 )
 
 /**
@@ -38,6 +39,9 @@ interface ForegroundOperationBridge {
     fun onOperationFinished(progress: OperationProgress, playSound: Boolean) {}
     fun onOperationsIdle() {}
     fun onScheduleNotice(title: String, detail: String) {}
+    fun onIncompleteMessagesReminder(title: String, detail: String) {
+        onScheduleNotice(title, detail)
+    }
 
     object NoOp : ForegroundOperationBridge
 }

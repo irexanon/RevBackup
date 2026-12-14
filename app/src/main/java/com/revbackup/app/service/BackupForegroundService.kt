@@ -18,12 +18,16 @@ import kotlinx.coroutines.launch
 import androidx.core.app.NotificationCompat
 import com.revbackup.app.MainActivity
 import com.revbackup.app.R
+import com.revbackup.core.engine.DataSyncFgsRuntimeLedger
 import com.revbackup.core.model.OperationProgress
+import java.io.File
 
 class BackupForegroundService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var wakeLock: PowerManager.WakeLock? = null
+    private var activeFgsSessionId: String? = null
+    private val fgsLedger by lazy { DataSyncFgsRuntimeLedger(File(applicationContext.filesDir, "revbackup")) }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -63,11 +67,7 @@ class BackupForegroundService : Service() {
                 startForeground(NOTIFICATION_ID, notification)
             }
         }.isSuccess
-        // If the OS refuses a foreground service (background-start limits, missing permission),
-        // the operation still runs in-process; just don't crash the app.
         if (!started || intent?.action == ACTION_STOP) {
-            // Stop is delivered as a start command (after startForeground above) so Android never
-            // sees a startForegroundService() that was cancelled before it could call startForeground().
             if (started && intent?.action == ACTION_STOP) {
                 runCatching {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) stopForeground(STOP_FOREGROUND_REMOVE)
@@ -75,27 +75,49 @@ class BackupForegroundService : Service() {
                 }
             }
             releaseWakeLock()
-            serviceScope.launch { FgsTimeoutOverrideManager.revertIfActive(applicationContext) }
+            val sid = activeFgsSessionId
+            activeFgsSessionId = null
+            serviceScope.launch {
+                runCatching { fgsLedger.endSession(sid, outcome = "completed") }
+                FgsTimeoutOverrideManager.revertIfActive(applicationContext)
+            }
             stopSelf(startId)
         } else {
             acquireWakeLock()
-            serviceScope.launch { FgsTimeoutOverrideManager.applyIfNeeded(applicationContext) }
+            if (activeFgsSessionId == null) {
+                activeFgsSessionId = runCatching { fgsLedger.startSession() }.getOrNull()
+            }
+            serviceScope.launch {
+                val quota = runCatching { fgsLedger.computeQuotaStatus() }.getOrNull()
+                if (quota != null && quota.nearLimit) {
+                    val mins = (quota.remainingMs / 60_000L).coerceAtLeast(0L)
+                    postNoticeNotification(
+                        applicationContext,
+                        "Background quota almost reached",
+                        "Android allows 6h/24h for dataSync services (${mins}m remaining). Large batches may pause soon."
+                    )
+                }
+                FgsTimeoutOverrideManager.applyIfNeeded(applicationContext)
+            }
         }
         return START_NOT_STICKY
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
-        // Android 15+ enforces a time limit on dataSync foreground services:
-        // stop cleanly and inform the user so remaining work can resume.
         releaseWakeLock()
-        serviceScope.launch { FgsTimeoutOverrideManager.revertIfActive(applicationContext) }
+        val sid = activeFgsSessionId
+        activeFgsSessionId = null
+        serviceScope.launch {
+            runCatching { fgsLedger.endSession(sid, outcome = "timeout") }
+            FgsTimeoutOverrideManager.revertIfActive(applicationContext)
+        }
         runCatching {
             ensureChannel(this)
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val notif = buildNotification(
                 context = this,
                 title = "RevBackup paused",
-                subtitle = "Background time limit reached. Open RevBackup to resume.",
+                subtitle = "Android 6-hour background time limit reached. Open RevBackup to resume.",
                 percent = 0,
                 indeterminate = false,
                 ongoing = false,
@@ -110,6 +132,9 @@ class BackupForegroundService : Service() {
 
     override fun onDestroy() {
         releaseWakeLock()
+        val sid = activeFgsSessionId
+        activeFgsSessionId = null
+        runCatching { fgsLedger.endSession(sid, outcome = "stopped") }
         serviceScope.launch { FgsTimeoutOverrideManager.revertIfActive(applicationContext) }
         serviceScope.cancel()
         super.onDestroy()
@@ -119,8 +144,12 @@ class BackupForegroundService : Service() {
         const val CHANNEL_ID = "revbackup_ops_channel"
         const val DONE_CHANNEL_SOUND_ID = "revbackup_done_channel_sound"
         const val DONE_CHANNEL_SILENT_ID = "revbackup_done_channel_silent"
+        const val ACTION_NEEDED_CHANNEL_ID = "revbackup_action_needed_channel"
         const val NOTIFICATION_ID = 17101
         const val COMPLETION_NOTIFICATION_ID = 17102
+        const val NOTICE_NOTIFICATION_ID = 17103
+        const val ACTION_NEEDED_NOTIFICATION_ID = 17104
+        const val INCOMPLETE_MSG_NOTIFICATION_ID = 17105
         const val ACTION_STOP = "com.revbackup.app.action.STOP_BACKUP_SERVICE"
         const val ACTION_START = "com.revbackup.app.action.START_BACKUP_SERVICE"
         const val EXTRA_TITLE = "extra_title"
@@ -160,6 +189,16 @@ class BackupForegroundService : Service() {
                     }
                     nm.createNotificationChannel(doneSilent)
                 }
+                if (nm.getNotificationChannel(ACTION_NEEDED_CHANNEL_ID) == null) {
+                    val actionNeeded = NotificationChannel(
+                        ACTION_NEEDED_CHANNEL_ID,
+                        "Action Needed",
+                        NotificationManager.IMPORTANCE_HIGH
+                    ).apply {
+                        description = "Prompts requiring your attention (e.g., default SMS role handoff)"
+                    }
+                    nm.createNotificationChannel(actionNeeded)
+                }
             }
         }
 
@@ -168,8 +207,6 @@ class BackupForegroundService : Service() {
 
         @Volatile
         private var lastOngoingNotifMs: Long = 0L
-
-        const val NOTICE_NOTIFICATION_ID = 17103
 
         fun postNoticeNotification(context: Context, title: String, detail: String) {
             runCatching {
@@ -186,6 +223,80 @@ class BackupForegroundService : Service() {
                     silent = true
                 )
                 nm.notify(NOTICE_NOTIFICATION_ID, notif)
+            }
+        }
+
+        fun postActionNeededNotification(context: Context, title: String, detail: String) {
+            runCatching {
+                ensureChannel(context)
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                val notif = NotificationCompat.Builder(context, ACTION_NEEDED_CHANNEL_ID)
+                    .setSmallIcon(R.mipmap.ic_launcher)
+                    .setContentTitle(title)
+                    .setContentText(detail)
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(detail))
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setAutoCancel(true)
+                    .setContentIntent(
+                        PendingIntent.getActivity(
+                            context,
+                            104,
+                            Intent(context, MainActivity::class.java).apply {
+                                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                            },
+                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                        )
+                    )
+                    .build()
+                nm.notify(ACTION_NEEDED_NOTIFICATION_ID, notif)
+            }
+        }
+
+        fun cancelActionNeededNotification(context: Context) {
+            runCatching {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.cancel(ACTION_NEEDED_NOTIFICATION_ID)
+            }
+        }
+
+        fun postIncompleteMessagesReminderNotification(context: Context, title: String, detail: String) {
+            runCatching {
+                ensureChannel(context)
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                val suppressIntent = Intent(context, IncompleteMessagesReminderReceiver::class.java).apply {
+                    action = IncompleteMessagesReminderReceiver.ACTION_SUPPRESS_REMINDER
+                }
+                val suppressPi = PendingIntent.getBroadcast(
+                    context,
+                    105,
+                    suppressIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                val notif = NotificationCompat.Builder(context, DONE_CHANNEL_SILENT_ID)
+                    .setSmallIcon(R.mipmap.ic_launcher)
+                    .setContentTitle(title)
+                    .setContentText(detail)
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(detail))
+                    .setAutoCancel(true)
+                    .setSilent(true)
+                    .addAction(0, "Turn off reminder", suppressPi)
+                    .setContentIntent(
+                        PendingIntent.getActivity(
+                            context,
+                            106,
+                            Intent(context, MainActivity::class.java),
+                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                        )
+                    )
+                    .build()
+                nm.notify(INCOMPLETE_MSG_NOTIFICATION_ID, notif)
+            }
+        }
+
+        fun cancelIncompleteMessagesReminder(context: Context) {
+            runCatching {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.cancel(INCOMPLETE_MSG_NOTIFICATION_ID)
             }
         }
 
@@ -276,3 +387,4 @@ class BackupForegroundService : Service() {
             .build()
     }
 }
+

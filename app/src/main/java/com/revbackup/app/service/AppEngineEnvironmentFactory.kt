@@ -61,6 +61,10 @@ object AppEngineEnvironmentFactory {
             override fun onScheduleNotice(title: String, detail: String) {
                 BackupForegroundService.postNoticeNotification(appCtx, title, detail)
             }
+
+            override fun onIncompleteMessagesReminder(title: String, detail: String) {
+                BackupForegroundService.postIncompleteMessagesReminderNotification(appCtx, title, detail)
+            }
         }
 
         return EngineEnvironment(
@@ -90,9 +94,11 @@ object AppEngineEnvironmentFactory {
                     autoCloudWifiOnly = ui.autoCloudWifiOnly,
                     appTags = ui.appTags,
                     notificationSoundsEnabled = ui.notificationSounds,
-                    preferredAccessMode = ui.preferredAccessMode
+                    preferredAccessMode = ui.preferredAccessMode,
+                    suppressIncompleteMessagesReminder = ui.suppressIncompleteMessagesReminder
                 )
             }
         )
     }
 }
+

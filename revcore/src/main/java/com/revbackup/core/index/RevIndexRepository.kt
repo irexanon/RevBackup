@@ -18,6 +18,7 @@ class RevIndexRepository(private val db: RevIndexDatabase) {
     private val unifiedDao = db.unifiedBackupDao()
     private val folderDao = db.folderItemDao()
     private val noticeDao = db.scheduleNoticeDao()
+    private val diagnosticLogDao = db.diagnosticLogDao()
 
     val cachedAppsFlow: Flow<List<AppEntry>> =
         appDao.observeAll().map { rows -> rows.map { it.toAppEntry() } }
@@ -32,6 +33,55 @@ class RevIndexRepository(private val db: RevIndexDatabase) {
         folderDao.observeAll().map { rows -> rows.map { it.toSetup() } }
 
     val noticesFlow: Flow<List<ScheduleNoticeEntity>> = noticeDao.observeRecent()
+
+    fun observeDiagnosticLogs(limit: Int = 500): Flow<List<com.revbackup.core.model.DiagnosticLogEntry>> =
+        diagnosticLogDao.observeRecent(limit).map { rows -> rows.map { it.toModel() } }
+
+    suspend fun logDiagnostic(
+        level: String,
+        category: String,
+        tag: String,
+        message: String,
+        detail: String = ""
+    ) {
+        runCatching {
+            diagnosticLogDao.insert(
+                DiagnosticLogEntity(
+                    timestampMs = System.currentTimeMillis(),
+                    level = level.uppercase(),
+                    category = category.lowercase(),
+                    tag = tag,
+                    message = message,
+                    detail = detail
+                )
+            )
+            diagnosticLogDao.pruneToRecent(2000)
+        }
+    }
+
+    suspend fun getDiagnosticLogs(limit: Int = 1000): List<com.revbackup.core.model.DiagnosticLogEntry> =
+        runCatching { diagnosticLogDao.getRecent(limit).map { it.toModel() } }.getOrDefault(emptyList())
+
+    suspend fun clearDiagnosticLogs() {
+        runCatching { diagnosticLogDao.clearAll() }
+    }
+
+    suspend fun exportDiagnosticLogsText(limit: Int = 1000): String {
+        val fmt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", java.util.Locale.US)
+        val entries = getDiagnosticLogs(limit).reversed()
+        return buildString {
+            appendLine("=== RevBackup Diagnostic Log (SLog) ===")
+            appendLine("Entries: ${entries.size}")
+            appendLine("Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} (Android ${android.os.Build.VERSION.RELEASE}, API ${android.os.Build.VERSION.SDK_INT})")
+            appendLine("=======================================")
+            entries.forEach { e ->
+                val ts = fmt.format(java.util.Date(e.timestampMs))
+                append("[$ts] [${e.level}/${e.category}] ${e.tag}: ${e.message}")
+                if (e.detail.isNotBlank()) append(" | ${e.detail}")
+                appendLine()
+            }
+        }
+    }
 
     suspend fun getCachedApps(userId: Int): List<AppEntry> =
         appDao.getByUser(userId).map { it.toAppEntry() }
@@ -134,3 +184,4 @@ class RevIndexRepository(private val db: RevIndexDatabase) {
         unifiedDao.clearAll()
     }
 }
+

@@ -239,6 +239,50 @@ class RevVaultStore(val env: EngineEnvironment) {
                     }
                 }
             }
+            val perPartLimits = o.optJSONObject("per_part_size_limits")?.let { lim ->
+                PerPartSizeLimits(
+                    dataMb = lim.optInt("data_mb", 0),
+                    externalMb = lim.optInt("external_mb", 0),
+                    mediaMb = lim.optInt("media_mb", 0),
+                    obbMb = lim.optInt("obb_mb", 0)
+                )
+            } ?: PerPartSizeLimits()
+            val labelConfigsList = buildList {
+                o.optJSONArray("app_label_configs")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val co = arr.optJSONObject(i) ?: continue
+                        val cItems = mutableListOf<String>()
+                        co.optJSONArray("items")?.let { a -> for (k in 0 until a.length()) cItems.add(a.optString(k)) }
+                        val limObj = co.optJSONObject("size_limits")
+                        add(
+                            AppLabelConfig(
+                                id = co.optString("id"),
+                                name = co.optString("name", co.optString("label_name")),
+                                labelName = co.optString("label_name"),
+                                items = cItems.ifEmpty { listOf("apk", "data", "permissions") },
+                                mode = co.optString("mode", "full"),
+                                compression = co.optString("compression", "zstd:1"),
+                                multipleBackupStrategy = MultipleBackupStrategy.fromWire(co.optString("multiple_backup_strategy", "dated")),
+                                maxBackups = co.optInt("max_backups", 5),
+                                maxAgeDays = co.optInt("max_age_days", 30),
+                                backupCache = co.optBoolean("backup_cache", false),
+                                encryptData = co.optBoolean("encrypt_data", false),
+                                includeRuntimePerms = co.optBoolean("include_runtime_perms", true),
+                                includeSpecialData = co.optBoolean("include_special_data", true),
+                                includeSsaid = co.optBoolean("include_ssaid", false),
+                                includeMagiskDenyList = co.optBoolean("include_magisk_denylist", false),
+                                sizeLimits = PerPartSizeLimits(
+                                    dataMb = limObj?.optInt("data_mb", 0) ?: 0,
+                                    externalMb = limObj?.optInt("external_mb", 0) ?: 0,
+                                    mediaMb = limObj?.optInt("media_mb", 0) ?: 0,
+                                    obbMb = limObj?.optInt("obb_mb", 0) ?: 0
+                                ),
+                                enabled = co.optBoolean("enabled", true)
+                            )
+                        )
+                    }
+                }
+            }
             AppEngineConfig(
                 compression = o.optString("compression", "zstd:1").let { if (it == "zstd:10") "zstd:1" else it },
                 defaultBackupMode = o.optString("default_backup_mode", "full"),
@@ -268,7 +312,15 @@ class RevVaultStore(val env: EngineEnvironment) {
                 appExcludeGlobs = excludeGlobsMap,
                 appMaxSizeMb = maxSizeMap,
                 backupProfiles = profilesList,
-                backupsDir = o.optString("backups_dir", backupsRoot.absolutePath)
+                backupsDir = o.optString("backups_dir", backupsRoot.absolutePath),
+                multipleBackupStrategy = MultipleBackupStrategy.fromWire(o.optString("multiple_backup_strategy", "dated")),
+                maxBackupAgeDays = o.optInt("max_backup_age_days", 30),
+                allowBatchApkDowngrades = o.optBoolean("allow_batch_apk_downgrades", false),
+                inPlaceApkDowngrades = o.optBoolean("in_place_apk_downgrades", false),
+                forcePlayStoreInstaller = o.optBoolean("force_play_store_installer", true),
+                includeMagiskDenyList = o.optBoolean("include_magisk_denylist", false),
+                perPartSizeLimits = perPartLimits,
+                appLabelConfigs = labelConfigsList
             )
         }.getOrDefault(AppEngineConfig(backupsDir = backupsRoot.absolutePath))
     }
@@ -329,11 +381,52 @@ class RevVaultStore(val env: EngineEnvironment) {
                 }
             })
             put("backups_dir", cfg.backupsDir)
+            put("multiple_backup_strategy", cfg.multipleBackupStrategy.wireKey)
+            put("max_backup_age_days", cfg.maxBackupAgeDays)
+            put("allow_batch_apk_downgrades", cfg.allowBatchApkDowngrades)
+            put("in_place_apk_downgrades", cfg.inPlaceApkDowngrades)
+            put("force_play_store_installer", cfg.forcePlayStoreInstaller)
+            put("include_magisk_denylist", cfg.includeMagiskDenyList)
+            put("per_part_size_limits", JSONObject().apply {
+                put("data_mb", cfg.perPartSizeLimits.dataMb)
+                put("external_mb", cfg.perPartSizeLimits.externalMb)
+                put("media_mb", cfg.perPartSizeLimits.mediaMb)
+                put("obb_mb", cfg.perPartSizeLimits.obbMb)
+            })
+            put("app_label_configs", JSONArray().apply {
+                cfg.appLabelConfigs.forEach { c ->
+                    put(JSONObject().apply {
+                        put("id", c.id)
+                        put("name", c.name)
+                        put("label_name", c.labelName)
+                        put("items", JSONArray(c.items))
+                        put("mode", c.mode)
+                        put("compression", c.compression)
+                        put("multiple_backup_strategy", c.multipleBackupStrategy.wireKey)
+                        put("max_backups", c.maxBackups)
+                        put("max_age_days", c.maxAgeDays)
+                        put("backup_cache", c.backupCache)
+                        put("encrypt_data", c.encryptData)
+                        put("include_runtime_perms", c.includeRuntimePerms)
+                        put("include_special_data", c.includeSpecialData)
+                        put("include_ssaid", c.includeSsaid)
+                        put("include_magisk_denylist", c.includeMagiskDenyList)
+                        put("size_limits", JSONObject().apply {
+                            put("data_mb", c.sizeLimits.dataMb)
+                            put("external_mb", c.sizeLimits.externalMb)
+                            put("media_mb", c.sizeLimits.mediaMb)
+                            put("obb_mb", c.sizeLimits.obbMb)
+                        })
+                        put("enabled", c.enabled)
+                    })
+                }
+            })
         }
         configFile.writeText(obj.toString(2))
     }
 
     private val localCredsDir: File get() = File(stateDir, "creds").apply { mkdirs() }
+    private val oldPasswordsFile: File get() = File(localCredsDir, "pass.history.json")
 
     suspend fun getLocalPassphraseStatus(packageName: String): PassphraseStatus = withContext(Dispatchers.IO) {
         val g = File(localCredsDir, "pass.global").exists()
@@ -343,16 +436,62 @@ class RevVaultStore(val env: EngineEnvironment) {
 
     suspend fun setLocalGlobalPassphrase(password: String): Boolean = withContext(Dispatchers.IO) {
         val f = File(localCredsDir, "pass.global")
-        if (password.isBlank()) f.delete() else f.writeText(password)
+        val previous = if (f.exists()) f.readText().trim() else ""
+        if (previous.isNotBlank() && previous != password.trim()) {
+            addOldPasswordSync(previous)
+        }
+        if (password.isBlank()) f.delete() else f.writeText(password.trim())
         f.exists()
     }
 
     suspend fun setLocalAppPassphrase(packageName: String, password: String): Boolean = withContext(Dispatchers.IO) {
         if (packageName.isBlank()) return@withContext false
         val f = File(localCredsDir, "pass.app.$packageName")
-        if (password.isBlank()) f.delete() else f.writeText(password)
+        val previous = if (f.exists()) f.readText().trim() else ""
+        if (previous.isNotBlank() && previous != password.trim()) {
+            addOldPasswordSync(previous)
+        }
+        if (password.isBlank()) f.delete() else f.writeText(password.trim())
         f.exists()
     }
+
+    fun readOldPasswords(): List<String> = runCatching {
+        if (!oldPasswordsFile.exists()) return@runCatching emptyList()
+        val arr = JSONArray(oldPasswordsFile.readText())
+        (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }
+    }.getOrDefault(emptyList())
+
+    private fun addOldPasswordSync(password: String) {
+        val trimmed = password.trim()
+        if (trimmed.isBlank()) return
+        val updated = (listOf(trimmed) + readOldPasswords().filterNot { it == trimmed }).take(16)
+        oldPasswordsFile.writeText(JSONArray(updated).toString())
+    }
+
+    suspend fun addOldPassword(password: String): List<String> = withContext(Dispatchers.IO) {
+        addOldPasswordSync(password)
+        readOldPasswords()
+    }
+
+    suspend fun removeOldPassword(index: Int): List<String> = withContext(Dispatchers.IO) {
+        val list = readOldPasswords().toMutableList()
+        if (index in list.indices) {
+            list.removeAt(index)
+            oldPasswordsFile.writeText(JSONArray(list).toString())
+        }
+        list
+    }
+
+    suspend fun clearOldPasswords(): Boolean = withContext(Dispatchers.IO) {
+        runCatching { oldPasswordsFile.delete() }.getOrDefault(false)
+    }
+
+    fun resolveCandidatePasswords(packageName: String = "", explicitPassphrase: String = ""): List<String> =
+        com.revbackup.core.crypto.RevPasswordKeyring.buildCandidates(
+            explicitPassphrase = explicitPassphrase,
+            activePassphrase = resolvePassphrase(packageName),
+            oldPasswords = readOldPasswords()
+        )
 
     fun resolvePassphrase(packageName: String): String {
         if (packageName.isNotBlank()) {
@@ -526,16 +665,35 @@ class RevVaultStore(val env: EngineEnvironment) {
                     lastRunStatus = o.optString("last_run_status", ""),
                     lastBlockReason = o.optString("last_block_reason", ""),
                     consecutiveFailures = o.optInt("consecutive_failures", 0),
-                    nextRunAtMs = o.optLong("next_run_at_ms", 0L)
+                    nextRunAtMs = o.optLong("next_run_at_ms", 0L),
+                    sortOrder = o.optInt("sort_order", i),
+                    configId = o.optString("config_id", "")
                 )
-            }
+            }.sortedWith(compareBy<ScheduleJob> { it.sortOrder }.thenBy { it.name.lowercase(Locale.US) })
         }.getOrDefault(emptyList())
     }
 
     suspend fun saveSchedule(job: ScheduleJob) = withContext(Dispatchers.IO) {
-        val updated = readSchedules().filterNot { it.id == job.id } + job
-        writeSchedules(updated)
+        val existing = readSchedules()
+        val resolvedOrder = if (job.sortOrder == 0 && existing.none { it.id == job.id } && existing.isNotEmpty()) {
+            (existing.maxOfOrNull { it.sortOrder } ?: 0) + 1
+        } else {
+            job.sortOrder
+        }
+        val updated = existing.filterNot { it.id == job.id } + job.copy(sortOrder = resolvedOrder)
+        writeSchedules(updated.sortedBy { it.sortOrder })
         appendAudit("schedule-set", job.id, "ok", "${job.category}/${job.action} (${job.cron} @ ${job.atTime})", "ERR_NONE")
+    }
+
+    suspend fun reorderSchedules(orderedIds: List<String>) = withContext(Dispatchers.IO) {
+        val current = readSchedules().associateBy { it.id }
+        val reordered = orderedIds.mapIndexedNotNull { idx, id ->
+            current[id]?.copy(sortOrder = idx)
+        } + current.values.filterNot { it.id in orderedIds }.mapIndexed { idx, job ->
+            job.copy(sortOrder = orderedIds.size + idx)
+        }
+        writeSchedules(reordered)
+        appendAudit("schedule-reorder", "schedules", "ok", "Updated execution order for ${reordered.size} schedule(s)", "ERR_NONE")
     }
 
     suspend fun deleteSchedule(id: String) = withContext(Dispatchers.IO) {
@@ -545,7 +703,7 @@ class RevVaultStore(val env: EngineEnvironment) {
 
     private fun writeSchedules(list: List<ScheduleJob>) {
         val arr = JSONArray()
-        list.forEach { j ->
+        list.forEachIndexed { idx, j ->
             arr.put(JSONObject().apply {
                 put("id", j.id)
                 put("name", j.name)
@@ -573,6 +731,8 @@ class RevVaultStore(val env: EngineEnvironment) {
                 put("last_block_reason", j.lastBlockReason)
                 put("consecutive_failures", j.consecutiveFailures)
                 put("next_run_at_ms", j.nextRunAtMs)
+                put("sort_order", if (j.sortOrder >= 0) j.sortOrder else idx)
+                put("config_id", j.configId)
             })
         }
         schedulesFile.writeText(arr.toString(2))
@@ -619,6 +779,26 @@ class RevVaultStore(val env: EngineEnvironment) {
                     }
                 }
                 auditFile.appendText(obj.toString() + "\n")
+                val level = when (status.lowercase(Locale.US)) {
+                    "error", "failed", "fail" -> "ERROR"
+                    "warn", "warning", "skipped", "partial", "blocked" -> "WARN"
+                    else -> "INFO"
+                }
+                val category = when {
+                    op.contains("schedule", ignoreCase = true) -> "schedule"
+                    op.contains("restore", ignoreCase = true) -> "restore"
+                    op.contains("backup", ignoreCase = true) -> "backup"
+                    op.contains("key", ignoreCase = true) || op.contains("pass", ignoreCase = true) -> "crypto"
+                    op.contains("root", ignoreCase = true) || op.contains("magisk", ignoreCase = true) || op.contains("sys", ignoreCase = true) -> "system"
+                    else -> "engine"
+                }
+                indexRepository.logDiagnostic(
+                    level = level,
+                    category = category,
+                    tag = op,
+                    message = "$target: $fullDetail",
+                    detail = code
+                )
             }
         }
 

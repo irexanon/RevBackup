@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.revbackup.app.ShortcutsActivity
 import com.revbackup.app.service.ExactScheduleAlarmScheduler
 import com.revbackup.core.api.SchedulePlannerMath
 import com.revbackup.core.index.ScheduleNoticeEntity
@@ -72,7 +73,17 @@ private fun formatFriendly12h(hhMm: String): String {
     return "%d:%02d %s".format(hour12, minute, amPm)
 }
 
-private fun scheduleTargetSummary(job: ScheduleJob, installedApps: List<AppEntry>): String = when (job.category) {
+private fun scheduleTargetSummary(
+    job: ScheduleJob,
+    installedApps: List<AppEntry>,
+    appLabelConfigs: List<AppLabelConfig> = emptyList()
+): String = when (job.category) {
+    "app_config" -> {
+        val cfgName = appLabelConfigs.firstOrNull { it.id == job.configId }?.name
+        if (!cfgName.isNullOrBlank()) "Config: $cfgName" else "App label config"
+    }
+    "wifi" -> "Saved Wi-Fi networks"
+    "wallpapers" -> "Home & Lock wallpapers"
     "phone_data" -> {
         val labels = job.specialCategories.mapNotNull { key ->
             phoneDataScheduleOptions.firstOrNull { it.key == key }?.label
@@ -105,6 +116,9 @@ private fun scheduleTargetSummary(job: ScheduleJob, installedApps: List<AppEntry
 }
 
 private fun scheduleCategoryBadge(job: ScheduleJob): Pair<String, ImageVector> = when (job.category) {
+    "app_config" -> "App Config" to Icons.Rounded.Bookmarks
+    "wifi" -> "Wi-Fi" to Icons.Rounded.Wifi
+    "wallpapers" -> "Wallpapers" to Icons.Rounded.Wallpaper
     "phone_data" -> "Phone Data" to Icons.Rounded.Sms
     "folder" -> "Folder" to Icons.Rounded.FolderCopy
     else -> "Apps" to Icons.Rounded.Apps
@@ -117,12 +131,14 @@ fun SchedulesScreen(
     destinations: List<DestinationConfig>,
     installedApps: List<AppEntry>,
     appTags: Map<String, List<String>> = emptyMap(),
+    appLabelConfigs: List<AppLabelConfig> = emptyList(),
     users: List<AndroidUser> = listOf(AndroidUser(0, "Owner (User 0)")),
     isRooted: Boolean,
     config: AppEngineConfig = AppEngineConfig(),
     onSave: (ScheduleJob) -> Unit,
     onDelete: (String) -> Unit,
     onRunNow: (ScheduleJob) -> Unit = {},
+    onReorderSchedules: (List<String>) -> Unit = {},
     onOpenCloud: () -> Unit = {},
     onTriggerTick: () -> Unit
 ) {
@@ -131,6 +147,8 @@ fun SchedulesScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var showCreateSheet by remember { mutableStateOf(false) }
+    var createInitialCategory by remember { mutableStateOf("apps") }
+    var showNewTypeMenu by remember { mutableStateOf(false) }
     var editingJob by remember { mutableStateOf<ScheduleJob?>(null) }
     var pendingDeleteJob by remember { mutableStateOf<ScheduleJob?>(null) }
 
@@ -197,12 +215,37 @@ fun SchedulesScreen(
                 }
                 if (schedules.isNotEmpty()) {
                     Spacer(Modifier.width(8.dp))
-                    SwiftTonalPillButton(
-                        text = "New",
-                        icon = Icons.Rounded.Add,
-                        onClick = { showCreateSheet = true },
-                        modifier = Modifier.testTag("create_schedule_button")
-                    )
+                    Box {
+                        SwiftTonalPillButton(
+                            text = "New",
+                            icon = Icons.Rounded.Add,
+                            onClick = { showNewTypeMenu = true },
+                            modifier = Modifier.testTag("create_schedule_button")
+                        )
+                        DropdownMenu(
+                            expanded = showNewTypeMenu,
+                            onDismissRequest = { showNewTypeMenu = false }
+                        ) {
+                            listOf(
+                                Triple("apps", "Apps schedule", Icons.Rounded.Apps),
+                                Triple("app_config", "App label config schedule", Icons.Rounded.Bookmarks),
+                                Triple("phone_data", "Phone data (SMS/Calls/Contacts)", Icons.Rounded.Sms),
+                                Triple("folder", "Folder schedule", Icons.Rounded.FolderCopy),
+                                Triple("wifi", "Wi-Fi networks schedule", Icons.Rounded.Wifi),
+                                Triple("wallpapers", "Wallpapers schedule", Icons.Rounded.Wallpaper)
+                            ).forEach { (catKey, catTitle, catIcon) ->
+                                DropdownMenuItem(
+                                    text = { Text(catTitle) },
+                                    leadingIcon = { Icon(catIcon, contentDescription = null) },
+                                    onClick = {
+                                        showNewTypeMenu = false
+                                        createInitialCategory = catKey
+                                        showCreateSheet = true
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -317,7 +360,7 @@ fun SchedulesScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${scheduleTargetSummary(nextJob, installedApps)} · Saves to $destLabel",
+                                    text = "${scheduleTargetSummary(nextJob, installedApps, appLabelConfigs)} · Saves to $destLabel",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = cs.onSurfaceVariant,
                                     maxLines = 1,
@@ -698,7 +741,7 @@ fun SchedulesScreen(
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             item {
                                 StatusPill(
-                                    text = scheduleTargetSummary(job, installedApps),
+                                    text = scheduleTargetSummary(job, installedApps, appLabelConfigs),
                                     color = cs.onSurface,
                                     containerColor = cs.surfaceContainerHighest
                                 )
@@ -749,7 +792,7 @@ fun SchedulesScreen(
                                 item {
                                     val (statusText, statusColor, statusBg) = when (job.lastRunStatus) {
                                         "ok" -> Triple("Last run OK", vault.onVerifiedContainer, vault.verifiedContainer)
-                                        "blocked" -> Triple(formatScheduleBlockLabel(job.lastBlockReason), vault.onWarningContainer, vault.warningContainer)
+                                        "blocked" -> Triple(SchedulePlannerMath.humanizeBlockReason(job.lastBlockReason).ifBlank { "Skipped" }, vault.onWarningContainer, vault.warningContainer)
                                         "retry_pending" -> Triple("Retry #${job.consecutiveFailures} in 15m", vault.onWarningContainer, vault.warningContainer)
                                         else -> Triple("Last run failed", vault.onDangerContainer, vault.dangerContainer)
                                     }
@@ -763,6 +806,7 @@ fun SchedulesScreen(
                         }
 
                         // Action row
+                        val jobIdx = schedules.indexOfFirst { it.id == job.id }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -779,8 +823,46 @@ fun SchedulesScreen(
                             )
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
+                                if (schedules.size > 1) {
+                                    IconButton(
+                                        onClick = {
+                                            if (jobIdx > 0) {
+                                                val ids = schedules.map { it.id }.toMutableList()
+                                                val moved = ids.removeAt(jobIdx)
+                                                ids.add(jobIdx - 1, moved)
+                                                onReorderSchedules(ids)
+                                            }
+                                        },
+                                        enabled = jobIdx > 0,
+                                        modifier = Modifier.size(36.dp).testTag("schedule_move_up_${job.id}")
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.KeyboardArrowUp,
+                                            contentDescription = "Move ${job.name} up",
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            if (jobIdx in 0 until schedules.lastIndex) {
+                                                val ids = schedules.map { it.id }.toMutableList()
+                                                val moved = ids.removeAt(jobIdx)
+                                                ids.add(jobIdx + 1, moved)
+                                                onReorderSchedules(ids)
+                                            }
+                                        },
+                                        enabled = jobIdx in 0 until schedules.lastIndex,
+                                        modifier = Modifier.size(36.dp).testTag("schedule_move_down_${job.id}")
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.KeyboardArrowDown,
+                                            contentDescription = "Move ${job.name} down",
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
                                 var jobMenuOpen by remember { mutableStateOf(false) }
                                 FilledTonalButton(
                                     onClick = { onRunNow(job) },
@@ -810,6 +892,20 @@ fun SchedulesScreen(
                                             text = { Text("Edit schedule") },
                                             leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
                                             onClick = { jobMenuOpen = false; editingJob = job }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Pin Home shortcut") },
+                                            leadingIcon = { Icon(Icons.Rounded.PushPin, contentDescription = null) },
+                                            onClick = {
+                                                jobMenuOpen = false
+                                                ShortcutsActivity.requestPinShortcut(
+                                                    context = context,
+                                                    shortcutId = job.id,
+                                                    shortLabel = job.name.take(20),
+                                                    kind = ShortcutsActivity.KIND_SCHEDULE,
+                                                    targetId = job.id
+                                                )
+                                            }
                                         )
                                         DropdownMenuItem(
                                             text = { Text("Duplicate") },
@@ -886,7 +982,7 @@ fun SchedulesScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = if (notice.blockReason.isNotBlank()) "${formatScheduleBlockLabel(notice.blockReason)} · ${notice.detail}" else notice.detail,
+                                        text = if (notice.blockReason.isNotBlank()) "${SchedulePlannerMath.humanizeBlockReason(notice.blockReason).ifBlank { "Skipped" }} · ${notice.detail}" else notice.detail,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = cs.onSurfaceVariant,
                                         maxLines = 1,
@@ -904,10 +1000,12 @@ fun SchedulesScreen(
     if (showCreateSheet || editingJob != null) {
         CreateScheduleSheet(
             initialJob = editingJob,
+            initialCategory = editingJob?.category ?: createInitialCategory,
             isEditing = editingJob != null,
             destinations = destinations,
             installedApps = installedApps,
             appTags = appTags,
+            appLabelConfigs = appLabelConfigs,
             users = users,
             isRooted = isRooted,
             onOpenCloud = {
@@ -942,10 +1040,12 @@ fun SchedulesScreen(
 @Composable
 private fun CreateScheduleSheet(
     initialJob: ScheduleJob? = null,
+    initialCategory: String = "apps",
     isEditing: Boolean = false,
     destinations: List<DestinationConfig>,
     installedApps: List<AppEntry>,
     appTags: Map<String, List<String>> = emptyMap(),
+    appLabelConfigs: List<AppLabelConfig> = emptyList(),
     users: List<AndroidUser>,
     isRooted: Boolean,
     onOpenCloud: () -> Unit,
@@ -961,8 +1061,22 @@ private fun CreateScheduleSheet(
         else setOf("apk", "media", "obb", "external")
     }
 
-    var category by remember(initialJob) { mutableStateOf(initialJob?.category ?: "apps") }
-    var name by remember(initialJob) { mutableStateOf(initialJob?.name ?: "Nightly Apps Backup") }
+    var category by remember(initialJob, initialCategory) { mutableStateOf(initialJob?.category ?: initialCategory) }
+    var selectedConfigId by remember(initialJob, appLabelConfigs) {
+        mutableStateOf(initialJob?.configId?.ifBlank { appLabelConfigs.firstOrNull()?.id.orEmpty() } ?: appLabelConfigs.firstOrNull()?.id.orEmpty())
+    }
+    var name by remember(initialJob, initialCategory) {
+        mutableStateOf(
+            initialJob?.name ?: when (initialCategory) {
+                "app_config" -> "Nightly Config Backup"
+                "wifi" -> "Weekly Wi-Fi Backup"
+                "wallpapers" -> "Weekly Wallpapers Backup"
+                "phone_data" -> "Nightly Messages & Contacts"
+                "folder" -> "Nightly Folder Backup"
+                else -> "Nightly Apps Backup"
+            }
+        )
+    }
     var userEditedName by remember(initialJob) { mutableStateOf(isEditing) }
     var action by remember(initialJob) { mutableStateOf(initialJob?.action ?: "backup") }
     var targetMode by remember(initialJob) { mutableStateOf(initialJob?.targetMode ?: "all") }
@@ -1008,6 +1122,9 @@ private fun CreateScheduleSheet(
             else -> "Nightly"
         }
         name = when (cat) {
+            "app_config" -> "$freqPrefix Config Backup"
+            "wifi" -> "$freqPrefix Wi-Fi Backup"
+            "wallpapers" -> "$freqPrefix Wallpapers Backup"
             "phone_data" -> "$freqPrefix Messages & Contacts"
             "folder" -> "$freqPrefix Folder Backup"
             else -> "$freqPrefix Apps Backup"
@@ -1020,6 +1137,9 @@ private fun CreateScheduleSheet(
     val liveSummary = buildString {
         append(
             when (category) {
+                "app_config" -> appLabelConfigs.firstOrNull { it.id == selectedConfigId }?.let { "Config: ${it.name}" } ?: "App label config"
+                "wifi" -> "Saved Wi-Fi networks"
+                "wallpapers" -> "Home & Lock wallpapers"
                 "phone_data" -> "${selectedSpecials.size} phone data items"
                 "folder" -> "Folder ${folderPath.trimEnd('/').substringAfterLast('/').ifBlank { "Custom" }}"
                 else -> when (targetMode) {
@@ -1035,6 +1155,8 @@ private fun CreateScheduleSheet(
     }
 
     val canSave = when (category) {
+        "app_config" -> selectedConfigId.isNotBlank()
+        "wifi", "wallpapers" -> true
         "phone_data" -> selectedSpecials.isNotEmpty()
         "folder" -> folderPath.isNotBlank()
         else -> when (targetMode) {
@@ -1082,16 +1204,19 @@ private fun CreateScheduleSheet(
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = cs.onSurface
                     )
-                    Row(
+                    LazyRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         val categories = listOf(
                             Triple("apps", "Apps", Icons.Rounded.Apps),
+                            Triple("app_config", "App Config", Icons.Rounded.Bookmarks),
                             Triple("phone_data", "Phone Data", Icons.Rounded.Sms),
-                            Triple("folder", "Folder", Icons.Rounded.FolderCopy)
+                            Triple("folder", "Folder", Icons.Rounded.FolderCopy),
+                            Triple("wifi", "Wi-Fi", Icons.Rounded.Wifi),
+                            Triple("wallpapers", "Wallpapers", Icons.Rounded.Wallpaper)
                         )
-                        categories.forEach { (key, label, icon) ->
+                        items(categories, key = { it.first }) { (key, label, icon) ->
                             val active = category == key
                             Surface(
                                 onClick = {
@@ -1102,7 +1227,7 @@ private fun CreateScheduleSheet(
                                 color = if (active) cs.primaryContainer else cs.surfaceContainerHigh,
                                 border = if (active) BorderStroke(1.5.dp, cs.primary) else null,
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .width(104.dp)
                                     .height(78.dp)
                             ) {
                                 Column(
@@ -1412,6 +1537,54 @@ private fun CreateScheduleSheet(
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                 }
+
+                                "app_config" -> {
+                                    Text(
+                                        text = "Select an App Label Config",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = cs.onSurfaceVariant
+                                    )
+                                    if (appLabelConfigs.isEmpty()) {
+                                        Text(
+                                            text = "No App Label Configs created yet. Create one in Settings → App label configs first.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = cs.onSurfaceVariant
+                                        )
+                                    } else {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            appLabelConfigs.forEach { cfg ->
+                                                FilterChip(
+                                                    selected = selectedConfigId == cfg.id,
+                                                    onClick = { selectedConfigId = cfg.id },
+                                                    label = { Text("${cfg.name} (${cfg.labelName})") }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                "wifi" -> {
+                                    Text(
+                                        text = if (isRooted) {
+                                            "Automatically backs up all saved Wi-Fi networks and credentials."
+                                        } else {
+                                            "Requires Root/Shizuku to read Android Wi-Fi system credentials."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = cs.onSurfaceVariant
+                                    )
+                                }
+
+                                "wallpapers" -> {
+                                    Text(
+                                        text = "Automatically snapshots your active Home and Lock screen wallpapers.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = cs.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }
@@ -1675,7 +1848,12 @@ private fun CreateScheduleSheet(
                                 targetMode = resolvedTargetMode,
                                 packages = if (category == "apps" && (targetMode == "set" || targetMode == "single")) selectedPackages.toList() else emptyList(),
                                 tagFilter = if (category == "apps" && targetMode == "tag") tagFilter else "",
-                                specialCategories = if (category == "phone_data") selectedSpecials.toList() else emptyList(),
+                                specialCategories = when (category) {
+                                    "phone_data" -> selectedSpecials.toList()
+                                    "wifi" -> listOf("wifi")
+                                    "wallpapers" -> listOf("wallpaper")
+                                    else -> emptyList()
+                                },
                                 folderPath = if (category == "folder") folderPath.trim() else "",
                                 usersSpec = usersSpec,
                                 cron = cron,
@@ -1689,7 +1867,9 @@ private fun CreateScheduleSheet(
                                 minBattery = minBattery.roundToInt(),
                                 days = selectedDays.sorted(),
                                 enabled = initialJob?.enabled ?: true,
-                                lastRun = initialJob?.lastRun.orEmpty()
+                                lastRun = initialJob?.lastRun.orEmpty(),
+                                sortOrder = initialJob?.sortOrder ?: 0,
+                                configId = if (category == "app_config") selectedConfigId else ""
                             )
                         )
                     },

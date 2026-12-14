@@ -36,12 +36,16 @@ fun BackupHealthScreen(
     isScanning: Boolean,
     onRescan: () -> Unit,
     onActionFix: (String?) -> Unit,
+    onCopyReport: () -> Unit = {},
+    onShareReport: () -> Unit = {},
+    onOpenStorageLocation: () -> Unit = {},
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
     val cs = MaterialTheme.colorScheme
     val vault = LocalVaultColors.current
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    var showGuidedFix by remember { mutableStateOf(false) }
 
     Scaffold(
         containerColor = cs.surface,
@@ -164,6 +168,35 @@ fun BackupHealthScreen(
                                 }
                             )
                         }
+                        if (report.issues.any { it.severity != HealthSeverity.OK }) {
+                            Spacer(Modifier.height(12.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilledTonalButton(
+                                    onClick = { showGuidedFix = true },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("health_guided_recovery_button")
+                                ) {
+                                    Icon(Icons.Rounded.BuildCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Guided recovery", maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = onShareReport,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("health_share_report_button")
+                                ) {
+                                    Icon(Icons.Rounded.Share, contentDescription = "Share health report", modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -228,6 +261,16 @@ fun BackupHealthScreen(
             }
         }
     }
+
+    if (showGuidedFix && report != null) {
+        BackupScanGuidedFixSheet(
+            report = report,
+            onOpenStorageLocation = onOpenStorageLocation,
+            onCopyReport = onCopyReport,
+            onShareReport = onShareReport,
+            onDismiss = { showGuidedFix = false }
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -237,10 +280,14 @@ fun HealthScanModalSheet(
     isScanning: Boolean,
     onRescan: () -> Unit,
     onActionFix: (String?) -> Unit,
+    onCopyReport: () -> Unit = {},
+    onShareReport: () -> Unit = {},
+    onOpenStorageLocation: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
     val vault = LocalVaultColors.current
+    var showGuidedFix by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -413,6 +460,33 @@ fun HealthScanModalSheet(
                 }
             }
 
+            if (report != null && report.issues.any { it.severity != HealthSeverity.OK }) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = { showGuidedFix = true },
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("health_sheet_guided_recovery_button")
+                    ) {
+                        Icon(Icons.Rounded.BuildCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Guided recovery")
+                    }
+                    OutlinedButton(
+                        onClick = onShareReport,
+                        shape = CircleShape,
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Rounded.Share, contentDescription = "Share diagnostic report", modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+
             Button(
                 onClick = onDismiss,
                 shape = CircleShape,
@@ -423,6 +497,20 @@ fun HealthScanModalSheet(
                 Text("Done", fontWeight = FontWeight.SemiBold)
             }
         }
+    }
+
+    if (showGuidedFix && report != null) {
+        BackupScanGuidedFixSheet(
+            report = report,
+            onOpenStorageLocation = {
+                showGuidedFix = false
+                onDismiss()
+                onOpenStorageLocation()
+            },
+            onCopyReport = onCopyReport,
+            onShareReport = onShareReport,
+            onDismiss = { showGuidedFix = false }
+        )
     }
 }
 

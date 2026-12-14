@@ -1,0 +1,296 @@
+package com.revbackup.core
+
+import com.revbackup.core.archive.RevTarWire
+import com.revbackup.core.crypto.RevPasswordKeyring
+import com.revbackup.core.crypto.RevVaultCrypto
+import com.revbackup.core.engine.DataSyncFgsRuntimeLedger
+import com.revbackup.core.engine.TaskErrorPersistence
+import com.revbackup.core.model.AppEntry
+import com.revbackup.core.model.BackupRecord
+import com.revbackup.core.model.MultipleBackupStrategy
+import com.revbackup.core.model.PersistedTaskError
+import com.revbackup.core.store.RevMultipleBackupEngine
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.ByteArrayInputStream
+import java.io.File
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class RevV26ParityEnginesTest {
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    private fun sampleApp(versionCode: Long = 100L, versionName: String = "1.0.0") = AppEntry(
+        packageName = "com.example.demo",
+        label = "Demo App",
+        versionName = versionName,
+        versionCode = versionCode,
+        isSystem = false,
+        isSplitApk = false
+    )
+
+    private fun sampleBackup(
+        ref: String = "/vault/demo/2026-01-01",
+        createdAt: String = "2026-01-01T10:00:00Z",
+        versionCode: Long = 100L,
+        versionName: String = "1.0.0",
+        locked: Boolean = false,
+        pinned: Boolean = false
+    ) = BackupRecord(
+        ref = ref,
+        packageName = "com.example.demo",
+        label = "Demo App",
+        versionName = versionName,
+        versionCode = versionCode,
+        createdAt = createdAt,
+        sizeBytes = 1024L,
+        locked = locked,
+        pinned = pinned
+    )
+
+    @Test
+    fun multipleBackupEngine_decidePlacement_coversAllFiveStrategiesAndLockedProtection() {
+        val app = sampleApp(versionCode = 100L, versionName = "1.0.0")
+        val existing = listOf(sampleBackup(versionCode = 100L, versionName = "1.0.0"))
+
+        // First backup always creates new snapshot
+        val first = RevMultipleBackupEngine.decidePlacement(
+            MultipleBackupStrategy.SINGLE,
+            app,
+            emptyList(),
+            dataChangedSinceLatest = false
+        )
+        assertEquals(RevMultipleBackupEngine.BackupPlacementAction.CREATE_NEW_SNAPSHOT, first.action)
+
+        // SINGLE updates mutable latest in place
+        val singleMutable = RevMultipleBackupEngine.decidePlacement(
+            MultipleBackupStrategy.SINGLE,
+            app,
+            existing,
+            dataChangedSinceLatest = true
+        )
+        assertEquals(RevMultipleBackupEngine.BackupPlacementAction.UPDATE_LATEST_IN_PLACE, singleMutable.action)
+        assertEquals(existing.first().ref, singleMutable.replaceRef)
+
+        // SINGLE never overwrites locked snapshot
+        val lockedExisting = listOf(sampleBackup(locked = true))
+        val singleLocked = RevMultipleBackupEngine.decidePlacement(
+            MultipleBackupStrategy.SINGLE,
+            app,
+            lockedExisting,
+            dataChangedSinceLatest = false
+        )
+        assertEquals(RevMultipleBackupEngine.BackupPlacementAction.CREATE_NEW_SNAPSHOT, singleLocked.action)
+
+        // DATED always creates a new snapshot
+        val dated = RevMultipleBackupEngine.decidePlacement(
+            MultipleBackupStrategy.DATED,
+            app,
+            existing,
+            dataChangedSinceLatest = false
+        )
+        assertEquals(RevMultipleBackupEngine.BackupPlacementAction.CREATE_NEW_SNAPSHOT, dated.action)
+
+        // CONDITIONAL_APK: unchanged updates in place; version bump creates new
+        val apkSame = RevMultipleBackupEngine.decidePlacement(
+            MultipleBackupStrategy.CONDITIONAL_APK,
+            app,
+            existing,
+            dataChangedSinceLatest = true
+        )
+        assertEquals(RevMultipleBackupEngine.BackupPlacementAction.UPDATE_LATEST_IN_PLACE, apkSame.action)
+
+        val apkBumped = RevMultipleBackupEngine.decidePlacement(
+            MultipleBackupStrategy.CONDITIONAL_APK,
+            sampleApp(versionCode = 101L, versionName = "1.0.1"),
+            existing,
+            dataChangedSinceLatest = false
+        )
+        assertEquals(RevMultipleBackupEngine.BackupPlacementAction.CREATE_NEW_SNAPSHOT, apkBumped.action)
+
+        // CONDITIONAL_DATA: unchanged updates in place; changed creates new
+        val dataSame = RevMultipleBackupEngine.decidePlacement(
+            MultipleBackupStrategy.CONDITIONAL_DATA,
+            sampleApp(versionCode = 200L, versionName = "2.0.0"),
+            existing,
+            dataChangedSinceLatest = false
+        )
+        assertEquals(RevMultipleBackupEngine.BackupPlacementAction.UPDATE_LATEST_IN_PLACE, dataSame.action)
+
+        val dataChanged = RevMultipleBackupEngine.decidePlacement(
+            MultipleBackupStrategy.CONDITIONAL_DATA,
+            app,
+            existing,
+            dataChangedSinceLatest = true
+        )
+        assertEquals(RevMultipleBackupEngine.BackupPlacementAction.CREATE_NEW_SNAPSHOT, dataChanged.action)
+
+        // CONDITIONAL_APK_OR_DATA: neither -> update; either -> new
+        val neitherChanged = RevMultipleBackupEngine.decidePlacement(
+            MultipleBackupStrategy.CONDITIONAL_APK_OR_DATA,
+            app,
+            existing,
+            dataChangedSinceLatest = false
+        )
+        assertEquals(RevMultipleBackupEngine.BackupPlacementAction.UPDATE_LATEST_IN_PLACE, neitherChanged.action)
+
+        val eitherChanged = RevMultipleBackupEngine.decidePlacement(
+            MultipleBackupStrategy.CONDITIONAL_APK_OR_DATA,
+            app,
+            existing,
+            dataChangedSinceLatest = true
+        )
+        assertEquals(RevMultipleBackupEngine.BackupPlacementAction.CREATE_NEW_SNAPSHOT, eitherChanged.action)
+    }
+
+    @Test
+    fun passwordKeyring_dedupsCandidatesAndDecryptsWithHistoricalFallback() {
+        val candidates = RevPasswordKeyring.buildCandidates(
+            explicitPassphrase = "current-key",
+            activePassphrase = "current-key",
+            oldPasswords = listOf(" ", "old-key-2", "old-key-1", "old-key-2")
+        )
+        assertEquals(listOf("current-key", "old-key-2", "old-key-1"), candidates)
+
+        val plainFile = tempFolder.newFile("secret_payload.bin")
+        val encFile = tempFolder.newFile("secret_payload.bin.revenc")
+        val outFile = tempFolder.newFile("secret_payload_restored.bin")
+        val expectedBytes = "RevBackup v2.6 encrypted archive payload".repeat(120).toByteArray()
+        plainFile.writeBytes(expectedBytes)
+
+        // Encrypt with an older rotated password
+        RevVaultCrypto.encryptFile(plainFile, encFile, "old-key-1")
+
+        // Decrypt passing new active password + keyring history
+        val (matched, usedFallback) = RevPasswordKeyring.decryptFileWithFallback(
+            inputFile = encFile,
+            outputFile = outFile,
+            primaryPassphrase = "current-key",
+            oldPasswords = listOf("old-key-2", "old-key-1")
+        )
+        assertEquals("old-key-1", matched)
+        assertTrue("Expected fallback flag to be true", usedFallback)
+        assertArrayEquals(expectedBytes, outFile.readBytes())
+
+        // Streaming fallback should also match transparently
+        val streamResult = RevPasswordKeyring.openDecryptingStreamWithFallback(
+            file = encFile,
+            primaryPassphrase = "current-key",
+            oldPasswords = listOf("old-key-2", "old-key-1")
+        )
+        assertEquals("old-key-1", streamResult.matchedPassphrase)
+        assertTrue(streamResult.usedFallbackPassword)
+        val streamed = streamResult.stream.use { it.readBytes() }
+        assertArrayEquals(expectedBytes, streamed)
+    }
+
+    @Test
+    fun tarWire_gnuSparsePax01AndPax10_roundtripExtents() {
+        val mapStr = RevTarWire.encodeSparseMap(listOf(0L..4095L, 65536L..69631L))
+        assertEquals("0,4096,65536,4096", mapStr)
+
+        val pax01 = mapOf(
+            RevTarWire.PAX_GNU_SPARSE_MAJOR to "0".toByteArray(),
+            RevTarWire.PAX_GNU_SPARSE_MINOR to "1".toByteArray(),
+            RevTarWire.PAX_GNU_SPARSE_REALSIZE to "131072".toByteArray(),
+            RevTarWire.PAX_GNU_SPARSE_NAME to "databases/big.db".toByteArray(),
+            RevTarWire.PAX_GNU_SPARSE_MAP to mapStr.toByteArray()
+        )
+        val parsed01 = RevTarWire.parseSparsePax(pax01)
+        assertNotNull(parsed01)
+        assertEquals(131072L, parsed01!!.realSize)
+        assertEquals("databases/big.db", parsed01.realName)
+        assertEquals(2, parsed01.extents.size)
+        assertEquals(RevTarWire.SparseExtent(0L, 4096L), parsed01.extents[0])
+        assertEquals(RevTarWire.SparseExtent(65536L, 4096L), parsed01.extents[1])
+
+        // GNU PAX 1.0 inline 512-byte padded header
+        val pax10HeaderText = "2\n0\n4096\n65536\n8192\n"
+        val paddedBlock = ByteArray(RevTarWire.TAR_BLOCK).also { block ->
+            val raw = pax10HeaderText.toByteArray(Charsets.UTF_8)
+            System.arraycopy(raw, 0, block, 0, raw.size)
+        }
+        val (extents10, consumed) = RevTarWire.readPax10SparseHeader(ByteArrayInputStream(paddedBlock))
+        assertEquals(RevTarWire.TAR_BLOCK.toLong(), consumed)
+        assertEquals(2, extents10.size)
+        assertEquals(RevTarWire.SparseExtent(0L, 4096L), extents10[0])
+        assertEquals(RevTarWire.SparseExtent(65536L, 8192L), extents10[1])
+    }
+
+    @Test
+    fun dataSyncFgsLedger_tracksRolling24hWindowNearLimitAndExhaustion() {
+        val stateDir = tempFolder.newFolder("fgs_state")
+        val ledger = DataSyncFgsRuntimeLedger(stateDir)
+        val t0 = 1_700_000_000_000L
+        val hour = 60L * 60L * 1000L
+
+        // Old session > 24h ago should be pruned from quota
+        val oldId = ledger.startSession(nowMs = t0 - 30L * hour)
+        ledger.endSession(oldId, outcome = "completed", nowMs = t0 - 28L * hour)
+
+        // Recent 5.5h session within 24h window -> nearLimit = true, exhausted = false
+        val s1 = ledger.startSession(nowMs = t0 - 6L * hour)
+        ledger.endSession(s1, outcome = "timeout", nowMs = t0 - 30L * 60L * 1000L)
+
+        val statusNear = ledger.computeQuotaStatus(nowMs = t0)
+        assertEquals(5L * hour + 30L * 60L * 1000L, statusNear.usedMsInLast24h)
+        assertTrue("Expected nearLimit when <= 45m remaining", statusNear.nearLimit)
+        assertFalse("Should not be exhausted at 5.5h", statusNear.exhausted)
+        assertEquals(1, statusNear.timeoutCount24h)
+
+        // Add another 40 minutes -> exhausted
+        val s2 = ledger.startSession(nowMs = t0)
+        ledger.endSession(s2, outcome = "completed", nowMs = t0 + 40L * 60L * 1000L)
+        val statusExhausted = ledger.computeQuotaStatus(nowMs = t0 + 40L * 60L * 1000L)
+        assertTrue("Expected exhausted past 6h", statusExhausted.exhausted)
+        assertEquals(0L, statusExhausted.remainingMs)
+    }
+
+    @Test
+    fun taskErrorPersistence_roundtripAppendDismissAndClear() {
+        val stateDir = tempFolder.newFolder("errors_state")
+        val store = TaskErrorPersistence(stateDir)
+        assertTrue(store.readAll().isEmpty())
+
+        val e1 = PersistedTaskError(
+            id = "err-1",
+            timestampMs = 1000L,
+            opTitle = "Batch Backup",
+            opType = "backup",
+            item = "com.example.one",
+            errorMessage = "ENOSPC: Disk full",
+            summaryDetail = "1 failed"
+        )
+        val e2 = PersistedTaskError(
+            id = "err-2",
+            timestampMs = 2000L,
+            opTitle = "Restore",
+            opType = "restore",
+            item = "com.example.two",
+            errorMessage = "ERR_APK_DOWNGRADE"
+        )
+        store.append(e1)
+        store.append(e2)
+
+        val all = store.readAll()
+        assertEquals(2, all.size)
+        assertEquals("err-2", all[0].id)
+        assertEquals("err-1", all[1].id)
+        assertEquals("ENOSPC: Disk full", all[1].errorMessage)
+
+        store.removeById("err-2")
+        val remaining = store.readAll()
+        assertEquals(1, remaining.size)
+        assertEquals("err-1", remaining[0].id)
+
+        store.clearAll()
+        assertTrue(store.readAll().isEmpty())
+        assertFalse(File(stateDir, TaskErrorPersistence.FILE_NAME).exists())
+    }
+}

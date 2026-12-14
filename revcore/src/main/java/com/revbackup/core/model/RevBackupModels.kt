@@ -188,7 +188,11 @@ data class BackupRequest(
     val includeGlobs: List<String> = emptyList(),
     val excludeGlobs: List<String> = emptyList(),
     val maxSizeMb: Int = 0,
-    val profileId: String = ""
+    val profileId: String = "",
+    val multipleBackupStrategy: MultipleBackupStrategy? = null,
+    val backupCacheOverride: Boolean? = null,
+    val perPartSizeLimits: PerPartSizeLimits? = null,
+    val includeMagiskDenyList: Boolean = false
 )
 
 data class RestoreRequest(
@@ -203,7 +207,10 @@ data class RestoreRequest(
     val deepSpoof: Boolean = false,
     val asSystem: Boolean = false,
     val dataOnly: Boolean = false,
-    val cleanRestore: Boolean = false
+    val cleanRestore: Boolean = false,
+    val allowDowngrade: Boolean = false,
+    val inPlaceDowngrade: Boolean = false,
+    val includeMagiskDenyList: Boolean = false
 )
 
 data class OperationProgress(
@@ -423,7 +430,9 @@ data class ScheduleJob(
     val lastRunStatus: String = "",
     val lastBlockReason: String = "",
     val consecutiveFailures: Int = 0,
-    val nextRunAtMs: Long = 0L
+    val nextRunAtMs: Long = 0L,
+    val sortOrder: Int = 0,
+    val configId: String = ""
 )
 
 data class AuditLogEntry(
@@ -464,7 +473,15 @@ data class AppEngineConfig(
     val appExcludeGlobs: Map<String, List<String>> = emptyMap(),
     val appMaxSizeMb: Map<String, Int> = emptyMap(),
     val backupProfiles: List<BackupConfigProfile> = emptyList(),
-    val backupsDir: String = "/sdcard/RevBackup"
+    val backupsDir: String = "/sdcard/RevBackup",
+    val multipleBackupStrategy: MultipleBackupStrategy = MultipleBackupStrategy.DATED,
+    val maxBackupAgeDays: Int = 30,
+    val allowBatchApkDowngrades: Boolean = false,
+    val inPlaceApkDowngrades: Boolean = false,
+    val forcePlayStoreInstaller: Boolean = true,
+    val includeMagiskDenyList: Boolean = false,
+    val perPartSizeLimits: PerPartSizeLimits = PerPartSizeLimits(),
+    val appLabelConfigs: List<AppLabelConfig> = emptyList()
 )
 
 data class BackupDetailItemInfo(

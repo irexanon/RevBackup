@@ -104,7 +104,16 @@ fun SettingsScreen(
     onUpdateCallLogsSettings: (Int, Boolean, Boolean) -> Unit = { _, _, _ -> },
     onUpdateFolderSettings: (Boolean, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
     onDismissSusfsHint: () -> Unit = {},
-    onRestartApp: () -> Unit = {}
+    onRestartApp: () -> Unit = {},
+    onSetCompactStorageInfo: (Boolean) -> Unit = {},
+    onOpenSwipeActions: () -> Unit = {},
+    onOpenAppLabelConfigs: () -> Unit = {},
+    onOpenMultipleBackups: () -> Unit = {},
+    onOpenBackupSizeLimits: () -> Unit = {},
+    onOpenSpecialDataCatalog: () -> Unit = {},
+    onOpenEncryptionKeyring: () -> Unit = {},
+    onOpenDiagnosticLogs: () -> Unit = {},
+    onOpenLabsTools: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val vault = LocalVaultColors.current
@@ -278,7 +287,7 @@ fun SettingsScreen(
                     icon = Icons.Rounded.DarkMode,
                     iconBg = MaterialTheme.colorScheme.surfaceContainerHighest,
                     iconTint = MaterialTheme.colorScheme.onSurface,
-                    position = ConnectedGroupPosition.BOTTOM,
+                    position = ConnectedGroupPosition.MIDDLE,
                     trailing = {
                         RevBackupSwitch(
                             checked = uiPreferences.amoledBlack,
@@ -286,6 +295,31 @@ fun SettingsScreen(
                             modifier = Modifier.testTag("settings_amoled_switch")
                         )
                     }
+                )
+                ConnectedGroupItem(
+                    title = "Compact home storage bar",
+                    subtitle = "Use a compact single-line storage strip on Home",
+                    icon = Icons.Rounded.ViewStream,
+                    iconBg = MaterialTheme.colorScheme.secondaryContainer,
+                    iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    position = ConnectedGroupPosition.MIDDLE,
+                    trailing = {
+                        RevBackupSwitch(
+                            checked = uiPreferences.compactStorageInfo,
+                            onCheckedChange = onSetCompactStorageInfo,
+                            modifier = Modifier.testTag("settings_compact_storage_switch")
+                        )
+                    }
+                )
+                ConnectedGroupItem(
+                    title = "Swipe actions",
+                    subtitle = "Customize left & right swipe actions in Apps list",
+                    icon = Icons.Rounded.Swipe,
+                    iconBg = MaterialTheme.colorScheme.tertiaryContainer,
+                    iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                    position = ConnectedGroupPosition.BOTTOM,
+                    onClick = onOpenSwipeActions,
+                    modifier = Modifier.testTag("settings_swipe_actions")
                 )
             }
         }
@@ -399,9 +433,49 @@ fun SettingsScreen(
                     icon = Icons.Rounded.FolderOpen,
                     iconBg = MaterialTheme.colorScheme.tertiaryContainer,
                     iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
-                    position = ConnectedGroupPosition.BOTTOM,
+                    position = ConnectedGroupPosition.MIDDLE,
                     onClick = onOpenFolderSettings,
                     modifier = Modifier.testTag("settings_folder_backups")
+                )
+                ConnectedGroupItem(
+                    title = "App label configs",
+                    subtitle = "${config.appLabelConfigs.size} reusable label preset(s) for 1-tap & scheduled runs",
+                    icon = Icons.Rounded.Bookmarks,
+                    iconBg = MaterialTheme.colorScheme.primaryContainer,
+                    iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    position = ConnectedGroupPosition.MIDDLE,
+                    onClick = onOpenAppLabelConfigs,
+                    modifier = Modifier.testTag("settings_app_label_configs")
+                )
+                ConnectedGroupItem(
+                    title = "Multiple backups & cleanup",
+                    subtitle = "${config.multipleBackupStrategy.label} · Bulk cleanup & retention",
+                    icon = Icons.Rounded.Layers,
+                    iconBg = MaterialTheme.colorScheme.secondaryContainer,
+                    iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    position = ConnectedGroupPosition.MIDDLE,
+                    onClick = onOpenMultipleBackups,
+                    modifier = Modifier.testTag("settings_multiple_backups")
+                )
+                ConnectedGroupItem(
+                    title = "Backup size limits",
+                    subtitle = "Per-part MB caps for Data, External, Media & OBB",
+                    icon = Icons.Rounded.DataUsage,
+                    iconBg = vault.warningContainer,
+                    iconTint = vault.onWarningContainer,
+                    position = ConnectedGroupPosition.MIDDLE,
+                    onClick = onOpenBackupSizeLimits,
+                    modifier = Modifier.testTag("settings_backup_size_limits")
+                )
+                ConnectedGroupItem(
+                    title = "Special data & restore rules",
+                    subtitle = "Downgrades, Play Store spoof, Magisk DenyList & SSAID",
+                    icon = Icons.Rounded.Rule,
+                    iconBg = vault.verifiedContainer,
+                    iconTint = vault.onVerifiedContainer,
+                    position = ConnectedGroupPosition.BOTTOM,
+                    onClick = onOpenSpecialDataCatalog,
+                    modifier = Modifier.testTag("settings_special_data_catalog")
                 )
             }
         }
@@ -436,6 +510,16 @@ fun SettingsScreen(
                     position = ConnectedGroupPosition.MIDDLE,
                     onClick = onOpenEncryptionSettings,
                     modifier = Modifier.testTag("settings_encryption_strategy")
+                )
+                ConnectedGroupItem(
+                    title = "Encryption keyring & old passwords",
+                    subtitle = "Manage fallback decryption keys for older archives",
+                    icon = Icons.Rounded.VpnKey,
+                    iconBg = MaterialTheme.colorScheme.tertiaryContainer,
+                    iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                    position = ConnectedGroupPosition.MIDDLE,
+                    onClick = onOpenEncryptionKeyring,
+                    modifier = Modifier.testTag("settings_encryption_keyring")
                 )
                 ConnectedGroupItem(
                     title = "Manage space",
@@ -550,6 +634,26 @@ fun SettingsScreen(
                     position = ConnectedGroupPosition.MIDDLE,
                     onClick = onOpenActivityLog,
                     modifier = Modifier.testTag("settings_revlogger")
+                )
+                ConnectedGroupItem(
+                    title = "Diagnostic logs (SLog)",
+                    subtitle = "Live SLog console, TaskErrors.txt & 6h FGS quota ledger",
+                    icon = Icons.Rounded.Terminal,
+                    iconBg = MaterialTheme.colorScheme.primaryContainer,
+                    iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    position = ConnectedGroupPosition.MIDDLE,
+                    onClick = onOpenDiagnosticLogs,
+                    modifier = Modifier.testTag("settings_diagnostic_logs")
+                )
+                ConnectedGroupItem(
+                    title = "Labs & power tools",
+                    subtitle = "Delete GMS files, Package visibility, APK saver, Language & JSON",
+                    icon = Icons.Rounded.Science,
+                    iconBg = MaterialTheme.colorScheme.tertiaryContainer,
+                    iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                    position = ConnectedGroupPosition.MIDDLE,
+                    onClick = onOpenLabsTools,
+                    modifier = Modifier.testTag("settings_labs_tools")
                 )
                 ConnectedGroupItem(
                     title = "Advanced settings",

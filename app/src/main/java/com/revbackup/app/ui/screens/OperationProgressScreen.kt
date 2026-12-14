@@ -42,11 +42,13 @@ import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.Wifi
@@ -86,9 +88,14 @@ import com.revbackup.app.ui.components.ExpressiveShapeBadge
 import com.revbackup.core.engine.FriendlyErrorTranslator
 import com.revbackup.app.ui.components.VaultCard
 import com.revbackup.app.ui.theme.LocalVaultColors
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import com.revbackup.app.ui.theme.MonoFontFamily
+import com.revbackup.core.model.DiagnosticLogEntry
 import com.revbackup.core.model.OperationProgress
 import com.revbackup.core.model.OperationRunStatus
 import com.revbackup.core.model.PartOutcomeStatus
+import com.revbackup.core.model.PersistedTaskError
 import com.revbackup.core.api.RevFormatters
 
 /**
@@ -102,6 +109,10 @@ import com.revbackup.core.api.RevFormatters
 fun OperationProgressScreen(
     ops: List<OperationProgress>,
     failedBatchCount: Int = 0,
+    diagnosticLogs: List<DiagnosticLogEntry> = emptyList(),
+    persistedErrors: List<PersistedTaskError> = emptyList(),
+    onDismissPersistedError: (String) -> Unit = {},
+    onClearPersistedErrors: () -> Unit = {},
     onCancel: (String) -> Unit,
     onCancelAll: () -> Unit,
     onRetryFailed: () -> Unit = {},
@@ -109,6 +120,7 @@ fun OperationProgressScreen(
     onOpenLogs: () -> Unit
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val cs = MaterialTheme.colorScheme
     val vault = LocalVaultColors.current
     BackHandler { onDone() }
@@ -127,6 +139,7 @@ fun OperationProgressScreen(
     val allOk = ops.isNotEmpty() && !anyFailed && !anyWarnings
 
     var showDetailsDialog by remember { mutableStateOf(false) }
+    var showLiveSLog by remember { mutableStateOf(false) }
 
     val smsRoleLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -164,6 +177,18 @@ fun OperationProgressScreen(
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = { showLiveSLog = !showLiveSLog },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("op_toggle_live_slog")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Terminal,
+                            contentDescription = "Toggle live diagnostic console",
+                            tint = if (showLiveSLog) cs.primary else cs.onSurfaceVariant
+                        )
+                    }
                     IconButton(
                         onClick = { showDetailsDialog = true },
                         modifier = Modifier
@@ -509,6 +534,151 @@ fun OperationProgressScreen(
                                     tint = if (op.ok) cs.primary else cs.error,
                                     modifier = Modifier.size(18.dp)
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (showLiveSLog) {
+                item(key = "live_slog_panel") {
+                    val recentLogs = remember(diagnosticLogs) { diagnosticLogs.takeLast(14).reversed() }
+                    VaultCard(
+                        containerColor = cs.surfaceContainerHigh,
+                        contentPadding = PaddingValues(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("op_live_slog_card")
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "LIVE SLOG (${diagnosticLogs.size})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = cs.primary
+                                )
+                                TextButton(onClick = onOpenLogs) {
+                                    Text("Open full console")
+                                }
+                            }
+                            if (recentLogs.isEmpty()) {
+                                Text(
+                                    text = "Waiting for diagnostic log events…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant
+                                )
+                            } else {
+                                recentLogs.forEach { entry ->
+                                    Text(
+                                        text = "[${entry.level.take(1)}/${entry.category}] ${entry.message}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = MonoFontFamily,
+                                        color = if (entry.level.equals("ERROR", ignoreCase = true)) cs.error else cs.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (persistedErrors.isNotEmpty()) {
+                item(key = "persisted_task_errors") {
+                    VaultCard(
+                        containerColor = cs.errorContainer.copy(alpha = 0.72f),
+                        contentPadding = PaddingValues(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("op_task_errors_banner")
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = cs.onErrorContainer,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "TaskErrors.txt (${persistedErrors.size})",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = cs.onErrorContainer
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    IconButton(
+                                        onClick = {
+                                            val dump = persistedErrors.joinToString("\n") { e ->
+                                                "${e.timestampMs} [${e.opType}] ${e.item.ifBlank { e.opTitle }}: ${e.errorMessage}" +
+                                                    if (e.summaryDetail.isNotBlank()) " (${e.summaryDetail})" else ""
+                                            }
+                                            clipboard.setText(AnnotatedString(dump))
+                                        },
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.ContentCopy,
+                                            contentDescription = "Copy task errors",
+                                            tint = cs.onErrorContainer,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    TextButton(onClick = onClearPersistedErrors) {
+                                        Text("Clear", color = cs.onErrorContainer)
+                                    }
+                                }
+                            }
+                            persistedErrors.take(4).forEach { err ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${err.item.ifBlank { err.opTitle }} · ${err.opType}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = cs.onErrorContainer,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = err.errorMessage.ifBlank { err.summaryDetail },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = cs.onErrorContainer.copy(alpha = 0.9f),
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onDismissPersistedError(err.id) },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Close,
+                                            contentDescription = "Dismiss error",
+                                            tint = cs.onErrorContainer,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

@@ -81,6 +81,9 @@ class RunRestoreUseCase(
                 deepSpoof = request.deepSpoof,
                 asSystem = request.asSystem,
                 cleanRestore = request.cleanRestore,
+                allowDowngrade = request.allowDowngrade,
+                inPlaceDowngrade = request.inPlaceDowngrade,
+                includeMagiskDenyList = request.includeMagiskDenyList,
                 onProgress = onProgress
             )
         } else {
@@ -91,6 +94,8 @@ class RunRestoreUseCase(
                 selectedItems = request.items,
                 installer = installer,
                 silentBackend = daemonBackend,
+                allowDowngrade = request.allowDowngrade,
+                inPlaceDowngrade = request.inPlaceDowngrade,
                 onProgress = onProgress
             ).map { msg ->
                 val dt = System.currentTimeMillis() - t0

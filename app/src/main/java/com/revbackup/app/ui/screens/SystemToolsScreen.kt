@@ -154,7 +154,12 @@ fun SystemToolHostScreen(
     onMountSideloadedApk: (String, String, Boolean, String) -> Unit,
     onUnmountApp: (String) -> Unit,
     onSysMountMaintenance: (String) -> Unit,
-    loadWallpaperPreview: suspend () -> Bitmap? = { null }
+    loadWallpaperPreview: suspend () -> Bitmap? = { null },
+    wifiBatchNoticeDismissed: Boolean = false,
+    onDismissWifiBatchNotice: () -> Unit = {},
+    onGrantRcsAppOp: () -> Unit = {},
+    onOpenOfflineMessages: () -> Unit = {},
+    onOpenWallpaperViewer: (Bitmap?) -> Unit = {}
 ) {
     when (page) {
         SystemToolPage.SPECIAL -> SpecialDataScreen(
@@ -184,7 +189,12 @@ fun SystemToolHostScreen(
             },
             onStartRestore = onStartSpecialRestore,
             onDeleteBackup = onDeleteSpecialBackup,
-            onShareBackup = onShareSpecialBackup
+            onShareBackup = onShareSpecialBackup,
+            wifiBatchNoticeDismissed = wifiBatchNoticeDismissed,
+            onDismissWifiBatchNotice = onDismissWifiBatchNotice,
+            onGrantRcsAppOp = onGrantRcsAppOp,
+            onOpenOfflineMessages = onOpenOfflineMessages,
+            onOpenWallpaperViewer = onOpenWallpaperViewer
         )
         SystemToolPage.PATHS -> PathsExplorerScreen(
             initialTab = initialTab,
@@ -262,7 +272,12 @@ private fun SpecialDataScreen(
     onStartBackup: (List<String>, String, String, Boolean, Uri?) -> Unit,
     onStartRestore: (String, List<String>, String) -> Unit,
     onDeleteBackup: (String) -> Unit = {},
-    onShareBackup: (String) -> Unit = {}
+    onShareBackup: (String) -> Unit = {},
+    wifiBatchNoticeDismissed: Boolean = false,
+    onDismissWifiBatchNotice: () -> Unit = {},
+    onGrantRcsAppOp: () -> Unit = {},
+    onOpenOfflineMessages: () -> Unit = {},
+    onOpenWallpaperViewer: (Bitmap?) -> Unit = {}
 ) {
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
@@ -1409,6 +1424,7 @@ private fun SpecialDataScreen(
                 backups = scopedBackups,
                 messagePreviews = messagePreviews,
                 isLoadingPreviews = isLoadingPreviews,
+                isRooted = isRooted,
                 hasCloudConnected = hasCloudConnected,
                 onOpenCloudSetup = onOpenCloudSetup,
                 onBack = onBack,
@@ -1418,7 +1434,9 @@ private fun SpecialDataScreen(
                 onStartBackup = onStartBackup,
                 onStartRestore = onStartRestore,
                 onDeleteBackup = onDeleteBackup,
-                onShareBackup = onShareBackup
+                onShareBackup = onShareBackup,
+                onGrantRcsAppOp = onGrantRcsAppOp,
+                onOpenOfflineMessages = onOpenOfflineMessages
             )
             return
         }
@@ -1451,7 +1469,8 @@ private fun SpecialDataScreen(
                 onRefresh = onRefresh,
                 onStartBackup = onStartBackup,
                 onStartRestore = onStartRestore,
-                onDeleteBackup = onDeleteBackup
+                onDeleteBackup = onDeleteBackup,
+                onOpenWallpaperViewer = onOpenWallpaperViewer
             )
             return
         }
@@ -1461,6 +1480,8 @@ private fun SpecialDataScreen(
                 wifiNetworks = wifiNetworks,
                 isRooted = isRooted,
                 hasCloudConnected = hasCloudConnected,
+                wifiBatchNoticeDismissed = wifiBatchNoticeDismissed,
+                onDismissWifiBatchNotice = onDismissWifiBatchNotice,
                 onOpenCloudSetup = onOpenCloudSetup,
                 onBack = onBack,
                 onLoadWifiNetworks = onLoadWifiNetworks,

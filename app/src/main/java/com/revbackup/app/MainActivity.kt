@@ -75,7 +75,17 @@ private enum class ActiveSubScreen {
     SETTINGS_FOLDERS,
     SETTINGS_ENCRYPTION,
     SETTINGS_MANAGE_SPACE,
-    SETTINGS_HEALTH
+    SETTINGS_HEALTH,
+    SWIPE_ACTIONS,
+    OFFLINE_MESSAGES,
+    WALLPAPER_VIEWER,
+    ENCRYPTION_KEYRING,
+    MULTIPLE_BACKUPS,
+    SPECIAL_DATA_CATALOG,
+    BACKUP_SIZE_LIMITS,
+    APP_LABEL_CONFIGS,
+    DIAGNOSTIC_LOGS,
+    LABS_TOOLS
 }
 
 private enum class ShellLayer {
@@ -86,6 +96,14 @@ private enum class ShellLayer {
 }
 
 class MainActivity : ComponentActivity() {
+    private var pendingLaunchIntent by mutableStateOf<Intent?>(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        pendingLaunchIntent = intent
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         // Crash recorder: store the stack trace so the next launch can show it (and the user can copy it).
         val crashFile = java.io.File(filesDir, "last_crash.txt")
@@ -101,6 +119,7 @@ class MainActivity : ComponentActivity() {
             previous?.uncaughtException(t, e)
         }
         super.onCreate(savedInstanceState)
+        pendingLaunchIntent = intent
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
@@ -158,15 +177,24 @@ class MainActivity : ComponentActivity() {
                 dynamicColor = uiPrefs.dynamicColor,
                 amoledBlack = uiPrefs.amoledBlack
             ) {
-                RevBackupAppShell(vm = vm)
+                RevBackupAppShell(
+                    vm = vm,
+                    launchIntent = pendingLaunchIntent,
+                    onConsumeLaunchIntent = { pendingLaunchIntent = null }
+                )
             }
         }
     }
 }
 
 @Composable
-private fun RevBackupAppShell(vm: RevBackupViewModel) {
+private fun RevBackupAppShell(
+    vm: RevBackupViewModel,
+    launchIntent: Intent? = null,
+    onConsumeLaunchIntent: () -> Unit = {}
+) {
     val context = LocalContext.current
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val overview by vm.overview.collectAsStateWithLifecycle()
     val activeOps by vm.activeOps.collectAsStateWithLifecycle()
@@ -182,6 +210,9 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
     val shizukuStatus by vm.shizukuStatus.collectAsStateWithLifecycle()
     val healthReport by vm.healthReport.collectAsStateWithLifecycle()
     val isScanningHealth by vm.isScanningHealth.collectAsStateWithLifecycle()
+    val diagnosticLogs by vm.diagnosticLogs.collectAsStateWithLifecycle()
+    val persistedTaskErrors by vm.persistedTaskErrors.collectAsStateWithLifecycle()
+    var inspectedWallpaperBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     // Navigation state is saveable so returning from a system settings screen (battery,
@@ -431,6 +462,30 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
             ?: automateState.auditLogs.firstOrNull { it.status == "ok" }?.timestamp
     }
 
+    LaunchedEffect(launchIntent) {
+        val intent = launchIntent ?: return@LaunchedEffect
+        val openProgress = intent.getBooleanExtra(ShortcutsActivity.EXTRA_OPEN_PROGRESS, false)
+        val shortcutAction = intent.getStringExtra(ShortcutsActivity.EXTRA_SHORTCUT_ACTION).orEmpty()
+        if (openProgress) {
+            showSplash = false
+            vm.openOperationProgressOverlay()
+            onConsumeLaunchIntent()
+        } else if (shortcutAction.isNotBlank()) {
+            showSplash = false
+            when (shortcutAction) {
+                "backup_all" -> handleHomeDestination(HomeDestination.BACKUP_ALL_APPS)
+                "backup_unbacked" -> handleHomeDestination(HomeDestination.APPS_UNBACKED)
+                "restore_apps" -> handleHomeDestination(HomeDestination.RESTORE_ALL_DEVICE)
+                "messages" -> handleHomeDestination(HomeDestination.SPECIAL_MESSAGES)
+                "folders" -> handleHomeDestination(HomeDestination.PATHS)
+                "search" -> handleHomeDestination(HomeDestination.GLOBAL_SEARCH)
+                "diagnostics" -> navigate(ActiveSubScreen.DIAGNOSTIC_LOGS)
+                else -> Unit
+            }
+            onConsumeLaunchIntent()
+        }
+    }
+
     if (showSplash) {
         SplashScreen(onFinished = { showSplash = false })
         return
@@ -502,6 +557,10 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                             OperationProgressScreen(
                                 ops = activeOps,
                                 failedBatchCount = lastFailedBatchApps.size,
+                                diagnosticLogs = diagnosticLogs,
+                                persistedErrors = persistedTaskErrors,
+                                onDismissPersistedError = vm::dismissPersistedTaskError,
+                                onClearPersistedErrors = vm::clearPersistedTaskErrors,
                                 onCancel = vm::cancelOperation,
                                 onCancelAll = vm::cancelAllOperations,
                                 onRetryFailed = vm::retryLastFailedBatch,
@@ -511,7 +570,7 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                                 },
                                 onOpenLogs = {
                                     vm.closeOperationProgressOverlay()
-                                    navigate(ActiveSubScreen.ACTIVITY_LOG)
+                                    navigate(ActiveSubScreen.DIAGNOSTIC_LOGS)
                                 }
                             )
                         }
@@ -674,7 +733,27 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                             onMountApp = vm::mountInstalledApp,
                             onSetAppTags = vm::setAppTags,
                             onSelectAppsByTag = vm::selectAppsByTag,
-                            onInstallApkBundle = vm::installApkBundleUri
+                            onInstallApkBundle = vm::installApkBundleUri,
+                            leftSwipeActions = uiPrefs.leftSwipeActions,
+                            rightSwipeActions = uiPrefs.rightSwipeActions,
+                            onOpenSwipeActionsEditor = { navigate(ActiveSubScreen.SWIPE_ACTIONS) },
+                            onQuickSwipeBackup = { app ->
+                                vm.startSingleBackup(
+                                    app,
+                                    com.revbackup.core.model.BackupRequest(
+                                        packageName = app.packageName,
+                                        userId = app.userId,
+                                        items = if (overview.isRooted) {
+                                            setOf(
+                                                com.revbackup.core.model.BackupItemType.APK,
+                                                com.revbackup.core.model.BackupItemType.DATA
+                                            )
+                                        } else {
+                                            setOf(com.revbackup.core.model.BackupItemType.APK)
+                                        }
+                                    )
+                                )
+                            }
                         )
                         ActiveSubScreen.APPS_QUICK_ACTIONS -> AppsQuickActionsScreen(
                             isRooted = overview.isRooted,
@@ -769,7 +848,15 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                                 onMountSideloadedApk = vm::mountSideloadedApk,
                                 onUnmountApp = vm::unmountApp,
                                 onSysMountMaintenance = vm::runSysMountMaintenance,
-                                loadWallpaperPreview = vm::loadWallpaperPreview
+                                loadWallpaperPreview = vm::loadWallpaperPreview,
+                                wifiBatchNoticeDismissed = uiPrefs.wifiBatchNoticeDismissed,
+                                onDismissWifiBatchNotice = vm::dismissWifiBatchNotice,
+                                onGrantRcsAppOp = vm::grantReadRestrictedMessagesAppOp,
+                                onOpenOfflineMessages = { navigate(ActiveSubScreen.OFFLINE_MESSAGES) },
+                                onOpenWallpaperViewer = { bmp ->
+                                    inspectedWallpaperBitmap = bmp
+                                    navigate(ActiveSubScreen.WALLPAPER_VIEWER)
+                                }
                             )
                         }
                         ActiveSubScreen.MIGRATE -> {
@@ -986,6 +1073,114 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
                                     else -> Unit
                                 }
                             },
+                            onCopyReport = {
+                                healthReport?.let { rep ->
+                                    clipboard.setText(androidx.compose.ui.text.AnnotatedString(vm.buildShareableHealthReport(rep)))
+                                    vm.emitMessage("Health report copied to clipboard")
+                                }
+                            },
+                            onShareReport = {
+                                healthReport?.let { rep ->
+                                    val text = vm.buildShareableHealthReport(rep)
+                                    val send = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_SUBJECT, "RevBackup Health Report")
+                                        putExtra(Intent.EXTRA_TEXT, text)
+                                    }
+                                    runCatching { context.startActivity(Intent.createChooser(send, "Share diagnostic report")) }
+                                }
+                            },
+                            onOpenStorageLocation = { navigate(ActiveSubScreen.STORAGE_LOCATION) },
+                            onBack = { popSub() }
+                        )
+                        ActiveSubScreen.SWIPE_ACTIONS -> SwipeActionsEditorScreen(
+                            leftActions = uiPrefs.leftSwipeActions,
+                            rightActions = uiPrefs.rightSwipeActions,
+                            onSave = { left, right ->
+                                vm.setSwipeActions(left, right)
+                                popSub()
+                            },
+                            onBack = { popSub() }
+                        )
+                        ActiveSubScreen.OFFLINE_MESSAGES -> OfflineMessagesViewerScreen(
+                            specialBackups = systemState.specialBackups,
+                            threads = automateState.offlineMessageThreads,
+                            messagesByThread = automateState.offlineMessagesByThread,
+                            isLoading = automateState.offlineMessagesLoading,
+                            error = automateState.offlineMessagesError,
+                            onLoadBackup = vm::loadOfflineMessagesFromBackup,
+                            onBack = { popSub() }
+                        )
+                        ActiveSubScreen.WALLPAPER_VIEWER -> WallpaperViewerScreen(
+                            bitmap = inspectedWallpaperBitmap,
+                            title = "Wallpaper Preview",
+                            onBack = { popSub() }
+                        )
+                        ActiveSubScreen.ENCRYPTION_KEYRING -> EncryptionKeyringScreen(
+                            globalPassSet = automateState.globalPassSet,
+                            oldPasswords = automateState.oldPasswords,
+                            config = automateState.config,
+                            onSetGlobalPassphrase = vm::setGlobalPassphrase,
+                            onAddOldPassword = vm::addOldPassword,
+                            onRemoveOldPassword = vm::removeOldPassword,
+                            onClearOldPasswords = vm::clearOldPasswords,
+                            onUpdateConfig = vm::updateEngineConfig,
+                            onBack = { popSub() }
+                        )
+                        ActiveSubScreen.MULTIPLE_BACKUPS -> MultipleBackupsStrategyScreen(
+                            config = automateState.config,
+                            totalBackupsCount = appsState.backups.size,
+                            onUpdateConfig = vm::updateEngineConfig,
+                            onBulkDelete = vm::bulkDeleteBackups,
+                            onBack = { popSub() }
+                        )
+                        ActiveSubScreen.SPECIAL_DATA_CATALOG -> SpecialDataCatalogScreen(
+                            config = automateState.config,
+                            isRooted = overview.isRooted,
+                            onUpdateConfig = vm::updateEngineConfig,
+                            onBack = { popSub() }
+                        )
+                        ActiveSubScreen.BACKUP_SIZE_LIMITS -> BackupSizeLimitsScreen(
+                            limits = automateState.config.perPartSizeLimits,
+                            onSaveLimits = { lim ->
+                                vm.updateEngineConfig { it.copy(perPartSizeLimits = lim) }
+                                popSub()
+                            },
+                            onBack = { popSub() }
+                        )
+                        ActiveSubScreen.APP_LABEL_CONFIGS -> AppLabelConfigsScreen(
+                            configs = automateState.config.appLabelConfigs,
+                            availableLabels = uiPrefs.appTags.values.flatten().distinct().sorted(),
+                            isRooted = overview.isRooted,
+                            onSaveConfig = vm::saveAppLabelConfig,
+                            onDeleteConfig = vm::deleteAppLabelConfig,
+                            onRunConfig = vm::runAppLabelConfig,
+                            onBack = { popSub() }
+                        )
+                        ActiveSubScreen.DIAGNOSTIC_LOGS -> DiagnosticLogsScreen(
+                            logs = diagnosticLogs,
+                            fgsQuota = automateState.fgsQuota,
+                            persistedErrors = persistedTaskErrors,
+                            onClearLogs = vm::clearDiagnosticLogs,
+                            onExportLogs = vm::exportDiagnosticLogsForShare,
+                            onDismissTaskError = vm::dismissPersistedTaskError,
+                            onClearTaskErrors = vm::clearPersistedTaskErrors,
+                            onBack = { popSub() }
+                        )
+                        ActiveSubScreen.LABS_TOOLS -> LabsToolsScreen(
+                            isRooted = overview.isRooted,
+                            apps = appsState.apps,
+                            savedApks = automateState.savedApks,
+                            visibilityReport = automateState.packageVisibilityReport,
+                            currentLanguageTag = uiPrefs.appLanguageTag,
+                            onRunVisibilityCheck = vm::runRawPackageVisibilityDiagnostic,
+                            onDeleteGmsForApps = vm::deleteGmsFilesForApps,
+                            onSaveApkBundle = vm::saveImportedApkBundle,
+                            onInstallApkUri = vm::installApkBundleUri,
+                            onDeleteSavedApk = vm::deleteSavedApk,
+                            onExportSettingsJson = vm::exportPortableSettingsJson,
+                            onImportSettingsJson = vm::importPortableSettingsJson,
+                            onSetLanguageTag = vm::setAppLanguageTag,
                             onBack = { popSub() }
                         )
                             }
@@ -1012,7 +1207,7 @@ private fun RevBackupAppShell(vm: RevBackupViewModel) {
 
             ShellLayer.MAIN_TABS -> {
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                    val useRail = maxWidth >= 680.dp
+                    val useRail = maxWidth >= 600.dp
 
                     Scaffold(
                         containerColor = MaterialTheme.colorScheme.background,
@@ -1119,7 +1314,8 @@ when (tab) {
                                                         onCancelOp = vm::cancelOperation,
                                                         onDismissOp = vm::dismissCompletedOp,
                                                         onInspectProgress = vm::openOperationProgressOverlay,
-                                                        onVerifyAllBackups = vm::startVerifyAllBackups
+                                                        onVerifyAllBackups = vm::startVerifyAllBackups,
+                                                        compactStorageInfo = uiPrefs.compactStorageInfo
                                                     )
                                                     1 -> CloudScreen(
                                                         state = cloudState,
@@ -1168,12 +1364,14 @@ when (tab) {
                                                         destinations = cloudState.destinations,
                                                         installedApps = appsState.apps,
                                                         appTags = uiPrefs.appTags,
+                                                        appLabelConfigs = automateState.config.appLabelConfigs,
                                                         users = overview.users,
                                                         isRooted = overview.isRooted,
                                                         config = automateState.config,
                                                         onSave = vm::saveSchedule,
                                                         onDelete = vm::deleteSchedule,
                                                         onRunNow = vm::runScheduleNow,
+                                                        onReorderSchedules = vm::reorderSchedules,
                                                         onOpenCloud = { currentTab = 1 },
                                                         onTriggerTick = vm::triggerSchedulerTick
                                                     )
@@ -1252,7 +1450,16 @@ when (tab) {
                                                                 launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
                                                                 context.startActivity(launch)
                                                             }
-                                                        }
+                                                        },
+                                                        onSetCompactStorageInfo = vm::setCompactStorageInfo,
+                                                        onOpenSwipeActions = { navigate(ActiveSubScreen.SWIPE_ACTIONS) },
+                                                        onOpenAppLabelConfigs = { navigate(ActiveSubScreen.APP_LABEL_CONFIGS) },
+                                                        onOpenMultipleBackups = { navigate(ActiveSubScreen.MULTIPLE_BACKUPS) },
+                                                        onOpenBackupSizeLimits = { navigate(ActiveSubScreen.BACKUP_SIZE_LIMITS) },
+                                                        onOpenSpecialDataCatalog = { navigate(ActiveSubScreen.SPECIAL_DATA_CATALOG) },
+                                                        onOpenEncryptionKeyring = { navigate(ActiveSubScreen.ENCRYPTION_KEYRING) },
+                                                        onOpenDiagnosticLogs = { navigate(ActiveSubScreen.DIAGNOSTIC_LOGS) },
+                                                        onOpenLabsTools = { navigate(ActiveSubScreen.LABS_TOOLS) }
                                                     )
                                                 }
 }
