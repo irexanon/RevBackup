@@ -229,6 +229,9 @@ internal class RevSystemCoordinator(
     override suspend fun collectRawPackageVisibility(): RevResult<RawPackageVisibilityReport> =
         RevResult.catching { labsEngine.collectRawPackageVisibility() }
 
+    override suspend fun scanLocalAppBackupsDiagnostic(): RevResult<String> =
+        RevResult.catching { labsEngine.scanLocalAppBackupsDiagnostic() }
+
     override suspend fun grantReadRestrictedMessagesAppOp(): RevResult<String> = RevResult.catching {
         val shizuku = ShizukuBridge.probeStatus(store.context)
         val backend = when {

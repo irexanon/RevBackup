@@ -320,7 +320,14 @@ class RevVaultStore(val env: EngineEnvironment) {
                 forcePlayStoreInstaller = o.optBoolean("force_play_store_installer", true),
                 includeMagiskDenyList = o.optBoolean("include_magisk_denylist", false),
                 perPartSizeLimits = perPartLimits,
-                appLabelConfigs = labelConfigsList
+                appLabelConfigs = labelConfigsList,
+                runtimePermissionsRestoreMode = o.optString("runtime_permissions_restore_mode", "backed_up"),
+                restoreSpecialDataDefault = o.optBoolean("restore_special_data_default", true),
+                encryptionPasswordStrategy = o.optString("encryption_password_strategy", "standard"),
+                testPdras = o.optBoolean("test_pdras", false),
+                extraLogging = o.optBoolean("extra_logging", false),
+                skipSpaceChecks = o.optBoolean("skip_space_checks", false),
+                extendScheduleDataSyncTimeout = o.optBoolean("extend_datasync_timeout", false)
             )
         }.getOrDefault(AppEngineConfig(backupsDir = backupsRoot.absolutePath))
     }
@@ -387,6 +394,13 @@ class RevVaultStore(val env: EngineEnvironment) {
             put("in_place_apk_downgrades", cfg.inPlaceApkDowngrades)
             put("force_play_store_installer", cfg.forcePlayStoreInstaller)
             put("include_magisk_denylist", cfg.includeMagiskDenyList)
+            put("runtime_permissions_restore_mode", cfg.runtimePermissionsRestoreMode)
+            put("restore_special_data_default", cfg.restoreSpecialDataDefault)
+            put("encryption_password_strategy", cfg.encryptionPasswordStrategy)
+            put("test_pdras", cfg.testPdras)
+            put("extra_logging", cfg.extraLogging)
+            put("skip_space_checks", cfg.skipSpaceChecks)
+            put("extend_datasync_timeout", cfg.extendScheduleDataSyncTimeout)
             put("per_part_size_limits", JSONObject().apply {
                 put("data_mb", cfg.perPartSizeLimits.dataMb)
                 put("external_mb", cfg.perPartSizeLimits.externalMb)
@@ -740,6 +754,15 @@ class RevVaultStore(val env: EngineEnvironment) {
 
     fun checkFreeSpaceBytes(requiredBytes: Long, minReserveBytes: Long = 32L * 1024L * 1024L): Result<Long> {
         val (freeBytes, _) = getStorageStats()
+        val skipSpace = runCatching {
+            if (configFile.exists()) {
+                val o = JSONObject(configFile.readText())
+                o.optBoolean("skip_space_checks", false) || !o.optBoolean("space_preflight", true)
+            } else false
+        }.getOrDefault(false)
+        if (skipSpace) {
+            return Result.success(freeBytes)
+        }
         if (freeBytes <= 0L) return Result.success(freeBytes)
         val needed = requiredBytes.coerceAtLeast(0L) + minReserveBytes
         return if (freeBytes < needed) {

@@ -113,7 +113,8 @@ fun SettingsScreen(
     onOpenSpecialDataCatalog: () -> Unit = {},
     onOpenEncryptionKeyring: () -> Unit = {},
     onOpenDiagnosticLogs: () -> Unit = {},
-    onOpenLabsTools: () -> Unit = {}
+    onOpenLabsTools: () -> Unit = {},
+    onOpenLanguageSettings: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val vault = LocalVaultColors.current
@@ -177,7 +178,7 @@ fun SettingsScreen(
         // 1. Appearance (connected M3E section + 5-theme selector)
         item {
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                SettingsGroupHeader("Appearance")
+                SettingsGroupHeader("Appearance and language")
 
                 // 5-Theme Expressive Swatch Strip
                 LazyRow(
@@ -295,6 +296,16 @@ fun SettingsScreen(
                             modifier = Modifier.testTag("settings_amoled_switch")
                         )
                     }
+                )
+                ConnectedGroupItem(
+                    title = "Language",
+                    subtitle = displayLanguageName(uiPreferences.appLanguageTag),
+                    icon = Icons.Rounded.Translate,
+                    iconBg = MaterialTheme.colorScheme.tertiaryContainer,
+                    iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                    position = ConnectedGroupPosition.MIDDLE,
+                    onClick = onOpenLanguageSettings,
+                    modifier = Modifier.testTag("settings_language")
                 )
                 ConnectedGroupItem(
                     title = "Compact home storage bar",
@@ -646,8 +657,8 @@ fun SettingsScreen(
                     modifier = Modifier.testTag("settings_diagnostic_logs")
                 )
                 ConnectedGroupItem(
-                    title = "Labs & power tools",
-                    subtitle = "Delete GMS files, Package visibility, APK saver, Language & JSON",
+                    title = "Rev Labs",
+                    subtitle = "Test PDRAs, Extra logging, GMS cleanup, Visibility & Local scan",
                     icon = Icons.Rounded.Science,
                     iconBg = MaterialTheme.colorScheme.tertiaryContainer,
                     iconTint = MaterialTheme.colorScheme.onTertiaryContainer,

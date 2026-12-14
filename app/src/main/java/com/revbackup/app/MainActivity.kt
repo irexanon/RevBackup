@@ -85,7 +85,10 @@ private enum class ActiveSubScreen {
     BACKUP_SIZE_LIMITS,
     APP_LABEL_CONFIGS,
     DIAGNOSTIC_LOGS,
-    LABS_TOOLS
+    LABS_TOOLS,
+    SETTINGS_LANGUAGE,
+    MANAGE_APP_LABELS,
+    BLACKLIST_SETTINGS
 }
 
 private enum class ShellLayer {
@@ -244,7 +247,7 @@ private fun RevBackupAppShell(
     fun handleHomeDestination(dest: HomeDestination) {
         when (dest) {
             HomeDestination.APPS -> {
-                vm.updateAppFilter(AppFilter.USER)
+                vm.updateAppFilter(if (uiPrefs.showSystemAppsByDefault) AppFilter.ALL else AppFilter.USER)
                 vm.enterAppsMode(AppsScreenMode.LOCAL_APPS, openSearch = false)
                 navigate(ActiveSubScreen.APPS)
             }
@@ -430,8 +433,14 @@ private fun RevBackupAppShell(
         val file = shareableBackupFile ?: return@LaunchedEffect
         runCatching {
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val mime = when (file.extension.lowercase()) {
+                "apk" -> "application/vnd.android.package-archive"
+                "json" -> "application/json"
+                "txt" -> "text/plain"
+                else -> "application/zip"
+            }
             val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "application/zip"
+                type = mime
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
@@ -737,6 +746,10 @@ private fun RevBackupAppShell(
                             onInstallApkBundle = vm::installApkBundleUri,
                             leftSwipeActions = uiPrefs.leftSwipeActions,
                             rightSwipeActions = uiPrefs.rightSwipeActions,
+                            customLabels = uiPrefs.customLabels,
+                            onManageAppProcess = vm::manageAppProcess,
+                            onShareAppApk = vm::shareInstalledApk,
+                            onOpenManageLabels = { navigate(ActiveSubScreen.MANAGE_APP_LABELS) },
                             onOpenSwipeActionsEditor = { navigate(ActiveSubScreen.SWIPE_ACTIONS) },
                             onQuickSwipeBackup = { app ->
                                 vm.startSingleBackup(
@@ -991,6 +1004,18 @@ private fun RevBackupAppShell(
                             overview = overview,
                             config = automateState.config,
                             presets = uiPrefs.backupPresets,
+                            showSystemApps = uiPrefs.showSystemAppsByDefault,
+                            leftSwipeActions = uiPrefs.leftSwipeActions,
+                            rightSwipeActions = uiPrefs.rightSwipeActions,
+                            onSetShowSystemApps = vm::setShowSystemAppsByDefault,
+                            onOpenSwipeActions = { navigate(ActiveSubScreen.SWIPE_ACTIONS) },
+                            onOpenManageLabels = { navigate(ActiveSubScreen.MANAGE_APP_LABELS) },
+                            onOpenCustomConfigs = { navigate(ActiveSubScreen.APP_LABEL_CONFIGS) },
+                            onOpenBlacklist = { navigate(ActiveSubScreen.BLACKLIST_SETTINGS) },
+                            onOpenMultipleBackups = { navigate(ActiveSubScreen.MULTIPLE_BACKUPS) },
+                            onOpenEncryption = { navigate(ActiveSubScreen.SETTINGS_ENCRYPTION) },
+                            onOpenRestoreSpecialData = { navigate(ActiveSubScreen.SPECIAL_DATA_CATALOG) },
+                            onOpenSizeLimits = { navigate(ActiveSubScreen.BACKUP_SIZE_LIMITS) },
                             onUpdateConfig = vm::updateEngineConfig,
                             onSavePreset = vm::saveBackupPreset,
                             onDeletePreset = vm::deleteBackupPreset,
@@ -1032,6 +1057,7 @@ private fun RevBackupAppShell(
                             onUpdateConfig = vm::updateEngineConfig,
                             onSetGlobalPassphrase = vm::setGlobalPassphrase,
                             onGenerateKeypair = vm::generateKeypair,
+                            onOpenKeyring = { navigate(ActiveSubScreen.ENCRYPTION_KEYRING) },
                             onBack = { popSub() }
                         )
                         ActiveSubScreen.SETTINGS_MANAGE_SPACE -> {
@@ -1190,18 +1216,40 @@ private fun RevBackupAppShell(
                         )
                         ActiveSubScreen.LABS_TOOLS -> LabsToolsScreen(
                             isRooted = overview.isRooted,
+                            config = automateState.config,
                             apps = appsState.apps,
                             savedApks = automateState.savedApks,
                             visibilityReport = automateState.packageVisibilityReport,
-                            currentLanguageTag = uiPrefs.appLanguageTag,
+                            localScanReport = automateState.localBackupScanReport,
+                            onUpdateConfig = vm::updateEngineConfig,
                             onRunVisibilityCheck = vm::runRawPackageVisibilityDiagnostic,
+                            onScanLocalBackups = vm::runScanLocalAppBackups,
+                            onClearLocalScanReport = vm::clearLocalBackupScanReport,
                             onDeleteGmsForApps = vm::deleteGmsFilesForApps,
                             onSaveApkBundle = vm::saveImportedApkBundle,
                             onInstallApkUri = vm::installApkBundleUri,
                             onDeleteSavedApk = vm::deleteSavedApk,
                             onExportSettingsJson = vm::exportPortableSettingsJson,
                             onImportSettingsJson = vm::importPortableSettingsJson,
-                            onSetLanguageTag = vm::setAppLanguageTag,
+                            onBack = { popSub() }
+                        )
+                        ActiveSubScreen.SETTINGS_LANGUAGE -> LanguageSettingsScreen(
+                            currentLanguageTag = uiPrefs.appLanguageTag,
+                            onSelectLanguage = vm::setAppLanguageTag,
+                            onBack = { popSub() }
+                        )
+                        ActiveSubScreen.MANAGE_APP_LABELS -> ManageAppLabelsScreen(
+                            customLabels = uiPrefs.customLabels,
+                            appTags = uiPrefs.appTags,
+                            onSaveLabel = vm::saveCustomLabel,
+                            onDeleteLabel = vm::deleteCustomLabel,
+                            onDeleteAllLabels = vm::clearAllCustomLabels,
+                            onBack = { popSub() }
+                        )
+                        ActiveSubScreen.BLACKLIST_SETTINGS -> BlacklistSettingsScreen(
+                            apps = appsState.apps,
+                            excludedPackages = automateState.config.excludedPackages,
+                            onToggleExcluded = vm::toggleExcludeApp,
                             onBack = { popSub() }
                         )
                             }
@@ -1494,7 +1542,8 @@ when (tab) {
                                                         onOpenSpecialDataCatalog = { navigate(ActiveSubScreen.SPECIAL_DATA_CATALOG) },
                                                         onOpenEncryptionKeyring = { navigate(ActiveSubScreen.ENCRYPTION_KEYRING) },
                                                         onOpenDiagnosticLogs = { navigate(ActiveSubScreen.DIAGNOSTIC_LOGS) },
-                                                        onOpenLabsTools = { navigate(ActiveSubScreen.LABS_TOOLS) }
+                                                        onOpenLabsTools = { navigate(ActiveSubScreen.LABS_TOOLS) },
+                                                        onOpenLanguageSettings = { navigate(ActiveSubScreen.SETTINGS_LANGUAGE) }
                                                     )
                                                 }
 }

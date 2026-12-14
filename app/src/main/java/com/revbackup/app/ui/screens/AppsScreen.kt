@@ -40,6 +40,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
@@ -60,6 +61,7 @@ import com.revbackup.app.ui.viewmodel.AppsScreenMode
 import com.revbackup.app.ui.viewmodel.AppsUiState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import com.revbackup.app.data.preferences.AppSwipeAction
+import com.revbackup.app.data.preferences.CustomAppLabel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -105,6 +107,10 @@ fun AppsScreen(
     onInstallApkBundle: (Uri) -> Unit = {},
     leftSwipeActions: List<AppSwipeAction> = listOf(AppSwipeAction.BACKUP, AppSwipeAction.LABELS),
     rightSwipeActions: List<AppSwipeAction> = listOf(AppSwipeAction.RESTORE, AppSwipeAction.FAVORITE),
+    customLabels: List<CustomAppLabel> = emptyList(),
+    onManageAppProcess: (String, String) -> Unit = { _, _ -> },
+    onShareAppApk: (String) -> Unit = {},
+    onOpenManageLabels: () -> Unit = {},
     onOpenSwipeActionsEditor: () -> Unit = {},
     onQuickSwipeBackup: (AppEntry) -> Unit = {}
 ) {
@@ -170,7 +176,7 @@ fun AppsScreen(
             ) {
                 LazyColumn(
                     contentPadding = PaddingValues(vertical = 12.dp, horizontal = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     item {
                         Text(
@@ -714,6 +720,47 @@ fun AppsScreen(
                                                 onInspectApp(app)
                                             }
                                         }
+                                        AppSwipeAction.ENABLE_DISABLE -> {
+                                            onManageAppProcess(app.packageName, if (app.isEnabled) "freeze" else "unfreeze")
+                                        }
+                                        AppSwipeAction.FORCE_STOP -> onManageAppProcess(app.packageName, "force_stop")
+                                        AppSwipeAction.CLEAR_DATA -> onManageAppProcess(app.packageName, "clear_data")
+                                        AppSwipeAction.UNINSTALL -> {
+                                            runCatching {
+                                                val i = android.content.Intent(
+                                                    android.content.Intent.ACTION_DELETE,
+                                                    android.net.Uri.parse("package:${app.packageName}")
+                                                ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                appContext.startActivity(i)
+                                            }
+                                        }
+                                        AppSwipeAction.PLAY_STORE -> {
+                                            runCatching {
+                                                val i = android.content.Intent(
+                                                    android.content.Intent.ACTION_VIEW,
+                                                    android.net.Uri.parse("market://details?id=${app.packageName}")
+                                                ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                appContext.startActivity(i)
+                                            }.onFailure {
+                                                runCatching {
+                                                    val web = android.content.Intent(
+                                                        android.content.Intent.ACTION_VIEW,
+                                                        android.net.Uri.parse("https://play.google.com/store/apps/details?id=${app.packageName}")
+                                                    ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    appContext.startActivity(web)
+                                                }
+                                            }
+                                        }
+                                        AppSwipeAction.APP_INFO -> {
+                                            runCatching {
+                                                val i = android.content.Intent(
+                                                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                    android.net.Uri.parse("package:${app.packageName}")
+                                                ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                appContext.startActivity(i)
+                                            }
+                                        }
+                                        AppSwipeAction.SHARE_APK -> onShareAppApk(app.packageName)
                                         AppSwipeAction.DETAILS -> onInspectApp(app)
                                         AppSwipeAction.NONE -> Unit
                                     }
@@ -743,7 +790,7 @@ fun AppsScreen(
                                 }
                                 var itemMenuOpen by remember { mutableStateOf(false) }
 
-                                val segShape = connectedGroupShape(groupPositionFor(index, filtered.size))
+                                val segShape = RoundedCornerShape(18.dp)
                                 val rowBg by animateColorAsState(
                                     targetValue = if (isSelected) cs.secondaryContainer else cs.surfaceContainer,
                                     animationSpec = tween(durationMillis = 140),
@@ -820,15 +867,21 @@ fun AppsScreen(
                                             verticalArrangement = Arrangement.spacedBy(2.dp)
                                         ) {
                                             val metaStatus = when {
-                                                app.excluded -> "Disabled"
+                                                !app.isEnabled -> "Disabled"
+                                                app.excluded -> "Excluded"
                                                 !app.isInstalled -> "Uninstalled"
                                                 state.updatedSinceBackupPackages.contains(app.packageName) -> "Updated"
                                                 else -> null
                                             }
+                                            val statusColor = when (metaStatus) {
+                                                "Disabled" -> Color(0xFFFFB74D)
+                                                "Excluded" -> cs.error
+                                                else -> cs.tertiary
+                                            }
                                             Text(
                                                 text = buildAnnotatedString {
                                                     if (metaStatus != null) {
-                                                        withStyle(SpanStyle(color = cs.tertiary, fontWeight = FontWeight.Medium)) {
+                                                        withStyle(SpanStyle(color = statusColor, fontWeight = FontWeight.SemiBold)) {
                                                             append(metaStatus)
                                                         }
                                                         append(" • ")
@@ -897,15 +950,21 @@ fun AppsScreen(
                                                         }
                                                     }
                                                     tagsForApp.take(2).forEach { tag ->
+                                                        val lblDef = customLabels.firstOrNull { it.name.equals(tag, ignoreCase = true) }
+                                                        val pillBg = lblDef?.let { Color(it.colorHex) } ?: cs.primaryContainer
+                                                        val pillFg = if (lblDef != null) {
+                                                            if (isLightColor(pillBg)) Color(0xFF121417) else Color.White
+                                                        } else cs.onPrimaryContainer
                                                         Surface(
-                                                            shape = CircleShape,
-                                                            color = cs.primaryContainer
+                                                            shape = RoundedCornerShape(6.dp),
+                                                            color = pillBg
                                                         ) {
                                                             Text(
-                                                                text = "#$tag",
+                                                                text = tag,
                                                                 style = MaterialTheme.typography.labelSmall,
-                                                                color = cs.onPrimaryContainer,
-                                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp)
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = pillFg,
+                                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                                                             )
                                                         }
                                                     }
@@ -1321,25 +1380,78 @@ fun AppsScreen(
         var rawTags by remember(targetApp.packageName) {
             mutableStateOf(appTags[targetApp.packageName].orEmpty().joinToString(", "))
         }
+        val activeSet = remember(rawTags) {
+            rawTags.split(",").map { it.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
+        }
         AlertDialog(
             onDismissRequest = { editingTagsForApp = null },
-            title = { Text("Tags for ${targetApp.label}") },
+            title = { Text("Labels for ${targetApp.label}") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "Separate tags with commas to group apps for quick batch selection and global search.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (customLabels.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            customLabels.forEach { lbl ->
+                                val picked = activeSet.contains(lbl.name.lowercase())
+                                val bg = Color(lbl.colorHex)
+                                val fg = if (isLightColor(bg)) Color(0xFF121417) else Color.White
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (picked) bg else bg.copy(alpha = 0.22f),
+                                    border = if (picked) null else BorderStroke(1.dp, bg.copy(alpha = 0.6f)),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            val curr = rawTags.split(",").map { it.trim() }.filter { it.isNotBlank() }.toMutableList()
+                                            if (picked) {
+                                                curr.removeAll { it.equals(lbl.name, ignoreCase = true) }
+                                            } else {
+                                                curr.add(lbl.name)
+                                            }
+                                            rawTags = curr.joinToString(", ")
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        if (picked) {
+                                            Icon(Icons.Rounded.Check, null, tint = fg, modifier = Modifier.size(14.dp))
+                                        }
+                                        Text(
+                                            text = lbl.name,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (picked) fg else MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                     OutlinedTextField(
                         value = rawTags,
                         onValueChange = { rawTags = it },
-                        label = { Text("Tags") },
-                        placeholder = { Text("e.g. games, banking, daily") },
+                        label = { Text("Labels") },
+                        placeholder = { Text("e.g. REY, Games, Banking") },
                         shape = RoundedCornerShape(14.dp),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    TextButton(
+                        onClick = {
+                            editingTagsForApp = null
+                            onOpenManageLabels()
+                        },
+                        contentPadding = PaddingValues(0.dp)
+                    ) {
+                        Icon(Icons.Rounded.Edit, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Manage app labels")
+                    }
                 }
             },
             confirmButton = {

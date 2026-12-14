@@ -1,12 +1,16 @@
 package com.revbackup.app.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Launch
 import androidx.compose.material.icons.rounded.*
@@ -20,13 +24,30 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.revbackup.app.data.preferences.AppSwipeAction
-import com.revbackup.app.ui.components.*
+import com.revbackup.app.ui.components.SubScreenTopBar
 
-/**
- * Interactive editor for customizing bi-directional app row swipe actions (up to 2 buttons per side)
- * with an animated live preview.
- */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+private val SWIPE_DIALOG_OPTIONS: List<AppSwipeAction> = listOf(
+    AppSwipeAction.NONE,
+    AppSwipeAction.LAUNCH,
+    AppSwipeAction.ENABLE_DISABLE,
+    AppSwipeAction.UNINSTALL,
+    AppSwipeAction.FORCE_STOP,
+    AppSwipeAction.PLAY_STORE,
+    AppSwipeAction.CLEAR_DATA,
+    AppSwipeAction.APP_INFO,
+    AppSwipeAction.SHARE_APK,
+    AppSwipeAction.BACKUP,
+    AppSwipeAction.RESTORE,
+    AppSwipeAction.LABELS
+)
+
+private enum class SwipeSlotTarget(val dialogTitle: String) {
+    RIGHT_PRIMARY("Right swipe · Primary action"),
+    RIGHT_SECONDARY("Right swipe · Secondary action"),
+    LEFT_PRIMARY("Left swipe · Primary action"),
+    LEFT_SECONDARY("Left swipe · Secondary action")
+}
+
 @Composable
 fun SwipeActionsEditorScreen(
     leftActions: List<AppSwipeAction>,
@@ -36,266 +57,351 @@ fun SwipeActionsEditorScreen(
 ) {
     BackHandler(onBack = onBack)
     val cs = MaterialTheme.colorScheme
-    var leftPrimary by remember(leftActions) { mutableStateOf(leftActions.getOrElse(0) { AppSwipeAction.BACKUP }) }
-    var leftSecondary by remember(leftActions) { mutableStateOf(leftActions.getOrElse(1) { AppSwipeAction.LABELS }) }
-    var rightPrimary by remember(rightActions) { mutableStateOf(rightActions.getOrElse(0) { AppSwipeAction.RESTORE }) }
-    var rightSecondary by remember(rightActions) { mutableStateOf(rightActions.getOrElse(1) { AppSwipeAction.FAVORITE }) }
-    var previewDirection by remember { mutableStateOf(-1) } // -1 = swiped left, 0 = centered, 1 = swiped right
 
-    val saveChanges = {
-        onSave(listOf(leftPrimary, leftSecondary), listOf(rightPrimary, rightSecondary))
-        onBack()
+    var rightPrimary by remember(rightActions) { mutableStateOf(rightActions.getOrElse(0) { AppSwipeAction.NONE }) }
+    var rightSecondary by remember(rightActions) { mutableStateOf(rightActions.getOrElse(1) { AppSwipeAction.NONE }) }
+    var leftPrimary by remember(leftActions) { mutableStateOf(leftActions.getOrElse(0) { AppSwipeAction.NONE }) }
+    var leftSecondary by remember(leftActions) { mutableStateOf(leftActions.getOrElse(1) { AppSwipeAction.NONE }) }
+    var activePicker by remember { mutableStateOf<SwipeSlotTarget?>(null) }
+
+    fun persist(rp: AppSwipeAction, rs: AppSwipeAction, lp: AppSwipeAction, ls: AppSwipeAction) {
+        onSave(listOf(lp, ls), listOf(rp, rs))
     }
 
     Scaffold(
-        containerColor = cs.surface,
+        containerColor = cs.background,
         topBar = {
             SubScreenTopBar(
                 title = "Swipe actions",
-                subtitle = "Quick buttons when swiping app rows",
                 onBack = onBack,
                 actions = {
-                    FilledTonalButton(
-                        onClick = saveChanges,
-                        shape = CircleShape,
-                        modifier = Modifier
-                            .padding(end = 8.dp)
-                            .testTag("swipe_editor_save")
+                    TextButton(
+                        onClick = {
+                            rightPrimary = AppSwipeAction.NONE
+                            rightSecondary = AppSwipeAction.NONE
+                            leftPrimary = AppSwipeAction.NONE
+                            leftSecondary = AppSwipeAction.NONE
+                            persist(
+                                AppSwipeAction.NONE,
+                                AppSwipeAction.NONE,
+                                AppSwipeAction.NONE,
+                                AppSwipeAction.NONE
+                            )
+                        },
+                        modifier = Modifier.testTag("swipe_reset_button")
                     ) {
-                        Text("Save")
+                        Text(
+                            text = "RESET",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.primary
+                        )
                     }
                 }
             )
         }
-    ) { padding ->
-        LazyColumn(
+    ) { innerPadding ->
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(innerPadding)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .testTag("swipe_actions_editor_screen"),
+            verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            item {
-                VaultCard(containerColor = cs.surfaceContainerLow) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Live preview", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        TextButton(
-                            onClick = {
-                                leftPrimary = AppSwipeAction.BACKUP
-                                leftSecondary = AppSwipeAction.LABELS
-                                rightPrimary = AppSwipeAction.RESTORE
-                                rightSecondary = AppSwipeAction.FAVORITE
-                            }
-                        ) {
-                            Text("Reset defaults")
-                        }
-                    }
+            Text(
+                text = "Choose up to two actions for each swipe direction",
+                style = MaterialTheme.typography.bodyMedium,
+                color = cs.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
 
-                    val rightList = listOf(rightPrimary, rightSecondary).filter { it != AppSwipeAction.NONE }
-                    val leftList = listOf(leftPrimary, leftSecondary).filter { it != AppSwipeAction.NONE }
-                    val offsetX by animateDpAsState(
-                        targetValue = when (previewDirection) {
-                            1 -> (rightList.size * 68).dp
-                            -1 -> -(leftList.size * 68).dp
-                            else -> 0.dp
-                        },
-                        label = "swipe_preview_offset"
-                    )
+            SwipeDirectionBlock(
+                title = "Right swipe",
+                isRightSwipe = true,
+                primary = rightPrimary,
+                secondary = rightSecondary,
+                onClickPrimary = { activePicker = SwipeSlotTarget.RIGHT_PRIMARY },
+                onClickSecondary = { activePicker = SwipeSlotTarget.RIGHT_SECONDARY }
+            )
 
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(68.dp)
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(cs.surfaceContainerHighest),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        // Left reveal (from swipe right)
-                        Row(
-                            modifier = Modifier
-                                .align(Alignment.CenterStart)
-                                .padding(horizontal = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            SwipePreviewActionRow(rightList)
-                        }
-                        // Right reveal (from swipe left)
-                        Row(
-                            modifier = Modifier
-                                .align(Alignment.CenterEnd)
-                                .padding(horizontal = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            SwipePreviewActionRow(leftList)
-                        }
-                        // Foreground sample row
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .offset(x = offsetX),
-                            shape = RoundedCornerShape(18.dp),
-                            color = cs.surface,
-                            tonalElevation = 1.dp
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(horizontal = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .clip(CircleShape)
-                                        .background(cs.primaryContainer),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(Icons.Rounded.Apps, contentDescription = null, tint = cs.onPrimaryContainer)
-                                }
-                                Column {
-                                    Text("Sample App", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                                    Text("2 backups · 48 MB", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
-                                }
-                            }
-                        }
-                    }
+            SwipeDirectionBlock(
+                title = "Left swipe",
+                isRightSwipe = false,
+                primary = leftPrimary,
+                secondary = leftSecondary,
+                onClickPrimary = { activePicker = SwipeSlotTarget.LEFT_PRIMARY },
+                onClickSecondary = { activePicker = SwipeSlotTarget.LEFT_SECONDARY }
+            )
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilterChip(
-                            selected = previewDirection == 1,
-                            onClick = { previewDirection = if (previewDirection == 1) 0 else 1 },
-                            label = { Text("Swipe right") },
-                            modifier = Modifier.weight(1f)
-                        )
-                        FilterChip(
-                            selected = previewDirection == 0,
-                            onClick = { previewDirection = 0 },
-                            label = { Text("Centered") },
-                            modifier = Modifier.weight(1f)
-                        )
-                        FilterChip(
-                            selected = previewDirection == -1,
-                            onClick = { previewDirection = if (previewDirection == -1) 0 else -1 },
-                            label = { Text("Swipe left") },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-            }
-
-            item {
-                SwipeSlotSection(
-                    title = "Swipe left",
-                    subtitle = "Up to 2 quick buttons revealed on the right side of an app row",
-                    primary = leftPrimary,
-                    secondary = leftSecondary,
-                    onPrimaryChange = { leftPrimary = it },
-                    onSecondaryChange = { leftSecondary = it }
-                )
-            }
-
-            item {
-                SwipeSlotSection(
-                    title = "Swipe right",
-                    subtitle = "Up to 2 quick buttons revealed on the left side of an app row",
-                    primary = rightPrimary,
-                    secondary = rightSecondary,
-                    onPrimaryChange = { rightPrimary = it },
-                    onSecondaryChange = { rightSecondary = it }
-                )
-            }
-
-            item { Spacer(Modifier.navigationBarsPadding()) }
+            Spacer(Modifier.height(12.dp))
         }
     }
-}
 
-@Composable
-private fun SwipePreviewActionRow(actions: List<AppSwipeAction>) {
-    val cs = MaterialTheme.colorScheme
-    if (actions.isEmpty()) {
-        Text("Off", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
-    } else {
-        actions.forEachIndexed { idx, act ->
-            val bg = if (idx == 0) cs.primaryContainer else cs.secondaryContainer
-            val fg = if (idx == 0) cs.onPrimaryContainer else cs.onSecondaryContainer
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = bg,
-                modifier = Modifier.size(width = 60.dp, height = 52.dp)
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxSize(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
+    activePicker?.let { target ->
+        val currentSelection = when (target) {
+            SwipeSlotTarget.RIGHT_PRIMARY -> rightPrimary
+            SwipeSlotTarget.RIGHT_SECONDARY -> rightSecondary
+            SwipeSlotTarget.LEFT_PRIMARY -> leftPrimary
+            SwipeSlotTarget.LEFT_SECONDARY -> leftSecondary
+        }
+        var tempSelection by remember(target, currentSelection) { mutableStateOf(currentSelection) }
+
+        AlertDialog(
+            onDismissRequest = { activePicker = null },
+            title = {
+                Text(
+                    text = target.dialogTitle,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 400.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Icon(swipeActionIcon(act), contentDescription = act.label, modifier = Modifier.size(18.dp), tint = fg)
-                    Text(act.label, style = MaterialTheme.typography.labelSmall, color = fg, maxLines = 1)
+                    items(SWIPE_DIALOG_OPTIONS, key = { it.name }) { opt ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { tempSelection = opt }
+                                .padding(horizontal = 6.dp, vertical = 10.dp)
+                                .testTag("swipe_opt_${opt.name}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            RadioButton(
+                                selected = tempSelection == opt,
+                                onClick = { tempSelection = opt },
+                                colors = RadioButtonDefaults.colors(selectedColor = cs.primary)
+                            )
+                            Text(
+                                text = opt.label,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = cs.onSurface
+                            )
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { activePicker = null }) {
+                    Text("Cancel")
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        when (target) {
+                            SwipeSlotTarget.RIGHT_PRIMARY -> rightPrimary = tempSelection
+                            SwipeSlotTarget.RIGHT_SECONDARY -> rightSecondary = tempSelection
+                            SwipeSlotTarget.LEFT_PRIMARY -> leftPrimary = tempSelection
+                            SwipeSlotTarget.LEFT_SECONDARY -> leftSecondary = tempSelection
+                        }
+                        persist(rightPrimary, rightSecondary, leftPrimary, leftSecondary)
+                        activePicker = null
+                    },
+                    modifier = Modifier.testTag("swipe_dialog_ok")
+                ) {
+                    Text("OK", fontWeight = FontWeight.SemiBold)
                 }
             }
-        }
+        )
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SwipeSlotSection(
+private fun SwipeDirectionBlock(
     title: String,
-    subtitle: String,
+    isRightSwipe: Boolean,
     primary: AppSwipeAction,
     secondary: AppSwipeAction,
-    onPrimaryChange: (AppSwipeAction) -> Unit,
-    onSecondaryChange: (AppSwipeAction) -> Unit
+    onClickPrimary: () -> Unit,
+    onClickSecondary: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
-    VaultCard(containerColor = cs.surfaceContainerLow) {
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-        }
+    val activeActions = listOf(primary, secondary).filter { it != AppSwipeAction.NONE }
 
-        Text("First button", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = cs.primary)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            AppSwipeAction.entries.forEach { opt ->
-                FilterChip(
-                    selected = primary == opt,
-                    onClick = { onPrimaryChange(opt) },
-                    leadingIcon = { Icon(swipeActionIcon(opt), contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    label = { Text(opt.label) }
-                )
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = cs.primary,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
+
+        // Skeleton preview card
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = cs.surfaceContainerHigh,
+            border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.35f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (isRightSwipe && activeActions.isNotEmpty()) {
+                    SwipePreviewActionBadges(activeActions)
+                }
+                // App row placeholder skeleton
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = cs.surfaceContainerLow,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(cs.onSurface.copy(alpha = 0.14f))
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.55f)
+                                    .height(10.dp)
+                                    .clip(CircleShape)
+                                    .background(cs.onSurface.copy(alpha = 0.18f))
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.82f)
+                                    .height(8.dp)
+                                    .clip(CircleShape)
+                                    .background(cs.onSurface.copy(alpha = 0.1f))
+                            )
+                        }
+                    }
+                }
+                if (!isRightSwipe && activeActions.isNotEmpty()) {
+                    SwipePreviewActionBadges(activeActions)
+                }
             }
         }
 
-        HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.45f))
-
-        Text("Second button", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = cs.primary)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            AppSwipeAction.entries.forEach { opt ->
-                FilterChip(
-                    selected = secondary == opt,
-                    onClick = { onSecondaryChange(opt) },
-                    leadingIcon = { Icon(swipeActionIcon(opt), contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    label = { Text(opt.label) }
+        // Connected 2-row Primary / Secondary selector card
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = cs.surfaceContainerLow,
+            border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.35f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column {
+                SwipeSlotRow(
+                    label = "Primary action",
+                    value = primary.label,
+                    onClick = onClickPrimary
+                )
+                HorizontalDivider(
+                    color = cs.outlineVariant.copy(alpha = 0.3f),
+                    thickness = 0.5.dp,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+                SwipeSlotRow(
+                    label = "Secondary action",
+                    value = secondary.label,
+                    onClick = onClickSecondary
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun SwipePreviewActionBadges(actions: List<AppSwipeAction>) {
+    val cs = MaterialTheme.colorScheme
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        actions.forEachIndexed { idx, act ->
+            val container = if (idx == 0) cs.primary else cs.secondary
+            val tint = if (idx == 0) cs.onPrimary else cs.onSecondary
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = container,
+                modifier = Modifier.size(40.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = swipeActionIcon(act),
+                        contentDescription = act.label,
+                        tint = tint,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SwipeSlotRow(
+    label: String,
+    value: String,
+    onClick: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 15.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.Medium,
+            color = cs.onSurface
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (value == "None") cs.onSurfaceVariant else cs.primary,
+                fontWeight = if (value == "None") FontWeight.Normal else FontWeight.Medium
+            )
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = cs.onSurfaceVariant,
+                modifier = Modifier.size(20.dp)
+            )
         }
     }
 }
 
 fun swipeActionIcon(action: AppSwipeAction): ImageVector = when (action) {
+    AppSwipeAction.NONE -> Icons.Rounded.DoNotDisturbOn
+    AppSwipeAction.LAUNCH -> Icons.AutoMirrored.Rounded.Launch
+    AppSwipeAction.ENABLE_DISABLE -> Icons.Rounded.AcUnit
+    AppSwipeAction.UNINSTALL -> Icons.Rounded.DeleteOutline
+    AppSwipeAction.FORCE_STOP -> Icons.Rounded.StopCircle
+    AppSwipeAction.PLAY_STORE -> Icons.Rounded.Shop
+    AppSwipeAction.CLEAR_DATA -> Icons.Rounded.CleaningServices
+    AppSwipeAction.APP_INFO -> Icons.Rounded.Info
+    AppSwipeAction.SHARE_APK -> Icons.Rounded.Share
     AppSwipeAction.BACKUP -> Icons.Rounded.Backup
     AppSwipeAction.RESTORE -> Icons.Rounded.Restore
-    AppSwipeAction.LAUNCH -> Icons.AutoMirrored.Rounded.Launch
     AppSwipeAction.LABELS -> Icons.Rounded.Label
     AppSwipeAction.FAVORITE -> Icons.Rounded.Star
     AppSwipeAction.DETAILS -> Icons.Rounded.Info
-    AppSwipeAction.NONE -> Icons.Rounded.DoNotDisturbOn
 }

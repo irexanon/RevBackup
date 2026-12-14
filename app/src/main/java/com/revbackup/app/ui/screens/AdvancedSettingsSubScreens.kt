@@ -1,6 +1,7 @@
 package com.revbackup.app.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -17,9 +18,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.revbackup.app.ui.components.*
 import com.revbackup.app.ui.theme.LocalVaultColors
 import com.revbackup.core.model.*
@@ -273,7 +276,7 @@ fun EncryptionKeyringScreen(
 }
 
 /**
- * Backup Versions & Cleanup screen (Material 3).
+ * Multiple backups strategy screen (matches Swift Backup 18-59-06 / 18-59-08 / 18-59-10).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -287,64 +290,141 @@ fun MultipleBackupsStrategyScreen(
     BackHandler(onBack = onBack)
     val cs = MaterialTheme.colorScheme
     val vault = LocalVaultColors.current
+    val initialGroup = when (config.multipleBackupStrategy) {
+        MultipleBackupStrategy.SINGLE -> 0
+        MultipleBackupStrategy.DATED -> 1
+        MultipleBackupStrategy.CONDITIONAL_APK,
+        MultipleBackupStrategy.CONDITIONAL_DATA,
+        MultipleBackupStrategy.CONDITIONAL_APK_OR_DATA -> 2
+    }
+    var selectedGroup by remember(config.multipleBackupStrategy) { mutableIntStateOf(initialGroup) }
+    var maxBackups by remember(config.autoBackupKeep) { mutableIntStateOf(config.autoBackupKeep.coerceIn(2, 20)) }
+    var conditionStrategy by remember(config.multipleBackupStrategy) {
+        mutableStateOf(
+            when (config.multipleBackupStrategy) {
+                MultipleBackupStrategy.CONDITIONAL_APK,
+                MultipleBackupStrategy.CONDITIONAL_DATA,
+                MultipleBackupStrategy.CONDITIONAL_APK_OR_DATA -> config.multipleBackupStrategy
+                else -> MultipleBackupStrategy.CONDITIONAL_APK_OR_DATA
+            }
+        )
+    }
     var showBulkDeleteSheet by remember { mutableStateOf(false) }
     var keepProtected by remember { mutableStateOf(true) }
     var keepLatest by remember { mutableStateOf(true) }
 
     Scaffold(
-        containerColor = cs.surface,
+        containerColor = cs.background,
         topBar = {
             SubScreenTopBar(
-                title = "Backup versions & cleanup",
-                subtitle = "How multiple backups per app are kept",
-                onBack = onBack
+                title = "Multiple backups strategy",
+                onBack = onBack,
+                actions = {
+                    if (totalBackupsCount > 0) {
+                        TextButton(onClick = { showBulkDeleteSheet = true }) {
+                            Text("Cleanup", color = cs.primary, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            )
+        },
+        floatingActionButton = {
+            ExtendedFloatingActionButton(
+                onClick = {
+                    val resolved = when (selectedGroup) {
+                        0 -> MultipleBackupStrategy.SINGLE
+                        1 -> MultipleBackupStrategy.DATED
+                        else -> conditionStrategy
+                    }
+                    onUpdateConfig {
+                        it.copy(
+                            multipleBackupStrategy = resolved,
+                            autoBackupKeep = if (selectedGroup == 0) 1 else maxBackups
+                        )
+                    }
+                    onBack()
+                },
+                shape = CircleShape,
+                containerColor = cs.primary,
+                contentColor = cs.onPrimary,
+                icon = { Icon(Icons.Rounded.Check, contentDescription = null) },
+                text = { Text("Apply", fontWeight = FontWeight.SemiBold) },
+                modifier = Modifier.testTag("multiple_backups_apply_fab")
             )
         }
     ) { padding ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(padding)
+                .testTag("multiple_backups_strategy_screen"),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 96.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
-                SectionHeader(title = "When backing up an app again")
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MultipleBackupStrategy.entries.forEach { strat ->
-                        val selected = config.multipleBackupStrategy == strat
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(20.dp))
-                                .clickable { onUpdateConfig { it.copy(multipleBackupStrategy = strat) } },
-                            shape = RoundedCornerShape(20.dp),
-                            color = if (selected) cs.primaryContainer else cs.surfaceContainerLow,
-                            border = BorderStroke(
-                                width = if (selected) 1.5.dp else 1.dp,
-                                color = if (selected) cs.primary else cs.outlineVariant.copy(alpha = 0.4f)
+                MultipleStrategyCard(
+                    title = "Single backup",
+                    description = "Keep a single backup and update/overwrite the changed parts when you perform a backup.",
+                    selected = selectedGroup == 0,
+                    onClick = { selectedGroup = 0 }
+                )
+            }
+
+            item {
+                MultipleStrategyCard(
+                    title = "New backup each time",
+                    description = "Create a new backup each time you perform a backup.",
+                    selected = selectedGroup == 1,
+                    onClick = { selectedGroup = 1 }
+                ) {
+                    MaxBackupsSliderBlock(
+                        value = maxBackups,
+                        onValueChange = { maxBackups = it }
+                    )
+                }
+            }
+
+            item {
+                MultipleStrategyCard(
+                    title = "Conditional new backups",
+                    description = "Create a new backup only if any of the below conditions are fulfilled when you perform a backup. Otherwise, just update the latest backup.",
+                    selected = selectedGroup == 2,
+                    onClick = { selectedGroup = 2 }
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        MaxBackupsSliderBlock(
+                            value = maxBackups,
+                            onValueChange = { maxBackups = it }
+                        )
+                        HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.35f))
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "New backup conditions",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = cs.onSurface
                             )
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                RadioButton(selected = selected, onClick = null)
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = strat.label,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (selected) cs.onPrimaryContainer else cs.onSurface
+                            val condOptions = listOf(
+                                MultipleBackupStrategy.CONDITIONAL_APK to "APK changes",
+                                MultipleBackupStrategy.CONDITIONAL_DATA to "Data changes",
+                                MultipleBackupStrategy.CONDITIONAL_APK_OR_DATA to "APK or Data changes"
+                            )
+                            condOptions.forEach { (trig, label) ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { conditionStrategy = trig }
+                                        .padding(vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    RadioButton(
+                                        selected = conditionStrategy == trig,
+                                        onClick = { conditionStrategy = trig },
+                                        colors = RadioButtonDefaults.colors(selectedColor = cs.primary)
                                     )
-                                    Text(
-                                        text = strat.subtitle,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (selected) cs.onPrimaryContainer.copy(alpha = 0.85f) else cs.onSurfaceVariant
-                                    )
+                                    Text(label, style = MaterialTheme.typography.bodyLarge)
                                 }
                             }
                         }
@@ -352,156 +432,175 @@ fun MultipleBackupsStrategyScreen(
                 }
             }
 
-            item {
-                SectionHeader(title = "Automatic retention limits")
-                VaultCard(containerColor = cs.surfaceContainerLow) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Copies to keep per app", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
-                        StatusPill(
-                            text = "${config.autoBackupKeep} max",
-                            color = cs.onPrimaryContainer,
-                            containerColor = cs.primaryContainer
-                        )
-                    }
-                    Slider(
-                        value = config.autoBackupKeep.coerceIn(1, 20).toFloat(),
-                        onValueChange = { v -> onUpdateConfig { it.copy(autoBackupKeep = v.toInt().coerceIn(1, 20)) } },
-                        valueRange = 1f..20f,
-                        steps = 18
-                    )
-                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.45f))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Remove backups older than", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
-                        StatusPill(
-                            text = if (config.maxBackupAgeDays <= 0) "Never" else "${config.maxBackupAgeDays} days",
-                            color = cs.onSecondaryContainer,
-                            containerColor = cs.secondaryContainer
-                        )
-                    }
-                    Slider(
-                        value = config.maxBackupAgeDays.coerceIn(0, 90).toFloat(),
-                        onValueChange = { v -> onUpdateConfig { it.copy(maxBackupAgeDays = v.toInt()) } },
-                        valueRange = 0f..90f
+            if (totalBackupsCount > 0) {
+                item {
+                    ConnectedGroupItem(
+                        title = "Bulk cleanup older backups",
+                        subtitle = "$totalBackupsCount total local app snapshot(s) · Keep latest & protected",
+                        icon = Icons.Rounded.AutoDelete,
+                        iconBg = vault.dangerContainer,
+                        iconTint = vault.onDangerContainer,
+                        position = ConnectedGroupPosition.SINGLE,
+                        onClick = { showBulkDeleteSheet = true }
                     )
                 }
             }
-
-            item {
-                SectionHeader(title = "Clean up old copies")
-                VaultCard(containerColor = vault.dangerContainer.copy(alpha = 0.42f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .background(vault.dangerContainer),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Rounded.DeleteSweep, contentDescription = null, tint = vault.onDangerContainer)
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Safe bulk delete", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "$totalBackupsCount local app backup(s) found. Free space while keeping your latest and pinned backups safe.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = cs.onSurfaceVariant
-                            )
-                        }
-                    }
-                    Button(
-                        onClick = { showBulkDeleteSheet = true },
-                        colors = ButtonDefaults.buttonColors(containerColor = cs.error),
-                        shape = CircleShape,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("open_bulk_delete_sheet")
-                    ) {
-                        Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Clean up old backups")
-                    }
-                }
-            }
-
-            item { Spacer(Modifier.navigationBarsPadding()) }
         }
     }
 
     if (showBulkDeleteSheet) {
-        ModalBottomSheet(
+        AlertDialog(
             onDismissRequest = { showBulkDeleteSheet = false },
-            containerColor = cs.surfaceContainerLow,
-            dragHandle = { BottomSheetDefaults.DragHandle() }
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Text("Clean up old backups", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text(
-                    "Choose what to protect before deleting older backup copies from storage.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = cs.onSurfaceVariant
-                )
-                ConnectedGroupItem(
-                    title = "Keep protected & pinned backups",
-                    subtitle = "Never delete locked or starred snapshots",
-                    icon = Icons.Rounded.PushPin,
-                    iconBg = vault.verifiedContainer,
-                    iconTint = vault.onVerifiedContainer,
-                    position = ConnectedGroupPosition.TOP,
-                    trailing = {
-                        RevBackupSwitch(checked = keepProtected, onCheckedChange = { keepProtected = it })
+            title = { Text("Bulk delete older backups") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Prune older app backup snapshots to reclaim storage space.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = cs.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clickable { keepLatest = !keepLatest },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Always keep latest snapshot per app", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        Checkbox(checked = keepLatest, onCheckedChange = { keepLatest = it })
                     }
-                )
-                ConnectedGroupItem(
-                    title = "Keep latest backup per app",
-                    subtitle = "Only remove older historical versions",
-                    icon = Icons.Rounded.History,
-                    iconBg = cs.primaryContainer,
-                    iconTint = cs.onPrimaryContainer,
-                    position = ConnectedGroupPosition.BOTTOM,
-                    trailing = {
-                        RevBackupSwitch(checked = keepLatest, onCheckedChange = { keepLatest = it })
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clickable { keepProtected = !keepProtected },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Skip locked / protected snapshots", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        Checkbox(checked = keepProtected, onCheckedChange = { keepProtected = it })
                     }
-                )
-                Button(
+                }
+            },
+            dismissButton = { TextButton(onClick = { showBulkDeleteSheet = false }) { Text("Cancel") } },
+            confirmButton = {
+                TextButton(
                     onClick = {
+                        onBulkDelete(BulkDeleteOptions(keepLatest = keepLatest, keepProtected = keepProtected))
                         showBulkDeleteSheet = false
-                        onBulkDelete(BulkDeleteOptions(keepProtected = keepProtected, keepLatest = keepLatest))
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = cs.error),
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 50.dp)
-                        .testTag("confirm_bulk_delete")
-                ) {
-                    Text("Delete old backups")
+                    }
+                ) { Text("Delete old backups", color = cs.error, fontWeight = FontWeight.SemiBold) }
+            }
+        )
+    }
+}
+
+@Composable
+private fun MultipleStrategyCard(
+    title: String,
+    description: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    expandedContent: (@Composable () -> Unit)? = null
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = if (selected) cs.primaryContainer.copy(alpha = 0.22f) else cs.surfaceContainerLow,
+        border = BorderStroke(
+            width = if (selected) 1.6.dp else 1.dp,
+            color = if (selected) cs.primary else cs.outlineVariant.copy(alpha = 0.45f)
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                RadioButton(
+                    selected = selected,
+                    onClick = onClick,
+                    colors = RadioButtonDefaults.colors(selectedColor = cs.primary)
+                )
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = cs.onSurface
+                )
+            }
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodyMedium,
+                color = cs.onSurfaceVariant,
+                modifier = Modifier.padding(start = 12.dp, top = 4.dp)
+            )
+            if (expandedContent != null) {
+                AnimatedVisibility(visible = selected) {
+                    Box(modifier = Modifier.padding(top = 14.dp, start = 8.dp, end = 4.dp)) {
+                        expandedContent()
+                    }
                 }
             }
         }
     }
 }
 
+@Composable
+private fun MaxBackupsSliderBlock(
+    value: Int,
+    onValueChange: (Int) -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Maximum number of backups to keep",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Medium,
+                color = cs.onSurface,
+                modifier = Modifier.weight(1f)
+            )
+            Surface(
+                shape = CircleShape,
+                color = cs.primary,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = value.toString(),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = cs.onPrimary
+                    )
+                }
+            }
+        }
+        Slider(
+            value = value.toFloat(),
+            onValueChange = { onValueChange(it.toInt().coerceIn(2, 20)) },
+            valueRange = 2f..20f,
+            steps = 17,
+            colors = SliderDefaults.colors(
+                thumbColor = cs.primary,
+                activeTrackColor = cs.primary
+            )
+        )
+    }
+}
+
+private data class SpecialDataRestoreItem(
+    val title: String,
+    val description: String,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val tint: Color
+)
+
 /**
- * Restore Rules & Extra Data Catalog screen (Material 3).
+ * Restore special data screen (matches Swift Backup 18-59-39).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -513,14 +612,30 @@ fun SpecialDataCatalogScreen(
 ) {
     BackHandler(onBack = onBack)
     val cs = MaterialTheme.colorScheme
-    val vault = LocalVaultColors.current
+
+    val items = remember {
+        listOf(
+            SpecialDataRestoreItem("Notification settings and channels", "Per-channel sound, vibration, importance, and DND overrides", Icons.Rounded.NotificationsActive, Color(0xFF42A5F5)),
+            SpecialDataRestoreItem("Notification access", "Notification listener service bindings", Icons.Rounded.MarkChatRead, Color(0xFF26A69A)),
+            SpecialDataRestoreItem("Accessibility service", "Enabled accessibility service components", Icons.Rounded.AccessibilityNew, Color(0xFF66BB6A)),
+            SpecialDataRestoreItem("Usage access", "AppOps GET_USAGE_STATS permission state", Icons.Rounded.Insights, Color(0xFFAB47BC)),
+            SpecialDataRestoreItem("Install unknown apps", "REQUEST_INSTALL_PACKAGES AppOp allowance", Icons.Rounded.InstallMobile, Color(0xFFFF7043)),
+            SpecialDataRestoreItem("Display over other apps", "SYSTEM_ALERT_WINDOW overlay permission", Icons.Rounded.Layers, Color(0xFF5C6BC0)),
+            SpecialDataRestoreItem("Modify system settings", "WRITE_SETTINGS AppOp state", Icons.Rounded.SettingsSuggest, Color(0xFF29B6F6)),
+            SpecialDataRestoreItem("Battery optimization mode", "Unrestricted / optimized Doze whitelist status", Icons.Rounded.BatteryChargingFull, Color(0xFF9CCC65)),
+            SpecialDataRestoreItem("Network access modes", "Background data restriction & metered whitelist", Icons.Rounded.Wifi, Color(0xFF26C6DA)),
+            SpecialDataRestoreItem("All files access", "MANAGE_EXTERNAL_STORAGE AppOp grant", Icons.Rounded.FolderOpen, Color(0xFFFFCA28)),
+            SpecialDataRestoreItem("Alarms and reminders", "SCHEDULE_EXACT_ALARM exact timing permission", Icons.Rounded.Alarm, Color(0xFFEC407A)),
+            SpecialDataRestoreItem("Other system modes", "Picture-in-Picture, unrestricted data, and AppOps flags", Icons.Rounded.Tune, Color(0xFF78909C)),
+            SpecialDataRestoreItem("Magisk Hide / DenyList mode", "Root hiding / DenyList package membership", Icons.Rounded.Shield, Color(0xFFEF5350))
+        )
+    }
 
     Scaffold(
-        containerColor = cs.surface,
+        containerColor = cs.background,
         topBar = {
             SubScreenTopBar(
-                title = "Restore rules & extra data",
-                subtitle = "App restore behavior and system items",
+                title = "Restore special data",
                 onBack = onBack
             )
         }
@@ -528,111 +643,115 @@ fun SpecialDataCatalogScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
+                .padding(padding)
+                .testTag("special_data_catalog_screen"),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            // Top toggle card
             item {
-                SectionHeader(title = "App restore options")
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    ConnectedGroupItem(
-                        title = "Allow restoring older app versions",
-                        subtitle = "Permit downgrading apps during batch restore",
-                        icon = Icons.Rounded.History,
-                        iconBg = cs.primaryContainer,
-                        iconTint = cs.onPrimaryContainer,
-                        position = ConnectedGroupPosition.TOP,
-                        trailing = {
-                            RevBackupSwitch(
-                                checked = config.allowBatchApkDowngrades,
-                                onCheckedChange = { v -> onUpdateConfig { it.copy(allowBatchApkDowngrades = v) } }
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = cs.surfaceContainerLow,
+                    border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Restore special data",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Note: May work only on Pixel stock ROMs or AOSP based custom ROMs",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant
                             )
                         }
-                    )
-                    ConnectedGroupItem(
-                        title = "Downgrade without uninstalling",
-                        subtitle = "Keeps existing app data safe when rolling back a version",
-                        icon = Icons.Rounded.Restore,
-                        iconBg = cs.secondaryContainer,
-                        iconTint = cs.onSecondaryContainer,
-                        position = ConnectedGroupPosition.MIDDLE,
-                        trailing = {
-                            RevBackupSwitch(
-                                checked = config.inPlaceApkDowngrades,
-                                onCheckedChange = { v -> onUpdateConfig { it.copy(inPlaceApkDowngrades = v) } }
-                            )
-                        }
-                    )
-                    ConnectedGroupItem(
-                        title = "Mark restored apps as Play Store",
-                        subtitle = if (isRooted) "Helps apps that check whether they came from Google Play" else "Requires root access",
-                        icon = Icons.Rounded.Shop,
-                        iconBg = vault.verifiedContainer,
-                        iconTint = vault.onVerifiedContainer,
-                        position = ConnectedGroupPosition.MIDDLE,
-                        trailing = {
-                            RevBackupSwitch(
-                                checked = config.forcePlayStoreInstaller,
-                                enabled = isRooted,
-                                onCheckedChange = { v -> onUpdateConfig { it.copy(forcePlayStoreInstaller = v) } }
-                            )
-                        }
-                    )
-                    ConnectedGroupItem(
-                        title = "Save Magisk DenyList state",
-                        subtitle = if (isRooted) "Remember and restore root-hiding status per app" else "Requires root access",
-                        icon = Icons.Rounded.Shield,
-                        iconBg = cs.tertiaryContainer,
-                        iconTint = cs.onTertiaryContainer,
-                        position = ConnectedGroupPosition.BOTTOM,
-                        trailing = {
-                            RevBackupSwitch(
-                                checked = config.includeMagiskDenyList,
-                                enabled = isRooted,
-                                onCheckedChange = { v -> onUpdateConfig { it.copy(includeMagiskDenyList = v) } }
-                            )
-                        }
-                    )
-                }
-            }
-
-            item {
-                SectionHeader(title = "Supported extra data (${SpecialDataCatalog.ALL_ITEMS.size})")
-            }
-
-            itemsIndexed(SpecialDataCatalog.ALL_ITEMS, key = { _, it -> it.id }) { idx, item ->
-                val pos = when {
-                    SpecialDataCatalog.ALL_ITEMS.size == 1 -> ConnectedGroupPosition.SINGLE
-                    idx == 0 -> ConnectedGroupPosition.TOP
-                    idx == SpecialDataCatalog.ALL_ITEMS.lastIndex -> ConnectedGroupPosition.BOTTOM
-                    else -> ConnectedGroupPosition.MIDDLE
-                }
-                val available = !item.requiresRoot || isRooted
-                ConnectedGroupItem(
-                    title = item.title,
-                    subtitle = item.description,
-                    icon = if (item.requiresRoot) Icons.Rounded.AdminPanelSettings else Icons.Rounded.Tune,
-                    iconBg = if (available) cs.primaryContainer else cs.surfaceContainerHighest,
-                    iconTint = if (available) cs.onPrimaryContainer else cs.onSurfaceVariant,
-                    position = pos,
-                    trailing = {
-                        StatusPill(
-                            text = if (item.requiresRoot) "Root" else "Ready",
-                            color = if (item.requiresRoot) {
-                                if (isRooted) vault.onVerifiedContainer else cs.onSurfaceVariant
-                            } else {
-                                vault.onVerifiedContainer
+                        RevBackupSwitch(
+                            checked = config.restoreSpecialDataDefault,
+                            onCheckedChange = { enabled ->
+                                onUpdateConfig { it.copy(restoreSpecialDataDefault = enabled) }
                             },
-                            containerColor = if (item.requiresRoot) {
-                                if (isRooted) vault.verifiedContainer else cs.surfaceContainerHighest
-                            } else {
-                                vault.verifiedContainer
-                            }
+                            modifier = Modifier.testTag("switch_restore_special_data")
                         )
                     }
-                )
+                }
             }
 
+            // WHAT GETS RESTORED card
+            item {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = cs.surfaceContainerLow,
+                    border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(vertical = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "WHAT GETS RESTORED",
+                            style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 0.9.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = cs.primary,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                        )
+                        items.forEachIndexed { idx, entry ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = entry.tint.copy(alpha = 0.16f),
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = entry.icon,
+                                            contentDescription = null,
+                                            tint = entry.tint,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = entry.title,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Medium,
+                                        color = cs.onSurface
+                                    )
+                                    Text(
+                                        text = entry.description,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = cs.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            if (idx < items.lastIndex) {
+                                HorizontalDivider(
+                                    color = cs.outlineVariant.copy(alpha = 0.25f),
+                                    thickness = 0.5.dp,
+                                    modifier = Modifier.padding(start = 68.dp, end = 16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             item { Spacer(Modifier.navigationBarsPadding()) }
         }
     }

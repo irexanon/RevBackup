@@ -199,6 +199,7 @@ interface RevSystemFacade {
 
     suspend fun deleteGmsFilesForApps(packages: List<String>, userId: Int = 0): RevResult<GmsCleanupResult>
     suspend fun collectRawPackageVisibility(): RevResult<RawPackageVisibilityReport>
+    suspend fun scanLocalAppBackupsDiagnostic(): RevResult<String>
     suspend fun grantReadRestrictedMessagesAppOp(): RevResult<String>
 
     fun observeDiagnosticLogs(limit: Int = 500): Flow<List<DiagnosticLogEntry>>

@@ -474,4 +474,83 @@ class RevLabsToolsEngine(
                 summaries to normalizedMap
             }
         }
+
+    /**
+     * Scans `<Vault>/apps/` (and legacy `<Vault>/backups/`) for local app backup folders,
+     * diagnosing missing manifests, encrypted metadata that cannot be unlocked with active/old keys,
+     * empty directories, or incomplete archives.
+     */
+    suspend fun scanLocalAppBackupsDiagnostic(): String = withContext(Dispatchers.IO) {
+        val roots = buildList {
+            add(File(store.backupsRoot, "apps"))
+            val legacy = File(store.backupsRoot, "backups")
+            if (legacy.exists()) add(legacy)
+        }
+        var pkgFolders = 0
+        var snapshotFolders = 0
+        var validBackups = 0
+        var lockedBackups = 0
+        var emptyDirs = 0
+        var missingManifestDirs = 0
+        var badManifestDirs = 0
+        val issues = mutableListOf<String>()
+        for (root in roots) {
+            if (!root.exists() || !root.isDirectory) continue
+            root.listFiles()?.filter { it.isDirectory }?.sortedBy { it.name }?.forEach { pkgDir ->
+                pkgFolders++
+                val snapshots = pkgDir.listFiles()?.filter { it.isDirectory }.orEmpty()
+                if (snapshots.isEmpty()) {
+                    emptyDirs++
+                    issues.add("EMPTY_PKG_DIR: ${pkgDir.name} (contains 0 snapshot folders)")
+                } else {
+                    snapshots.sortedBy { it.name }.forEach { snapDir ->
+                        snapshotFolders++
+                        val files = snapDir.listFiles().orEmpty()
+                        if (files.isEmpty()) {
+                            emptyDirs++
+                            issues.add("EMPTY_SNAPSHOT: ${pkgDir.name}/${snapDir.name}")
+                            return@forEach
+                        }
+                        val mf = File(snapDir, "manifest.json")
+                        if (!mf.exists()) {
+                            missingManifestDirs++
+                            issues.add("MISSING_MANIFEST: ${pkgDir.name}/${snapDir.name} (${files.size} files)")
+                            return@forEach
+                        }
+                        runCatching {
+                            val raw = JSONObject(mf.readText())
+                            val candidatePasses = store.resolveCandidatePasswords(pkgDir.name, "")
+                            val primary = candidatePasses.firstOrNull().orEmpty()
+                            val olds = candidatePasses.drop(1)
+                            RevPasswordKeyring.unsealManifestWithFallback(snapDir, raw, primary, olds, strict = false)
+                            validBackups++
+                        }.onFailure { err ->
+                            val msg = err.message.orEmpty()
+                            if (msg.contains("password", ignoreCase = true) || msg.contains("AEAD", ignoreCase = true) || msg.contains("decrypt", ignoreCase = true)) {
+                                lockedBackups++
+                                issues.add("WRONG_PASSWORD: ${pkgDir.name}/${snapDir.name} (Add old encryption password in Encryption settings)")
+                            } else {
+                                badManifestDirs++
+                                issues.add("CORRUPT_MANIFEST: ${pkgDir.name}/${snapDir.name} (${msg.take(90)})")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        buildString {
+            appendLine("=== RevBackup Local App Backups Scan ===")
+            appendLine("Storage root: ${store.backupsRoot.absolutePath}")
+            appendLine("Generated: ${store.nowIso()}")
+            appendLine("Package folders: $pkgFolders | Snapshot folders: $snapshotFolders")
+            appendLine("Valid backups: $validBackups | Password-locked: $lockedBackups | Missing manifest: $missingManifestDirs | Corrupt: $badManifestDirs | Empty dirs: $emptyDirs")
+            appendLine("========================================")
+            if (issues.isEmpty()) {
+                appendLine("All scanned local app backup folders look healthy.")
+            } else {
+                issues.take(120).forEach { appendLine("• $it") }
+                if (issues.size > 120) appendLine("...and ${issues.size - 120} more issue(s)")
+            }
+        }
+    }
 }

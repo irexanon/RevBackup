@@ -93,6 +93,7 @@ class RevAppInspectorEngine(
                 latestBackupAt = backupMeta?.second,
                 sourceDir = appInfo.sourceDir.orEmpty(),
                 splitSourceDirs = splitDirs,
+                isEnabled = appInfo.enabled,
                 sharedLibs = sharedLibs,
                 dataSizeBytes = if (keepCachedSizes) cached.dataSizeBytes else 0L,
                 externalSizeBytes = if (keepCachedSizes) cached.externalSizeBytes else 0L,
@@ -114,6 +115,14 @@ class RevAppInspectorEngine(
         val pm = store.env.packageManager
         val res = runCatching { RootShell.execRoot("pm list packages -f -U --user $userId", timeoutSec = 60) }.getOrNull()
         if (res == null || res.exitCode != 0) return@withContext emptyList()
+        val disabledPkgs = runCatching {
+            RootShell.execRoot("pm list packages -d --user $userId", timeoutSec = 15)
+                .stdout.lineSequence()
+                .map { it.trim() }
+                .filter { it.startsWith("package:") }
+                .map { it.removePrefix("package:").trim() }
+                .toSet()
+        }.getOrDefault(emptySet())
         val rx = Regex("""^package:(.+)=([^\s=]+)(?:\s+uid:(\d+))?\s*$""")
         res.stdout.lineSequence().mapNotNull { line ->
             val m = rx.matchEntire(line.trim()) ?: return@mapNotNull null
@@ -152,7 +161,8 @@ class RevAppInspectorEngine(
                 backupCount = meta?.first ?: 0,
                 latestBackupAt = meta?.second,
                 sourceDir = apkPath,
-                splitSourceDirs = splits
+                splitSourceDirs = splits,
+                isEnabled = !disabledPkgs.contains(pkg)
             )
         }.toList().sortedWith(compareBy<AppEntry> { it.isSystem }.thenBy { it.label.lowercase(Locale.US) })
     }

@@ -1143,52 +1143,75 @@ class RevPrivilegedAppEngine(
             if ("permissions" in wantedKeys) {
                 val t0 = System.currentTimeMillis()
                 runCatching {
-                    val permsArr = manifest.optJSONArray("granted_permissions")
-                    if (permsArr != null && permsArr.length() > 0) {
-                        val perms = Array(permsArr.length()) { idx -> permsArr.getString(idx) }
-                        val daemon = RevDaemonClient.getOrBind(context, backend)
-                        if (daemon != null) {
-                            daemon.grantPermissions(pkg, perms)
-                            extraSummary.add("${perms.size} permissions")
+                    val permMode = cfg.runtimePermissionsRestoreMode.lowercase()
+                    if (permMode != "none") {
+                        val permSet = linkedSetOf<String>()
+                        val permsArr = manifest.optJSONArray("granted_permissions")
+                        if (permsArr != null) {
+                            for (idx in 0 until permsArr.length()) {
+                                permsArr.optString(idx)?.takeIf { it.isNotBlank() }?.let(permSet::add)
+                            }
                         }
-                    }
-                    val opsArr = manifest.optJSONArray("appops")
-                    if (opsArr != null && opsArr.length() > 0 && systemManager != null) {
-                        val restoredOps = systemManager.restoreAppOps(pkg, opsArr, backend)
-                        if (restoredOps > 0) extraSummary.add("$restoredOps appops")
-                    }
-                    if (systemManager != null && manifest.has("battery_whitelist")) {
-                        if (manifest.optBoolean("battery_whitelist", false)) {
-                            if (systemManager.restoreBatteryWhitelist(pkg, true, backend)) {
-                                extraSummary.add("battery whitelist")
+                        if (permMode == "all") {
+                            runCatching {
+                                val pi = context.packageManager.getPackageInfo(pkg, android.content.pm.PackageManager.GET_PERMISSIONS)
+                                pi.requestedPermissions?.forEach { reqPerm ->
+                                    val pInfo = runCatching { context.packageManager.getPermissionInfo(reqPerm, 0) }.getOrNull()
+                                    val isRuntime = pInfo != null && (
+                                        (pInfo.protectionLevel and android.content.pm.PermissionInfo.PROTECTION_MASK_BASE) ==
+                                            android.content.pm.PermissionInfo.PROTECTION_DANGEROUS
+                                    )
+                                    if (isRuntime) permSet.add(reqPerm)
+                                }
+                            }
+                        }
+                        if (permSet.isNotEmpty()) {
+                            val daemon = RevDaemonClient.getOrBind(context, backend)
+                            if (daemon != null) {
+                                daemon.grantPermissions(pkg, permSet.toTypedArray())
+                                extraSummary.add("${permSet.size} permissions")
                             }
                         }
                     }
-                    if (systemManager != null && manifest.has("notification_allowed")) {
-                        val allowed = manifest.optBoolean("notification_allowed", true)
-                        if (systemManager.restoreNotificationPolicy(pkg, allowed, backend)) {
-                            extraSummary.add("notification policy")
+                    if (cfg.restoreSpecialDataDefault) {
+                        val opsArr = manifest.optJSONArray("appops")
+                        if (opsArr != null && opsArr.length() > 0 && systemManager != null) {
+                            val restoredOps = systemManager.restoreAppOps(pkg, opsArr, backend)
+                            if (restoredOps > 0) extraSummary.add("$restoredOps appops")
                         }
-                    }
-                    if (systemManager != null && backend == RevDaemonClient.Backend.ROOT) {
-                        val xmlBlock = manifest.optString("notification_policy_xml", "")
-                        if (xmlBlock.isNotBlank() && systemManager.restoreNotificationPolicyXml(pkg, xmlBlock)) {
-                            extraSummary.add("notification channels")
-                        }
-                    }
-                    if (systemManager != null) {
-                        val accArr = manifest.optJSONArray("accessibility_services")
-                        if (accArr != null && accArr.length() > 0) {
-                            val entries = (0 until accArr.length()).map { accArr.getString(it) }
-                            if (systemManager.restorePackageComponentSetting("enabled_accessibility_services", entries, backend)) {
-                                extraSummary.add("accessibility")
+                        if (systemManager != null && manifest.has("battery_whitelist")) {
+                            if (manifest.optBoolean("battery_whitelist", false)) {
+                                if (systemManager.restoreBatteryWhitelist(pkg, true, backend)) {
+                                    extraSummary.add("battery whitelist")
+                                }
                             }
                         }
-                        val nlArr = manifest.optJSONArray("notification_listeners")
-                        if (nlArr != null && nlArr.length() > 0) {
-                            val entries = (0 until nlArr.length()).map { nlArr.getString(it) }
-                            if (systemManager.restorePackageComponentSetting("enabled_notification_listeners", entries, backend)) {
-                                extraSummary.add("notification listener")
+                        if (systemManager != null && manifest.has("notification_allowed")) {
+                            val allowed = manifest.optBoolean("notification_allowed", true)
+                            if (systemManager.restoreNotificationPolicy(pkg, allowed, backend)) {
+                                extraSummary.add("notification policy")
+                            }
+                        }
+                        if (systemManager != null && backend == RevDaemonClient.Backend.ROOT) {
+                            val xmlBlock = manifest.optString("notification_policy_xml", "")
+                            if (xmlBlock.isNotBlank() && systemManager.restoreNotificationPolicyXml(pkg, xmlBlock)) {
+                                extraSummary.add("notification channels")
+                            }
+                        }
+                        if (systemManager != null) {
+                            val accArr = manifest.optJSONArray("accessibility_services")
+                            if (accArr != null && accArr.length() > 0) {
+                                val entries = (0 until accArr.length()).map { accArr.getString(it) }
+                                if (systemManager.restorePackageComponentSetting("enabled_accessibility_services", entries, backend)) {
+                                    extraSummary.add("accessibility")
+                                }
+                            }
+                            val nlArr = manifest.optJSONArray("notification_listeners")
+                            if (nlArr != null && nlArr.length() > 0) {
+                                val entries = (0 until nlArr.length()).map { nlArr.getString(it) }
+                                if (systemManager.restorePackageComponentSetting("enabled_notification_listeners", entries, backend)) {
+                                    extraSummary.add("notification listener")
+                                }
                             }
                         }
                     }

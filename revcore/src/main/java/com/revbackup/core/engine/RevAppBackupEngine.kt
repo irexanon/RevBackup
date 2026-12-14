@@ -105,8 +105,9 @@ class RevAppBackupEngine(
 
             val totalBytes = sourceFiles.sumOf { it.second.length() } +
                 readableExtras.values.sumOf { calculateDirectorySize(it) }
+            val cfg = store.readConfig()
             val (freeBytes, _) = getStorageStats()
-            if (freeBytes > 0 && totalBytes > freeBytes) {
+            if (!cfg.skipSpaceChecks && cfg.spacePreflight && freeBytes > 0 && totalBytes > freeBytes) {
                 error("ERR_NO_SPACE: Need $totalBytes bytes, only $freeBytes bytes available")
             }
 

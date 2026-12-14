@@ -17,6 +17,7 @@ import com.revbackup.core.model.*
 import com.revbackup.core.privilege.PrivilegeManager
 import com.revbackup.app.data.preferences.AppPreferencesRepository
 import com.revbackup.app.data.preferences.AppSwipeAction
+import com.revbackup.app.data.preferences.CustomAppLabel
 import com.revbackup.app.data.preferences.UiPreferences
 import com.revbackup.app.service.BootReceiverController
 import com.revbackup.app.service.ExactScheduleAlarmScheduler
@@ -211,6 +212,7 @@ data class AutomateUiState(
     val fgsQuota: FgsQuotaStatus = FgsQuotaStatus(usedMsInLast24h = 0L),
     val savedApks: List<SavedApkEntry> = emptyList(),
     val packageVisibilityReport: RawPackageVisibilityReport? = null,
+    val localBackupScanReport: String? = null,
     val offlineMessageThreads: List<OfflineConversationSummary> = emptyList(),
     val offlineMessagesByThread: Map<String, List<OfflineChatMessage>> = emptyMap(),
     val offlineMessagesLoading: Boolean = false,
@@ -292,8 +294,17 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         }
         ScheduleWorker.enqueuePeriodicHeartbeat(application.applicationContext)
         safeLaunch {
+            var initializedFilter = false
             prefsRepo.preferencesFlow.collect { ui ->
                 PrivilegeManager.setPreferredMode(ui.preferredAccessMode)
+                if (ui.loaded && !initializedFilter) {
+                    initializedFilter = true
+                    if (ui.showSystemAppsByDefault) {
+                        _appsState.update { st ->
+                            if (st.filter == AppFilter.USER) st.copy(filter = AppFilter.ALL) else st
+                        }
+                    }
+                }
             }
         }
         safeLaunch {
@@ -2354,6 +2365,93 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun runScanLocalAppBackups() {
+        safeLaunch {
+            engine.system.scanLocalAppBackupsDiagnostic().onOk { report ->
+                _automateState.update { it.copy(localBackupScanReport = report) }
+                engine.emitMessage("Completed local app backups scan")
+            }.onErr { engine.emitMessage(it.message) }
+        }
+    }
+
+    fun clearLocalBackupScanReport() {
+        _automateState.update { it.copy(localBackupScanReport = null) }
+    }
+
+    fun setShowSystemAppsByDefault(enabled: Boolean) {
+        safeLaunch {
+            prefsRepo.setShowSystemAppsByDefault(enabled)
+            _appsState.update { st ->
+                val nextFilter = when {
+                    enabled && st.filter == AppFilter.USER -> AppFilter.ALL
+                    !enabled && st.filter == AppFilter.ALL -> AppFilter.USER
+                    else -> st.filter
+                }
+                st.copy(filter = nextFilter)
+            }
+        }
+    }
+
+    fun saveCustomLabel(label: CustomAppLabel, previousName: String? = null) {
+        safeLaunch {
+            prefsRepo.upsertCustomLabel(label, previousName)
+            engine.emitMessage("Saved label '${label.name}'")
+        }
+    }
+
+    fun deleteCustomLabel(labelId: String) {
+        safeLaunch {
+            prefsRepo.deleteCustomLabel(labelId)
+            engine.emitMessage("Deleted label")
+        }
+    }
+
+    fun clearAllCustomLabels() {
+        safeLaunch {
+            prefsRepo.clearAllCustomLabels()
+            engine.emitMessage("Deleted all labels")
+        }
+    }
+
+    fun toggleAppLabel(packageName: String, labelName: String) {
+        safeLaunch {
+            val clean = labelName.trim()
+            if (clean.isBlank()) return@safeLaunch
+            val curr = uiPreferences.value.appTags.toMutableMap()
+            val list = curr[packageName].orEmpty().toMutableList()
+            val existingIdx = list.indexOfFirst { it.equals(clean, ignoreCase = true) }
+            if (existingIdx >= 0) {
+                list.removeAt(existingIdx)
+            } else {
+                list.add(clean)
+            }
+            if (list.isEmpty()) curr.remove(packageName) else curr[packageName] = list
+            prefsRepo.saveAppTags(curr)
+        }
+    }
+
+    fun shareInstalledApk(packageName: String) {
+        safeLaunch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val pm = getApplication<Application>().packageManager
+                    val ai = pm.getApplicationInfo(packageName, 0)
+                    val src = File(ai.sourceDir)
+                    if (!src.exists()) error("APK file not accessible")
+                    val safe = packageName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    val out = File(getApplication<Application>().cacheDir, "${safe}.apk")
+                    src.inputStream().use { inp -> out.outputStream().use { outp -> inp.copyTo(outp, 128 * 1024) } }
+                    out
+                }
+            }
+            res.onSuccess { apkFile ->
+                _shareableBackupFile.value = apkFile
+            }.onFailure { err ->
+                engine.emitMessage("Could not share APK: ${err.message ?: "unknown error"}")
+            }
+        }
+    }
+
     fun saveImportedApkBundle(uri: Uri) {
         safeLaunch {
             engine.vault.saveImportedApkBundle(uri).onOk { entry ->
@@ -2596,7 +2694,9 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         val appsBytes = appsBackups.sumOf { it.sizeBytes.coerceAtLeast(0L) }
         val msgList = specialBackups.filter { rec -> rec.categories.any { it in listOf("messages", "rcs") } }
         val callList = specialBackups.filter { rec -> rec.categories.any { it in listOf("call_logs", "contacts", "calendar") } && rec !in msgList }
-        val otherSpecial = specialBackups.filter { it !in msgList && it !in callList }
+        val wallList = specialBackups.filter { rec -> rec.categories.any { it in listOf("wallpaper", "wallpapers") } && rec !in msgList && rec !in callList }
+        val wifiList = specialBackups.filter { rec -> rec.categories.any { it == "wifi" } && rec !in msgList && rec !in callList && rec !in wallList }
+        val otherSpecial = specialBackups.filter { it !in msgList && it !in callList && it !in wallList && it !in wifiList }
 
         fun estimateSpecialSize(list: List<SpecialBackupRecord>): Long {
             return list.sumOf { rec ->
@@ -2607,6 +2707,8 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
         val msgBytes = estimateSpecialSize(msgList)
         val callBytes = estimateSpecialSize(callList)
+        val wallBytes = estimateSpecialSize(wallList)
+        val wifiBytes = estimateSpecialSize(wifiList)
         val otherSpecialBytes = estimateSpecialSize(otherSpecial)
         val foldersBytes = pathBackups.sumOf { it.sizeBytes.coerceAtLeast(0L) }
         val cacheBytes = folderByteSize(getApplication<Application>().cacheDir)
@@ -2621,13 +2723,14 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
         val categories = listOf(
             VaultSpaceCategory("apps", "Apps", "${appsBackups.size} snapshot(s)", appsBytes, appsBackups.size),
-            VaultSpaceCategory("folders", "Folders", "${pathBackups.size} backup(s)", foldersBytes, pathBackups.size),
             VaultSpaceCategory("messages", "Messages", "${msgList.size} snapshot(s)", msgBytes, msgList.size),
-            VaultSpaceCategory("calls", "Call logs & Contacts", "${callList.size} snapshot(s)", callBytes, callList.size),
-            VaultSpaceCategory("special", "Wallpapers, Wi-Fi & Device", "${otherSpecial.size} snapshot(s)", otherSpecialBytes, otherSpecial.size),
+            VaultSpaceCategory("calls", "Calls", "${callList.size} snapshot(s)", callBytes, callList.size),
+            VaultSpaceCategory("folders", "Folders", "${pathBackups.size} backup(s)", foldersBytes, pathBackups.size),
+            VaultSpaceCategory("wallpapers", "Wallpapers", "${wallList.size} snapshot(s)", wallBytes, wallList.size),
+            VaultSpaceCategory("wifi", "WiFi networks", "${wifiList.size + otherSpecial.size} snapshot(s)", wifiBytes + otherSpecialBytes, wifiList.size + otherSpecial.size),
             VaultSpaceCategory("cache", "Temporary cache", "Safe to clear anytime", cacheBytes, if (cacheBytes > 0L) 1 else 0)
         )
-        val vaultTotal = (appsBytes + foldersBytes + msgBytes + callBytes + otherSpecialBytes).coerceAtLeast(ov.backupsSizeBytes)
+        val vaultTotal = (appsBytes + foldersBytes + msgBytes + callBytes + wallBytes + wifiBytes + otherSpecialBytes).coerceAtLeast(ov.backupsSizeBytes)
         return VaultSpaceBreakdown(
             totalDeviceBytes = totalDev,
             freeDeviceBytes = freeDev.coerceAtLeast(ov.freeStorageBytes),

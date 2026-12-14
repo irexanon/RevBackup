@@ -101,6 +101,7 @@ data class AppEntry(
     val sourceDir: String = "",
     val splitSourceDirs: List<String> = emptyList(),
     val isInstalled: Boolean = true,
+    val isEnabled: Boolean = true,
     val sharedLibs: List<String> = emptyList(),
     val dataSizeBytes: Long = 0L,
     val externalSizeBytes: Long = 0L,
@@ -481,7 +482,14 @@ data class AppEngineConfig(
     val forcePlayStoreInstaller: Boolean = true,
     val includeMagiskDenyList: Boolean = false,
     val perPartSizeLimits: PerPartSizeLimits = PerPartSizeLimits(),
-    val appLabelConfigs: List<AppLabelConfig> = emptyList()
+    val appLabelConfigs: List<AppLabelConfig> = emptyList(),
+    val runtimePermissionsRestoreMode: String = "backed_up", // backed_up | all | none
+    val restoreSpecialDataDefault: Boolean = true,
+    val encryptionPasswordStrategy: String = "standard", // standard | advanced
+    val testPdras: Boolean = false,
+    val extraLogging: Boolean = false,
+    val skipSpaceChecks: Boolean = false,
+    val extendScheduleDataSyncTimeout: Boolean = false
 )
 
 data class BackupDetailItemInfo(

@@ -5,13 +5,15 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -26,41 +28,48 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.revbackup.app.ui.components.*
 import com.revbackup.app.ui.theme.LocalVaultColors
+import com.revbackup.app.ui.theme.MonoFontFamily
 import com.revbackup.core.api.RevFormatters
+import com.revbackup.core.model.AppEngineConfig
 import com.revbackup.core.model.AppEntry
 import com.revbackup.core.model.RawPackageVisibilityReport
 import com.revbackup.core.model.SavedApkEntry
 
 /**
- * Extra Tools screen (Material 3):
- * 1) Fix missing push notifications (GMS/FCM token cleanup, root)
- * 2) Saved APK Library (save .apk/.apks/.xapk/.apkm, install or delete anytime)
- * 3) App visibility check (detects MIUI/HyperOS hidden-app restrictions)
- * 4) Settings JSON transfer & App language
+ * Rev Labs screen (matches Swift Backup 19-00-44):
+ * - Miscellaneous toggles: Test PDRAs, Extra logging, Skip space checks, Extend schedule dataSync timeout
+ * - Tools: Delete GMS files of apps, App visibility diagnostics, Scan local app backups
+ * - Saved APK Library & Portable Settings JSON transfer
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LabsToolsScreen(
     isRooted: Boolean,
+    config: AppEngineConfig,
     apps: List<AppEntry>,
     savedApks: List<SavedApkEntry>,
     visibilityReport: RawPackageVisibilityReport?,
-    currentLanguageTag: String,
+    localScanReport: String?,
+    onUpdateConfig: ((AppEngineConfig) -> AppEngineConfig) -> Unit,
     onRunVisibilityCheck: () -> Unit,
+    onScanLocalBackups: () -> Unit,
+    onClearLocalScanReport: () -> Unit,
     onDeleteGmsForApps: (List<String>) -> Unit,
     onSaveApkBundle: (Uri) -> Unit,
     onInstallApkUri: (Uri) -> Unit,
     onDeleteSavedApk: (String) -> Unit,
     onExportSettingsJson: () -> Unit,
     onImportSettingsJson: (String) -> Unit,
-    onSetLanguageTag: (String) -> Unit,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
     val vault = LocalVaultColors.current
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
     var showGmsPickerSheet by remember { mutableStateOf(false) }
+    var showVisibilityDialog by remember { mutableStateOf(false) }
 
     val saveApkLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) onSaveApkBundle(uri)
@@ -73,30 +82,11 @@ fun LabsToolsScreen(
         }
     }
 
-    val supportedLocales = remember {
-        listOf(
-            "" to "System default",
-            "en" to "English",
-            "es" to "Español",
-            "de" to "Deutsch",
-            "fr" to "Français",
-            "pt" to "Português",
-            "ru" to "Русский",
-            "zh-CN" to "中文",
-            "ja" to "日本語",
-            "ko" to "한국어",
-            "hi" to "हिन्दी",
-            "ar" to "العربية",
-            "tr" to "Türkçe"
-        )
-    }
-
     Scaffold(
-        containerColor = cs.surface,
+        containerColor = cs.background,
         topBar = {
             SubScreenTopBar(
-                title = "Extra tools",
-                subtitle = "APK library, notification fix & checks",
+                title = "Rev Labs",
                 onBack = onBack
             )
         }
@@ -104,61 +94,172 @@ fun LabsToolsScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(padding)
+                .testTag("labs_tools_screen"),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = navBottom + 28.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            // 1. Saved APKs Library
+            // 1. Miscellaneous (matches 19-00-44)
             item {
-                SectionHeader(
-                    title = "Saved APK library (${savedApks.size})",
-                    trailing = {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(
+                        text = "Miscellaneous",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.primary,
+                        modifier = Modifier.padding(start = 6.dp, bottom = 4.dp)
+                    )
+                    ConnectedGroupItem(
+                        title = "Test PDRAs",
+                        subtitle = "Use only when support asks",
+                        icon = Icons.Rounded.Science,
+                        iconBg = cs.primaryContainer,
+                        iconTint = cs.onPrimaryContainer,
+                        position = ConnectedGroupPosition.TOP,
+                        trailing = {
+                            RevBackupSwitch(
+                                checked = config.testPdras,
+                                onCheckedChange = { v -> onUpdateConfig { it.copy(testPdras = v) } }
+                            )
+                        }
+                    )
+                    ConnectedGroupItem(
+                        title = "Extra logging",
+                        subtitle = "More SLog details",
+                        icon = Icons.Rounded.BugReport,
+                        iconBg = cs.secondaryContainer,
+                        iconTint = cs.onSecondaryContainer,
+                        position = ConnectedGroupPosition.MIDDLE,
+                        trailing = {
+                            RevBackupSwitch(
+                                checked = config.extraLogging,
+                                onCheckedChange = { v -> onUpdateConfig { it.copy(extraLogging = v) } }
+                            )
+                        }
+                    )
+                    ConnectedGroupItem(
+                        title = "Skip space checks",
+                        subtitle = "For systems reporting free space incorrectly",
+                        icon = Icons.Rounded.Storage,
+                        iconBg = vault.warningContainer,
+                        iconTint = vault.onWarningContainer,
+                        position = ConnectedGroupPosition.MIDDLE,
+                        trailing = {
+                            RevBackupSwitch(
+                                checked = config.skipSpaceChecks,
+                                onCheckedChange = { v ->
+                                    onUpdateConfig { it.copy(skipSpaceChecks = v, spacePreflight = !v) }
+                                }
+                            )
+                        }
+                    )
+                    ConnectedGroupItem(
+                        title = "Extend schedule dataSync timeout",
+                        subtitle = "Root or Shizuku. Temporarily raises Android dataSync foreground service timeout to 24h while scheduled backups run, then restores it.",
+                        icon = Icons.Rounded.Timer,
+                        iconBg = cs.tertiaryContainer,
+                        iconTint = cs.onTertiaryContainer,
+                        position = ConnectedGroupPosition.MIDDLE,
+                        trailing = {
+                            RevBackupSwitch(
+                                checked = config.extendScheduleDataSyncTimeout,
+                                onCheckedChange = { v -> onUpdateConfig { it.copy(extendScheduleDataSyncTimeout = v) } }
+                            )
+                        }
+                    )
+                    ConnectedGroupItem(
+                        title = "Delete GMS files of apps",
+                        subtitle = if (isRooted) "Fix restored app notifications" else "Fix restored app notifications (requires Root)",
+                        icon = Icons.Rounded.NotificationsOff,
+                        iconBg = vault.dangerContainer,
+                        iconTint = vault.onDangerContainer,
+                        position = ConnectedGroupPosition.MIDDLE,
+                        onClick = { showGmsPickerSheet = true },
+                        modifier = Modifier.testTag("labs_delete_gms")
+                    )
+                    ConnectedGroupItem(
+                        title = "App visibility diagnostics",
+                        subtitle = visibilityReport?.let {
+                            "${it.totalVisible} packages (${it.userAppsCount} user, ${it.systemAppsCount} system)"
+                        } ?: "Inspect the raw packages visible to RevBackup",
+                        icon = Icons.Rounded.Visibility,
+                        iconBg = cs.primaryContainer,
+                        iconTint = cs.onPrimaryContainer,
+                        position = ConnectedGroupPosition.MIDDLE,
+                        onClick = {
+                            onRunVisibilityCheck()
+                            showVisibilityDialog = true
+                        },
+                        modifier = Modifier.testTag("labs_visibility_diagnostics")
+                    )
+                    ConnectedGroupItem(
+                        title = "Scan local app backups",
+                        subtitle = "Find out why backups aren't showing up",
+                        icon = Icons.Rounded.ManageSearch,
+                        iconBg = vault.verifiedContainer,
+                        iconTint = vault.onVerifiedContainer,
+                        position = ConnectedGroupPosition.BOTTOM,
+                        onClick = onScanLocalBackups,
+                        modifier = Modifier.testTag("labs_scan_local_backups")
+                    )
+                }
+            }
+
+            // 2. Saved APK library
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Saved APK library (${savedApks.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.primary
+                        )
                         FilledTonalButton(
                             onClick = { saveApkLauncher.launch(arrayOf("*/*")) },
                             shape = CircleShape,
-                            modifier = Modifier.testTag("labs_save_apk_btn")
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                         ) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Add APK")
+                            Icon(Icons.Rounded.Add, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Save APK")
                         }
                     }
-                )
-                VaultCard(containerColor = cs.surfaceContainerLow) {
-                    Text(
-                        text = "Keep .apk, .apks, .xapk, or .apkm installers inside your backup folder to install anytime later.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.onSurfaceVariant
-                    )
                     if (savedApks.isEmpty()) {
-                        FriendlyInfoBanner(
-                            icon = Icons.Rounded.Android,
-                            title = "No saved installers yet",
-                            subtitle = "Tap Add APK above to archive an installer without installing it right away."
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = cs.surfaceContainerLow,
+                            border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Store .apk, .apks, .xapk, or .apkm bundles locally to install anytime without searching your downloads.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                                modifier = Modifier.padding(16.dp)
+                            )
+                        }
                     } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             savedApks.forEach { apk ->
                                 Surface(
                                     shape = RoundedCornerShape(16.dp),
-                                    color = cs.surfaceContainerHigh
+                                    color = cs.surfaceContainerLow,
+                                    border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.35f)),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(40.dp)
-                                                .clip(CircleShape)
-                                                .background(cs.primaryContainer),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(Icons.Rounded.Android, contentDescription = null, tint = cs.onPrimaryContainer, modifier = Modifier.size(20.dp))
-                                        }
+                                        Icon(Icons.Rounded.Android, null, tint = cs.primary)
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
                                                 text = apk.fileName,
@@ -168,24 +269,18 @@ fun LabsToolsScreen(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
-                                                text = "${apk.packageName} ${apk.versionName} · ${RevFormatters.formatBytes(apk.sizeBytes)}",
-                                                style = MaterialTheme.typography.labelSmall,
+                                                text = "${apk.versionName.ifBlank { apk.packageName }} · ${RevFormatters.formatBytes(apk.sizeBytes)}",
+                                                style = MaterialTheme.typography.bodySmall,
                                                 color = cs.onSurfaceVariant,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
-                                        FilledTonalIconButton(
-                                            onClick = { onInstallApkUri(Uri.fromFile(java.io.File(apk.absolutePath))) },
-                                            modifier = Modifier.size(44.dp)
-                                        ) {
-                                            Icon(Icons.Rounded.InstallMobile, contentDescription = "Install saved APK", modifier = Modifier.size(20.dp))
+                                        IconButton(onClick = { onInstallApkUri(Uri.fromFile(java.io.File(apk.absolutePath))) }) {
+                                            Icon(Icons.Rounded.InstallMobile, "Install APK", tint = cs.primary)
                                         }
-                                        IconButton(
-                                            onClick = { onDeleteSavedApk(apk.absolutePath) },
-                                            modifier = Modifier.size(44.dp)
-                                        ) {
-                                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete saved APK", tint = cs.error, modifier = Modifier.size(20.dp))
+                                        IconButton(onClick = { onDeleteSavedApk(apk.absolutePath) }) {
+                                            Icon(Icons.Rounded.DeleteOutline, "Delete APK", tint = cs.error)
                                         }
                                     }
                                 }
@@ -195,255 +290,190 @@ fun LabsToolsScreen(
                 }
             }
 
-            // 2. Fix missing push notifications (Root)
+            // 3. Settings JSON Transfer
             item {
-                SectionHeader(title = "Post-restore fixes")
-                VaultCard(containerColor = cs.surfaceContainerLow) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(42.dp)
-                                .clip(CircleShape)
-                                .background(vault.warningContainer),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Rounded.NotificationsActive, contentDescription = null, tint = vault.onWarningContainer)
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Fix missing push notifications", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "Clears old notification tokens (GMS/FCM) for apps that stop notifying after a restore.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = cs.onSurfaceVariant
-                            )
-                        }
-                    }
-                    Button(
-                        onClick = { showGmsPickerSheet = true },
-                        enabled = isRooted,
-                        shape = CircleShape,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("labs_gms_open")
-                    ) {
-                        Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (isRooted) "Choose apps to fix" else "Requires root access")
-                    }
-                }
-            }
-
-            // 3. App Visibility Check
-            item {
-                SectionHeader(title = "Device checks")
-                VaultCard(containerColor = cs.surfaceContainerLow) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(42.dp)
-                                .clip(CircleShape)
-                                .background(cs.secondaryContainer),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Rounded.Visibility, contentDescription = null, tint = cs.onSecondaryContainer)
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Check installed app visibility", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "Helpful on Xiaomi / MIUI / HyperOS if some installed apps are missing from the list.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = cs.onSurfaceVariant
-                            )
-                        }
-                    }
-                    if (visibilityReport != null) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = cs.surfaceContainerHigh
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = "${visibilityReport.totalVisible} apps visible (${visibilityReport.userAppsCount} user · ${visibilityReport.systemAppsCount} system · ${visibilityReport.disabledCount} disabled)",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = "System access check: ${visibilityReport.miuiGetInstalledAppsStatus}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = cs.primary
-                                )
-                            }
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(
-                            onClick = onRunVisibilityCheck,
-                            shape = CircleShape,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("labs_visibility_run")
-                        ) {
-                            Text("Run check")
-                        }
-                        if (visibilityReport != null) {
-                            OutlinedButton(
-                                onClick = {
-                                    val share = Intent(Intent.ACTION_SEND).apply {
-                                        type = "text/plain"
-                                        putExtra(Intent.EXTRA_SUBJECT, "RevBackup App Visibility Report")
-                                        putExtra(Intent.EXTRA_TEXT, visibilityReport.shareableText)
-                                    }
-                                    runCatching { context.startActivity(Intent.createChooser(share, "Share report")) }
-                                },
-                                shape = CircleShape,
-                                modifier = Modifier.heightIn(min = 48.dp)
-                            ) {
-                                Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Share")
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 4. Quick Settings Transfer (JSON)
-            item {
-                SectionHeader(title = "Settings transfer")
-                VaultCard(containerColor = cs.surfaceContainerLow) {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Text(
-                        text = "Export or import your RevBackup rules, labels, schedules, and appearance as a plain JSON file.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.onSurfaceVariant
+                        text = "Portable settings",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.primary,
+                        modifier = Modifier.padding(start = 6.dp, bottom = 4.dp)
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(
-                            onClick = onExportSettingsJson,
-                            shape = CircleShape,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("labs_export_json")
-                        ) {
-                            Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Export JSON")
-                        }
-                        OutlinedButton(
-                            onClick = { importSettingsLauncher.launch(arrayOf("application/json", "*/*")) },
-                            shape = CircleShape,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("labs_import_json")
-                        ) {
-                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Import JSON")
-                        }
-                    }
+                    ConnectedGroupItem(
+                        title = "Export settings as JSON",
+                        subtitle = "Share a portable backup of RevBackup settings, labels & schedules",
+                        icon = Icons.Rounded.UploadFile,
+                        iconBg = cs.primaryContainer,
+                        iconTint = cs.onPrimaryContainer,
+                        position = ConnectedGroupPosition.TOP,
+                        onClick = onExportSettingsJson
+                    )
+                    ConnectedGroupItem(
+                        title = "Import settings JSON",
+                        subtitle = "Restore preferences and schedules from an exported JSON bundle",
+                        icon = Icons.Rounded.Download,
+                        iconBg = cs.secondaryContainer,
+                        iconTint = cs.onSecondaryContainer,
+                        position = ConnectedGroupPosition.BOTTOM,
+                        onClick = { importSettingsLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }
+                    )
                 }
             }
-
-            // 5. App Language
-            item {
-                SectionHeader(title = "App language")
-                VaultCard(containerColor = cs.surfaceContainerLow) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        supportedLocales.forEach { (tag, label) ->
-                            FilterChip(
-                                selected = currentLanguageTag.equals(tag, ignoreCase = true),
-                                onClick = { onSetLanguageTag(tag) },
-                                label = { Text(label) }
-                            )
-                        }
-                    }
-                }
-            }
-
-            item { Spacer(Modifier.navigationBarsPadding()) }
         }
     }
 
+    // Visibility diagnostics dialog
+    if (showVisibilityDialog && visibilityReport != null) {
+        AlertDialog(
+            onDismissRequest = { showVisibilityDialog = false },
+            title = { Text("App visibility diagnostics") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Total visible: ${visibilityReport.totalVisible} (User: ${visibilityReport.userAppsCount}, System: ${visibilityReport.systemAppsCount}, Disabled: ${visibilityReport.disabledCount})",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "MIUI / OEM status: ${visibilityReport.miuiGetInstalledAppsStatus}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant
+                    )
+                    HorizontalDivider()
+                    Text(
+                        text = visibilityReport.shareableText.take(4000),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = MonoFontFamily,
+                        color = cs.onSurfaceVariant
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        runCatching {
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, visibilityReport.shareableText)
+                            }
+                            context.startActivity(Intent.createChooser(send, "Share visibility diagnostics"))
+                        }
+                    }
+                ) { Text("Share") }
+            },
+            confirmButton = {
+                TextButton(onClick = { showVisibilityDialog = false }) { Text("Close") }
+            }
+        )
+    }
+
+    // Local app backups scan report dialog
+    if (localScanReport != null) {
+        AlertDialog(
+            onDismissRequest = onClearLocalScanReport,
+            title = { Text("Local app backups scan") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        text = localScanReport,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = MonoFontFamily,
+                        color = cs.onSurface
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        runCatching {
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, localScanReport)
+                            }
+                            context.startActivity(Intent.createChooser(send, "Share local scan report"))
+                        }
+                    }
+                ) { Text("Share") }
+            },
+            confirmButton = {
+                TextButton(onClick = onClearLocalScanReport) { Text("Close") }
+            }
+        )
+    }
+
+    // GMS Picker sheet
     if (showGmsPickerSheet) {
-        val installedUserApps = remember(apps) { apps.filter { it.isInstalled && !it.isSystem } }
-        var selectedPkgs by remember { mutableStateOf(setOf<String>()) }
-        ModalBottomSheet(
+        var selectedPkgs by remember { mutableStateOf(emptySet<String>()) }
+        var query by remember { mutableStateOf("") }
+        val filteredApps = remember(apps, query) {
+            val q = query.trim()
+            apps.filter { it.isInstalled && (q.isEmpty() || it.label.contains(q, true) || it.packageName.contains(q, true)) }
+                .sortedBy { it.label.lowercase() }
+        }
+        AlertDialog(
             onDismissRequest = { showGmsPickerSheet = false },
-            containerColor = cs.surfaceContainerLow,
-            dragHandle = { BottomSheetDefaults.DragHandle() }
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text("Select apps to refresh notifications", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text(
-                    "Force-stops selected apps and clears stale notification tokens so they re-register cleanly.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = cs.onSurfaceVariant
-                )
-                LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
-                    items(installedUserApps, key = { it.packageName }) { app ->
-                        val checked = app.packageName in selectedPkgs
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable {
-                                    selectedPkgs = if (checked) selectedPkgs - app.packageName else selectedPkgs + app.packageName
+            title = { Text("Delete GMS files of apps") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Clears stale Firebase/GMS push notification tokens so restored apps re-register notifications.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = { Text("Search apps") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    LazyColumn(modifier = Modifier.heightIn(max = 260.dp)) {
+                        items(filteredApps, key = { it.packageName }) { app ->
+                            val checked = selectedPkgs.contains(app.packageName)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        selectedPkgs = if (checked) selectedPkgs - app.packageName else selectedPkgs + app.packageName
+                                    }
+                                    .padding(vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = {
+                                        selectedPkgs = if (checked) selectedPkgs - app.packageName else selectedPkgs + app.packageName
+                                    }
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(app.label, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(app.packageName, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
-                                .padding(vertical = 6.dp, horizontal = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Checkbox(
-                                checked = checked,
-                                onCheckedChange = {
-                                    selectedPkgs = if (checked) selectedPkgs - app.packageName else selectedPkgs + app.packageName
-                                }
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(app.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                Text(app.packageName, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
                             }
                         }
                     }
                 }
-                Button(
-                    onClick = {
-                        val targets = selectedPkgs.toList()
-                        showGmsPickerSheet = false
-                        if (targets.isNotEmpty()) onDeleteGmsForApps(targets)
-                    },
+            },
+            dismissButton = { TextButton(onClick = { showGmsPickerSheet = false }) { Text("Cancel") } },
+            confirmButton = {
+                TextButton(
                     enabled = selectedPkgs.isNotEmpty(),
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 50.dp)
-                ) {
-                    Text("Refresh notifications (${selectedPkgs.size})")
-                }
+                    onClick = {
+                        onDeleteGmsForApps(selectedPkgs.toList())
+                        showGmsPickerSheet = false
+                    }
+                ) { Text("Clean (${selectedPkgs.size})", fontWeight = FontWeight.SemiBold) }
             }
-        }
+        )
     }
 }

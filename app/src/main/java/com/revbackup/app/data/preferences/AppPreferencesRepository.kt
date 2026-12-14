@@ -21,19 +21,32 @@ private val Context.revBackupDataStore: DataStore<Preferences> by preferencesDat
 )
 
 enum class AppSwipeAction(val label: String) {
+    NONE("None"),
+    LAUNCH("Launch"),
+    ENABLE_DISABLE("Enable/Disable apps"),
+    UNINSTALL("Uninstall"),
+    FORCE_STOP("Force stop"),
+    PLAY_STORE("Play store"),
+    CLEAR_DATA("Clear data"),
+    APP_INFO("App info"),
+    SHARE_APK("Share APK"),
     BACKUP("Backup"),
     RESTORE("Restore"),
-    LAUNCH("Launch"),
     LABELS("Labels"),
     FAVORITE("Favorite"),
-    DETAILS("Details"),
-    NONE("None");
+    DETAILS("Details");
 
     companion object {
         fun fromNameOrDefault(name: String, fallback: AppSwipeAction): AppSwipeAction =
             entries.firstOrNull { it.name.equals(name.trim(), ignoreCase = true) } ?: fallback
     }
 }
+
+data class CustomAppLabel(
+    val id: String,
+    val name: String,
+    val colorHex: Long = 0xFF1F9A58L
+)
 
 data class UiPreferences(
     val theme: ThemePreference = ThemePreference.DARK,
@@ -48,6 +61,7 @@ data class UiPreferences(
     val susfsHintDismissed: Boolean = false,
     val backupPresets: List<BackupPreset> = defaultBackupPresets(),
     val appTags: Map<String, List<String>> = emptyMap(),
+    val customLabels: List<CustomAppLabel> = emptyList(),
     // Per-category backup settings (Messages, Call logs, Folders)
     val messagesIncludeMms: Boolean = true,
     val messagesIncludeRcs: Boolean = true,
@@ -108,6 +122,7 @@ class AppPreferencesRepository(private val context: Context) {
         val SUSFS_HINT_DISMISSED = booleanPreferencesKey("susfs_hint_dismissed")
         val BACKUP_PRESETS_JSON = stringPreferencesKey("backup_presets_json")
         val APP_TAGS_JSON = stringPreferencesKey("app_tags_json")
+        val CUSTOM_APP_LABELS_JSON = stringPreferencesKey("custom_app_labels_json")
         val MSG_INCLUDE_MMS = booleanPreferencesKey("msg_include_mms")
         val MSG_INCLUDE_RCS = booleanPreferencesKey("msg_include_rcs")
         val MSG_PORTABLE_JSON = booleanPreferencesKey("msg_portable_json")
@@ -137,6 +152,7 @@ class AppPreferencesRepository(private val context: Context) {
         val styleName = prefs[Keys.THEME_STYLE] ?: AppThemeStyle.OBSIDIAN_MINT.name
         val presets = prefs[Keys.BACKUP_PRESETS_JSON]?.let(::decodePresets) ?: defaultBackupPresets()
         val tags = prefs[Keys.APP_TAGS_JSON]?.let(::decodeAppTags) ?: emptyMap()
+        val customLabels = prefs[Keys.CUSTOM_APP_LABELS_JSON]?.let(::decodeCustomLabels) ?: emptyList()
         val bookmarks = prefs[Keys.FOLDER_BOOKMARKS_JSON]?.let(::decodeFolderBookmarks) ?: emptyList()
         val leftSwipes = prefs[Keys.LEFT_SWIPE_ACTIONS]?.let { decodeSwipeActions(it, listOf(AppSwipeAction.BACKUP, AppSwipeAction.LABELS)) }
             ?: listOf(AppSwipeAction.BACKUP, AppSwipeAction.LABELS)
@@ -155,6 +171,7 @@ class AppPreferencesRepository(private val context: Context) {
             susfsHintDismissed = prefs[Keys.SUSFS_HINT_DISMISSED] ?: false,
             backupPresets = presets,
             appTags = tags,
+            customLabels = customLabels,
             messagesIncludeMms = prefs[Keys.MSG_INCLUDE_MMS] ?: true,
             messagesIncludeRcs = prefs[Keys.MSG_INCLUDE_RCS] ?: true,
             messagesPortableJson = prefs[Keys.MSG_PORTABLE_JSON] ?: true,
@@ -287,6 +304,63 @@ class AppPreferencesRepository(private val context: Context) {
 
     suspend fun saveAppTags(tags: Map<String, List<String>>) {
         context.revBackupDataStore.edit { it[Keys.APP_TAGS_JSON] = encodeAppTags(tags) }
+    }
+
+    suspend fun setShowSystemAppsByDefault(enabled: Boolean) {
+        context.revBackupDataStore.edit { it[Keys.SHOW_SYSTEM_APPS] = enabled }
+    }
+
+    suspend fun saveCustomLabels(labels: List<CustomAppLabel>) {
+        context.revBackupDataStore.edit { it[Keys.CUSTOM_APP_LABELS_JSON] = encodeCustomLabels(labels) }
+    }
+
+    suspend fun upsertCustomLabel(label: CustomAppLabel, previousName: String? = null) {
+        context.revBackupDataStore.edit { prefs ->
+            val current = prefs[Keys.CUSTOM_APP_LABELS_JSON]?.let(::decodeCustomLabels)?.toMutableList() ?: mutableListOf()
+            val idx = current.indexOfFirst { it.id == label.id }
+            if (idx >= 0) current[idx] = label else current.add(label)
+            prefs[Keys.CUSTOM_APP_LABELS_JSON] = encodeCustomLabels(current.take(100))
+            if (!previousName.isNullOrBlank() && !previousName.equals(label.name, ignoreCase = false)) {
+                val tags = prefs[Keys.APP_TAGS_JSON]?.let(::decodeAppTags)?.toMutableMap() ?: mutableMapOf()
+                var changed = false
+                tags.keys.toList().forEach { pkg ->
+                    val list = tags[pkg].orEmpty()
+                    if (list.any { it.equals(previousName, ignoreCase = true) }) {
+                        tags[pkg] = list.map { if (it.equals(previousName, ignoreCase = true)) label.name else it }.distinct()
+                        changed = true
+                    }
+                }
+                if (changed) prefs[Keys.APP_TAGS_JSON] = encodeAppTags(tags)
+            }
+        }
+    }
+
+    suspend fun deleteCustomLabel(labelId: String) {
+        context.revBackupDataStore.edit { prefs ->
+            val current = prefs[Keys.CUSTOM_APP_LABELS_JSON]?.let(::decodeCustomLabels) ?: emptyList()
+            val target = current.firstOrNull { it.id == labelId }
+            val next = current.filterNot { it.id == labelId }
+            prefs[Keys.CUSTOM_APP_LABELS_JSON] = encodeCustomLabels(next)
+            if (target != null) {
+                val tags = prefs[Keys.APP_TAGS_JSON]?.let(::decodeAppTags)?.toMutableMap() ?: mutableMapOf()
+                var changed = false
+                tags.keys.toList().forEach { pkg ->
+                    val filtered = tags[pkg].orEmpty().filterNot { it.equals(target.name, ignoreCase = true) }
+                    if (filtered.size != tags[pkg].orEmpty().size) {
+                        if (filtered.isEmpty()) tags.remove(pkg) else tags[pkg] = filtered
+                        changed = true
+                    }
+                }
+                if (changed) prefs[Keys.APP_TAGS_JSON] = encodeAppTags(tags)
+            }
+        }
+    }
+
+    suspend fun clearAllCustomLabels() {
+        context.revBackupDataStore.edit { prefs ->
+            prefs[Keys.CUSTOM_APP_LABELS_JSON] = "[]"
+            prefs[Keys.APP_TAGS_JSON] = "{}"
+        }
     }
 
     suspend fun setSafTreeUri(uri: String) {
@@ -438,6 +512,35 @@ class AppPreferencesRepository(private val context: Context) {
                     uriOrPath = uriOrPath,
                     isSafUri = o.optBoolean("isSafUri", false),
                     addedAt = o.optString("addedAt", "")
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeCustomLabels(labels: List<CustomAppLabel>): String {
+        val arr = JSONArray()
+        labels.forEach { l ->
+            arr.put(
+                JSONObject()
+                    .put("id", l.id)
+                    .put("name", l.name)
+                    .put("colorHex", l.colorHex)
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun decodeCustomLabels(raw: String): List<CustomAppLabel> {
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val name = o.optString("name").trim()
+                if (name.isBlank()) return@mapNotNull null
+                CustomAppLabel(
+                    id = o.optString("id", "lbl_$i"),
+                    name = name,
+                    colorHex = o.optLong("colorHex", 0xFF1F9A58L)
                 )
             }
         }.getOrDefault(emptyList())
