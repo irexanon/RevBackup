@@ -17,9 +17,18 @@ import android.provider.Telephony
 object DefaultSmsRoleHelper {
 
     fun isDefaultSmsApp(context: Context): Boolean {
-        return runCatching {
+        val byPackage = runCatching {
             Telephony.Sms.getDefaultSmsPackage(context) == context.packageName
         }.getOrDefault(false)
+        if (byPackage) return true
+        // Android 10+: the SMS role is the source of truth; some OEM builds report a stale
+        // default package while the role is already held by this app.
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                val rm = context.getSystemService(RoleManager::class.java)
+                rm != null && rm.isRoleAvailable(RoleManager.ROLE_SMS) && rm.isRoleHeld(RoleManager.ROLE_SMS)
+            }.getOrDefault(false)
+        } else false
     }
 
     fun createRequestRoleIntent(context: Context): Intent? {

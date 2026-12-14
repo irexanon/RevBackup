@@ -176,7 +176,12 @@ fun SystemToolHostScreen(
             onLoadCallLogPreviews = onLoadCallLogPreviews,
             onLoadWifiNetworks = onLoadWifiNetworks,
             isDefaultSmsApp = isDefaultSmsApp,
-            onStartBackup = onStartSpecialBackup,
+            // Swift flows call (cats, passphrase, destId, portableJson, pick); the VM expects
+            // (cats, compression, password, portableJson, pick). Adapt so the destination id is
+            // never mistaken for a password.
+            onStartBackup = { cats, pass, _, portable, pick ->
+                onStartSpecialBackup(cats, "zstd:1", pass, portable, pick)
+            },
             onStartRestore = onStartSpecialRestore,
             onDeleteBackup = onDeleteSpecialBackup,
             onShareBackup = onShareSpecialBackup

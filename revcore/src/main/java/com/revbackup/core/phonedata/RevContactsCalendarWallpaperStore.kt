@@ -132,21 +132,45 @@ class RevContactsCalendarWallpaperStore(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     suspend fun loadWallpaperPreviewBitmap(): Bitmap? = withContext(Dispatchers.IO) {
-        runCatching {
-            val wm = WallpaperManager.getInstance(context)
-            val dr = wm.peekDrawable() ?: return@runCatching null
-            if (dr is BitmapDrawable && dr.bitmap != null) {
-                dr.bitmap
-            } else {
-                val w = dr.intrinsicWidth.coerceIn(180, 480)
-                val h = dr.intrinsicHeight.coerceIn(240, 720)
-                Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { bmp ->
-                    val c = Canvas(bmp)
-                    dr.setBounds(0, 0, c.width, c.height)
-                    dr.draw(c)
-                }
+        fun drawableToBitmap(dr: android.graphics.drawable.Drawable): Bitmap? = runCatching {
+            if (dr is BitmapDrawable && dr.bitmap != null) return@runCatching dr.bitmap
+            val w = dr.intrinsicWidth.takeIf { it > 0 }?.coerceIn(180, 720) ?: 360
+            val h = dr.intrinsicHeight.takeIf { it > 0 }?.coerceIn(240, 1280) ?: 640
+            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { bmp ->
+                val c = Canvas(bmp)
+                dr.setBounds(0, 0, c.width, c.height)
+                dr.draw(c)
             }
         }.getOrNull()
+
+        val wm = WallpaperManager.getInstance(context)
+
+        // 1) Static wallpaper (null while a live wallpaper is active).
+        runCatching { wm.peekDrawable() }.getOrNull()?.let { dr ->
+            drawableToBitmap(dr)?.let { return@withContext it }
+        }
+
+        // 2) Live wallpaper: use its thumbnail from the package manager.
+        runCatching { wm.wallpaperInfo?.loadThumbnail(context.packageManager) }.getOrNull()?.let { dr ->
+            drawableToBitmap(dr)?.let { return@withContext it }
+        }
+
+        // 3) Root: decode the system wallpaper store directly.
+        runCatching {
+            val tmp = File(context.cacheDir, "wp_preview_${System.currentTimeMillis()}.img")
+            val r = com.revbackup.core.privilege.RootShell.execRoot(
+                "f=/data/system/users/0/wallpaper; [ -s \"${'$'}f\" ] && cp \"${'$'}f\" '${tmp.absolutePath}' && chmod 666 '${tmp.absolutePath}'"
+            )
+            if (r.exitCode == 0 && tmp.length() > 0) {
+                val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 }
+                val bmp = android.graphics.BitmapFactory.decodeFile(tmp.absolutePath, opts)
+                tmp.delete()
+                if (bmp != null) return@withContext bmp
+            } else tmp.delete()
+        }
+
+        // 4) Last resort: the system's default wallpaper drawable.
+        runCatching { wm.drawable }.getOrNull()?.let { dr -> drawableToBitmap(dr) }
     }
 
 

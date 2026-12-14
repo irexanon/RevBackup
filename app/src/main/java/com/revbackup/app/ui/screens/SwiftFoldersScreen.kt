@@ -1202,7 +1202,7 @@ internal fun SwiftFoldersScreen(
                                     showBackupStrategySheet = false
                                     val dest = if (toCloud && hasCloudConnected) "auto" else "local"
                                     val modeArg = if (strategyIdx == 1) "incremental" else "full"
-                                    onStartBackup(bm.uriOrPath, "", dest, modeArg)
+                                    onStartBackup(bm.uriOrPath, "zstd:1", "", modeArg)
                                 },
                                 enabled = toDevice || (toCloud && hasCloudConnected),
                                 shape = CircleShape,
