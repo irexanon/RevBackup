@@ -189,43 +189,6 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Surface(
-                            onClick = { showQuickBackupSheet = true },
-                            shape = CircleShape,
-                            color = cs.primaryContainer,
-                            modifier = Modifier
-                                .size(44.dp)
-                                .testTag("home_quick_backup_button")
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Bolt,
-                                    contentDescription = "Quick backup menu",
-                                    tint = cs.onPrimaryContainer,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                        Surface(
-                            onClick = {
-                                onRunHealthScan()
-                                showHealthSheet = true
-                            },
-                            shape = CircleShape,
-                            color = cs.surfaceContainerHigh,
-                            modifier = Modifier
-                                .size(44.dp)
-                                .testTag("home_health_button")
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.HealthAndSafety,
-                                    contentDescription = "Backup health check",
-                                    tint = if (healthReport != null && healthReport.score >= 80) vault.verified else cs.onSurface,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                        Surface(
                             onClick = { onNavigate(HomeDestination.GLOBAL_SEARCH) },
                             shape = CircleShape,
                             color = cs.surfaceContainerHigh,

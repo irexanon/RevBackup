@@ -161,7 +161,7 @@ fun AppsScreen(
 
     ModalNavigationDrawer(
         drawerState = drawerState,
-        gesturesEnabled = state.screenMode == AppsScreenMode.LOCAL_APPS,
+        gesturesEnabled = false,
         drawerContent = {
             ModalDrawerSheet(
                 modifier = Modifier
@@ -358,14 +358,8 @@ fun AppsScreen(
 
                             CircularIconButton(
                                 icon = Icons.Rounded.FilterList,
-                                contentDescription = "Filter drawer and sort",
-                                onClick = {
-                                    if (state.screenMode == AppsScreenMode.LOCAL_APPS) {
-                                        scope.launch { drawerState.open() }
-                                    } else {
-                                        showFilterSheet = true
-                                    }
-                                },
+                                contentDescription = "Filter and sort apps",
+                                onClick = { showFilterSheet = true },
                                 containerColor = if (hasAdvancedFilter) cs.primary else cs.surfaceContainerHigh,
                                 contentColor = if (hasAdvancedFilter) cs.onPrimary else cs.onSurface,
                                 size = 40.dp,
