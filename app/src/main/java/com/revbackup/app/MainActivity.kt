@@ -341,7 +341,8 @@ private fun RevBackupAppShell(
                 navigate(ActiveSubScreen.PATHS)
             }
             HomeDestination.RESTORE_FOLDERS -> {
-                toolInitialTab = 1
+                // Folders page: tab 0 = local folder setups (restore from device), tab 1 = Cloud backups.
+                toolInitialTab = 0
                 navigate(ActiveSubScreen.PATHS)
             }
             HomeDestination.ADB_TREE -> navigate(ActiveSubScreen.ADB)
