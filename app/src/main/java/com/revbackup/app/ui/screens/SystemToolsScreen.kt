@@ -337,6 +337,11 @@ private fun SpecialDataScreen(
         if (grants.isNotEmpty() && grants.values.all { it }) {
             onRefresh()
             pendingActionAfterPerms?.invoke()
+        } else if (isRooted) {
+            // Root can lift the "restricted settings" block and grant the permission itself
+            // (done in the engine), so continue instead of stopping the user.
+            onRefresh()
+            pendingActionAfterPerms?.invoke()
         } else {
             // Denied (or blocked by Android's "restricted settings" for sideloaded apps):
             // tell the user exactly where to allow it instead of failing silently.

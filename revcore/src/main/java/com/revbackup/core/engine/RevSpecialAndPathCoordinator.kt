@@ -129,7 +129,7 @@ internal class RevSpecialAndPathCoordinator(
         tracker.notifyForegroundStart(title)
         val job = tracker.scope.launch {
             val res = phoneDataEngine.restoreSpecialWithOutcomes(
-                ref = ref, categories = categories, passphrase = password,
+                ref = ref, categories = categories, passphrase = password.ifBlank { store.readGlobalPassphrase() },
                 onProgress = { pct, phase, item ->
                     tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "special-restore", percent = pct, phase = phase, item = item))
                 },
@@ -593,8 +593,10 @@ internal class RevSpecialAndPathCoordinator(
         tracker.notifyForegroundStart(title)
         val job = tracker.scope.launch {
             val startMs = System.currentTimeMillis()
-            val effectivePass = password.ifBlank { store.readGlobalPassphrase() }
-            val unifiedMf = store.unifiedStore.inspectBackup(ref, effectivePass)
+            val candidatePass = password.ifBlank { store.readGlobalPassphrase() }
+            val unifiedMf = store.unifiedStore.inspectBackup(ref, candidatePass)
+            // Never try to decrypt a backup that was saved without encryption.
+            val effectivePass = if (unifiedMf != null && !unifiedMf.encrypted) "" else candidatePass
             val mfFile = File(ref, "manifest.json")
             val mfObj = runCatching { if (mfFile.exists()) JSONObject(mfFile.readText()) else null }.getOrNull()
             val hasSafUri = unifiedMf?.folderMeta?.safTreeUri.orEmpty().isNotBlank() ||

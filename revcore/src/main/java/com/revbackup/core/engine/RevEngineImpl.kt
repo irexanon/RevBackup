@@ -195,7 +195,11 @@ internal class RevEngineImpl(private val env: EngineEnvironment) : RevEngine, Re
             list.size to list.maxByOrNull { it.createdAt }?.createdAt
         }
         val cachedByPkg = runCatching { store.indexRepository.getCachedApps(userId).associateBy { it.packageName } }.getOrDefault(emptyMap())
-        val installed = inspector.listInstalledApps(cfg.excludedPackages, backupCounts, cachedByPkg)
+        val installed = if (userId == 0) {
+            inspector.listInstalledApps(cfg.excludedPackages, backupCounts, cachedByPkg)
+        } else {
+            inspector.listInstalledAppsForUser(userId, cfg.excludedPackages, backupCounts)
+        }
         val installedPkgs = installed.map { it.packageName }.toSet()
         val uninstalledFromBackups = backups
             .filter { it.packageName !in installedPkgs }

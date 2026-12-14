@@ -102,6 +102,61 @@ class RevAppInspectorEngine(
         }.sortedWith(compareBy<AppEntry> { it.isSystem }.thenBy { it.label.lowercase(Locale.US) })
     }
 
+    /**
+     * Apps of another Android user (work profile, clone, secondary user). The system only lists the
+     * calling user's packages, so this asks the root shell for `pm list packages --user N`.
+     */
+    suspend fun listInstalledAppsForUser(
+        userId: Int,
+        excludedPackages: Set<String>,
+        backupCounts: Map<String, Pair<Int, String?>>
+    ): List<AppEntry> = withContext(Dispatchers.IO) {
+        val pm = store.env.packageManager
+        val res = runCatching { RootShell.execRoot("pm list packages -f -U --user $userId", timeoutSec = 60) }.getOrNull()
+        if (res == null || res.exitCode != 0) return@withContext emptyList()
+        val rx = Regex("""^package:(.+)=([^\s=]+)(?:\s+uid:(\d+))?\s*$""")
+        res.stdout.lineSequence().mapNotNull { line ->
+            val m = rx.matchEntire(line.trim()) ?: return@mapNotNull null
+            val apkPath = m.groupValues[1]
+            val pkg = m.groupValues[2]
+            val isSystem = !apkPath.startsWith("/data/app/")
+            val baseFile = File(apkPath)
+            val dir = baseFile.parentFile
+            val splits = dir?.listFiles { f -> f.isFile && f.name.endsWith(".apk") && f.name != baseFile.name }
+                ?.map { it.absolutePath }.orEmpty()
+            val size = (baseFile.takeIf { it.exists() }?.length() ?: 0L) +
+                splits.sumOf { File(it).length() }
+            val archive = runCatching { pm.getPackageArchiveInfo(apkPath, 0) }.getOrNull()
+            val label = runCatching {
+                archive?.applicationInfo?.also {
+                    it.sourceDir = apkPath
+                    it.publicSourceDir = apkPath
+                }?.let { pm.getApplicationLabel(it).toString() }
+            }.getOrNull().orEmpty().ifBlank { pkg }
+            val versionCode = archive?.let {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) it.longVersionCode
+                else @Suppress("DEPRECATION") it.versionCode.toLong()
+            } ?: 0L
+            val meta = backupCounts[pkg]
+            AppEntry(
+                packageName = pkg,
+                label = label,
+                versionName = archive?.versionName ?: "1.0",
+                versionCode = versionCode,
+                isSystem = isSystem,
+                isSplitApk = splits.isNotEmpty(),
+                splitCount = splits.size,
+                apkSizeBytes = size,
+                userId = userId,
+                excluded = excludedPackages.contains(pkg),
+                backupCount = meta?.first ?: 0,
+                latestBackupAt = meta?.second,
+                sourceDir = apkPath,
+                splitSourceDirs = splits
+            )
+        }.toList().sortedWith(compareBy<AppEntry> { it.isSystem }.thenBy { it.label.lowercase(Locale.US) })
+    }
+
     private fun resolveInstallerPackage(pm: PackageManager, pkg: String): String? = runCatching {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             pm.getInstallSourceInfo(pkg).installingPackageName

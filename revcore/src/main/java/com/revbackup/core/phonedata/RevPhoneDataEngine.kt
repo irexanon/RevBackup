@@ -53,6 +53,33 @@ class RevPhoneDataEngine(
     private fun hasPerm(perm: String): Boolean =
         ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
 
+    /**
+     * Root users: lift Android's "restricted settings" block for this app and grant the runtime
+     * permissions needed for the selected categories (sideloaded apps cannot get READ_SMS /
+     * READ_CALL_LOG otherwise). Best-effort; failures are ignored and the normal prompt still works.
+     */
+    private suspend fun grantViaRootIfPossible(categories: Collection<String>, write: Boolean = false) {
+        val perms = LinkedHashSet<String>()
+        for (c in categories) when (c) {
+            "messages" -> { perms += "android.permission.READ_SMS"; if (write) perms += "android.permission.SEND_SMS" }
+            "call_logs" -> { perms += "android.permission.READ_CALL_LOG"; if (write) perms += "android.permission.WRITE_CALL_LOG" }
+            "contacts" -> { perms += "android.permission.READ_CONTACTS"; if (write) perms += "android.permission.WRITE_CONTACTS" }
+            "calendar" -> { perms += "android.permission.READ_CALENDAR"; if (write) perms += "android.permission.WRITE_CALENDAR" }
+        }
+        if (perms.isEmpty()) return
+        val pkg = context.packageName
+        val missing = perms.filter { !hasPerm(it) }
+        if (missing.isEmpty()) return
+        runCatching {
+            val cmd = buildString {
+                append("cmd appops set $pkg ACCESS_RESTRICTED_SETTINGS allow; ")
+                missing.forEach { append("pm grant $pkg $it; ") }
+                append("true")
+            }
+            com.revbackup.core.privilege.RootShell.execRoot(cmd)
+        }
+    }
+
     suspend fun listSpecialBackupsLocal(): List<SpecialBackupRecord> =
         unified.listPhoneDataBackups()
 
@@ -141,7 +168,16 @@ class RevPhoneDataEngine(
                 error("Select at least one phone data category to back up.")
             }
 
-            val outDir = unified.allocateBackupDir(BackupKind.PHONE_DATA, "bundle")
+            if (isRooted) grantViaRootIfPossible(wanted)
+            // One folder per data type (like Swift): phone_data/messages, call_logs, wifi, wallpapers, ...
+            val scope = wanted.singleOrNull()?.let {
+                when (it) {
+                    "wallpaper" -> "wallpapers"
+                    "system_settings" -> "settings"
+                    else -> it
+                }
+            } ?: "bundle"
+            val outDir = unified.allocateBackupDir(BackupKind.PHONE_DATA, scope)
             val stagingDir = File(context.cacheDir, "sp_stage_${System.currentTimeMillis()}").apply { mkdirs() }
 
             val partsList = mutableListOf<UnifiedBackupPart>()
@@ -425,6 +461,7 @@ class RevPhoneDataEngine(
         isRooted: Boolean = false
     ): Result<SpecialRestoreOutcome> = withContext(Dispatchers.IO) {
         runCatching {
+            if (isRooted) grantViaRootIfPossible(categories, write = true)
             val dir = File(ref)
             val mf = unified.inspectBackup(ref, passphrase)
                 ?: error("ERR_BAD_REF: Special backup manifest missing")

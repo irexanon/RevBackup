@@ -1059,7 +1059,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
     fun loadMessagePreviews() {
         safeLaunch {
             _systemState.update { it.copy(isLoadingPreviews = true) }
-            val items = engine.vault.loadMessagePreviews(60).getOrDefault(emptyList())
+            val items = engine.vault.loadMessagePreviews(5000).getOrDefault(emptyList())
             _systemState.update { it.copy(messagePreviews = items, isLoadingPreviews = false) }
         }
     }

@@ -476,7 +476,7 @@ internal fun SwiftMessagesFlowScreen(
                 val latest = msgs.maxByOrNull { it.dateMs }
                 ConversationThread(
                     address = addr,
-                    count = msgs.size,
+                    count = msgs.sumOf { it.count },
                     latestBody = latest?.body.orEmpty().trim(),
                     latestDateMs = latest?.dateMs ?: 0L
                 )

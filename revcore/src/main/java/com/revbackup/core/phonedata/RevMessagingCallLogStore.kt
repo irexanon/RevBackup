@@ -26,34 +26,45 @@ class RevMessagingCallLogStore(private val context: Context) {
         androidx.core.content.ContextCompat.checkSelfPermission(context, perm) ==
             android.content.pm.PackageManager.PERMISSION_GRANTED
 
+    /**
+     * One item per CONVERSATION (latest message + message count), newest first.
+     * Reads every SMS once and groups by thread, so the list covers the whole phone,
+     * not just the last few messages. `limit` caps the number of conversations.
+     */
     suspend fun loadMessagePreviews(limit: Int = 50): List<MessagePreviewItem> = withContext(Dispatchers.IO) {
         if (!hasPerm(Manifest.permission.READ_SMS)) return@withContext emptyList()
-        val list = mutableListOf<MessagePreviewItem>()
+        class Acc(var address: String, var body: String, var date: Long, var sent: Boolean, var count: Int)
+        val threads = LinkedHashMap<String, Acc>()
         runCatching {
             context.contentResolver.query(
                 Telephony.Sms.CONTENT_URI,
-                arrayOf(Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.DATE, Telephony.Sms.TYPE),
+                arrayOf(Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.DATE, Telephony.Sms.TYPE, Telephony.Sms.THREAD_ID),
                 null,
                 null,
                 "${Telephony.Sms.DATE} DESC"
             )?.use { c ->
-                while (c.moveToNext() && list.size < limit) {
+                while (c.moveToNext()) {
                     val addr = c.getString(0).orEmpty().ifBlank { "Unknown" }
-                    val body = c.getString(1).orEmpty()
-                    val date = c.getLong(2)
-                    val type = c.getInt(3)
-                    list.add(
-                        MessagePreviewItem(
+                    val threadId = c.getLong(4)
+                    val key = if (threadId > 0) "t$threadId" else "a$addr"
+                    val acc = threads[key]
+                    if (acc != null) {
+                        acc.count++
+                    } else {
+                        if (threads.size >= limit) continue
+                        val type = c.getInt(3)
+                        threads[key] = Acc(
                             address = addr,
-                            body = body,
-                            dateMs = date,
-                            isSent = type == Telephony.Sms.MESSAGE_TYPE_SENT || type == Telephony.Sms.MESSAGE_TYPE_OUTBOX
+                            body = c.getString(1).orEmpty(),
+                            date = c.getLong(2),
+                            sent = type == Telephony.Sms.MESSAGE_TYPE_SENT || type == Telephony.Sms.MESSAGE_TYPE_OUTBOX,
+                            count = 1
                         )
-                    )
+                    }
                 }
             }
         }
-        list
+        threads.values.map { MessagePreviewItem(it.address, it.body, it.date, it.sent, it.count) }
     }
 
     @SuppressLint("MissingPermission")
