@@ -41,7 +41,8 @@ fun OfflineMessagesViewerScreen(
     isLoading: Boolean,
     error: String?,
     onLoadBackup: (ref: String, passphrase: String) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onExportThread: (title: String, messages: List<OfflineChatMessage>, asJson: Boolean) -> Unit = { _, _, _ -> }
 ) {
     val msgBackups = remember(specialBackups) {
         specialBackups.filter { rec ->
@@ -60,8 +61,8 @@ fun OfflineMessagesViewerScreen(
         }
     }
 
-    BackHandler(enabled = selectedThreadId != null) {
-        selectedThreadId = null
+    BackHandler {
+        if (selectedThreadId != null) selectedThreadId = null else onBack()
     }
 
     val activeThread = remember(selectedThreadId, threads) {
@@ -100,14 +101,46 @@ fun OfflineMessagesViewerScreen(
                 },
                 actions = {
                     if (selectedThreadId != null) {
+                        var exportMenuOpen by remember { mutableStateOf(false) }
                         FilterChip(
                             selected = debugView,
                             onClick = { debugView = !debugView },
-                            label = { Text("Debug JSON") },
-                            modifier = Modifier
-                                .padding(end = 8.dp)
-                                .testTag("offline_messages_debug_toggle")
+                            label = { Text("JSON") },
+                            modifier = Modifier.testTag("offline_messages_debug_toggle")
                         )
+                        Box {
+                            IconButton(
+                                onClick = { exportMenuOpen = true },
+                                modifier = Modifier.testTag("offline_messages_export_menu")
+                            ) {
+                                Icon(Icons.Rounded.Share, contentDescription = "Export conversation")
+                            }
+                            DropdownMenu(
+                                expanded = exportMenuOpen,
+                                onDismissRequest = { exportMenuOpen = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Export as TXT") },
+                                    leadingIcon = { Icon(Icons.Rounded.Description, contentDescription = null) },
+                                    onClick = {
+                                        exportMenuOpen = false
+                                        val title = activeThread?.displayName ?: "conversation"
+                                        val msgs = messagesByThread[selectedThreadId].orEmpty()
+                                        onExportThread(title, msgs, false)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Export as JSON") },
+                                    leadingIcon = { Icon(Icons.Rounded.Code, contentDescription = null) },
+                                    onClick = {
+                                        exportMenuOpen = false
+                                        val title = activeThread?.displayName ?: "conversation"
+                                        val msgs = messagesByThread[selectedThreadId].orEmpty()
+                                        onExportThread(title, msgs, true)
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
             )

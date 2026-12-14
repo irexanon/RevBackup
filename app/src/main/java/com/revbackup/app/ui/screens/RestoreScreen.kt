@@ -655,35 +655,71 @@ fun MigrateScreen(
             } else {
                 // External Importer (Swift Backup, Neo-Backup, DataBackup)
                 item {
-                    VaultCard {
+                    val detectedSwiftPath = remember(activeTab) {
+                        if (activeTab == RestoreTabSource.SWIFT) {
+                            listOf(
+                                "/storage/emulated/0/SwiftBackup",
+                                "/sdcard/SwiftBackup",
+                                "/storage/emulated/0/SwiftBackup/backups"
+                            ).firstOrNull { java.io.File(it).exists() }
+                        } else null
+                    }
+                    LaunchedEffect(activeTab, detectedSwiftPath) {
+                        if (activeTab == RestoreTabSource.SWIFT && detectedSwiftPath != null && candidates.isEmpty() && !isScanning) {
+                            onUpdateConfig(ImportSourceType.SWIFT_BACKUP, detectedSwiftPath)
+                            onScan()
+                        }
+                    }
+
+                    VaultCard(
+                        containerColor = cs.surfaceContainer,
+                        shape = RoundedCornerShape(24.dp),
+                        contentPadding = PaddingValues(18.dp)
+                    ) {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text(
-                                text = "Import from ${source.label}",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
-                            )
-                            if (activeTab == RestoreTabSource.SWIFT) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Text(
-                                    text = "Supports unencrypted Swift Backup apps (.apk + .tar.zst/.tar.gz), SMS, call logs, contacts & wallpapers. Encrypted .sba archives use Swift's closed key format.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = cs.onSurfaceVariant
+                                    text = "Import from ${source.label}",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                                 )
+                                if (activeTab == RestoreTabSource.SWIFT && detectedSwiftPath != null) {
+                                    StatusPill(
+                                        text = "Detected",
+                                        icon = Icons.Rounded.CheckCircle,
+                                        color = vault.onVerifiedContainer,
+                                        containerColor = vault.verifiedContainer
+                                    )
+                                }
                             }
+                            Text(
+                                text = if (activeTab == RestoreTabSource.SWIFT) {
+                                    "Pick your SwiftBackup folder to import apps, app data, messages, call logs, contacts, and wallpapers directly into RevBackup."
+                                } else {
+                                    "Select your ${source.label} folder below and scan to view backups ready to import."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant
+                            )
                             FilledTonalButton(
                                 onClick = { showNativeFolderPicker = true },
                                 shape = CircleShape,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(46.dp)
+                                    .height(48.dp)
                                     .testTag("import_browse_folder_button")
                             ) {
                                 Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
-                                Text("Browse ${source.label} folder", fontWeight = FontWeight.SemiBold)
+                                Text("Choose ${source.label} folder", fontWeight = FontWeight.SemiBold)
                             }
                             OutlinedTextField(
                                 value = scanPath,
                                 onValueChange = { onUpdateConfig(source, it) },
-                                label = { Text("Backup folder path") },
+                                label = { Text("Folder path") },
                                 shape = RoundedCornerShape(16.dp),
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
@@ -692,7 +728,7 @@ fun MigrateScreen(
                                 SecretTextField(
                                     value = passphrase,
                                     onValueChange = { passphrase = it },
-                                    label = "Password (if encrypted)"
+                                    label = "Backup password (if encrypted)"
                                 )
                             }
                             if (isRooted) {
@@ -701,7 +737,14 @@ fun MigrateScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("Include app device IDs", style = MaterialTheme.typography.bodyMedium)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Keep app device IDs", style = MaterialTheme.typography.bodyMedium)
+                                        Text(
+                                            "Useful when restoring on the same phone",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = cs.onSurfaceVariant
+                                        )
+                                    }
                                     RevBackupSwitch(checked = includeSsaid, onCheckedChange = { includeSsaid = it })
                                 }
                             }
@@ -715,10 +758,14 @@ fun MigrateScreen(
                                     .testTag("migrate_scan_button")
                             ) {
                                 if (isScanning) {
-                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = cs.onPrimary)
                                     Spacer(Modifier.width(8.dp))
+                                    Text("Scanning…", fontWeight = FontWeight.SemiBold)
+                                } else {
+                                    Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Scan for backups", fontWeight = FontWeight.SemiBold)
                                 }
-                                Text("Scan folder path", fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -729,18 +776,48 @@ fun MigrateScreen(
                         VaultCard(contentPadding = PaddingValues(18.dp)) {
                             EmptyVaultState(
                                 icon = Icons.Rounded.MoveUp,
-                                title = "Ready to scan",
+                                title = if (isScanning) "Scanning folder…" else "No backups found yet",
                                 subtitle = if (activeTab == RestoreTabSource.SWIFT) {
-                                    "Tap Browse above to select your SwiftBackup folder or enter its path and tap Scan folder path."
+                                    "Choose your SwiftBackup folder above and tap Scan for backups. Unencrypted Swift backups (.apk, data archives, SMS, calls, wallpapers) will appear here."
                                 } else {
-                                    "Point to your ${source.label} folder and tap Scan folder path."
+                                    "Choose your ${source.label} folder above and tap Scan for backups."
                                 }
                             )
                         }
                     }
                 } else {
+                    val importable = candidates.filterNot { it.encrypted && source == ImportSourceType.SWIFT_BACKUP }
                     item {
-                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Found ${candidates.size} item(s)",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = cs.onSurface
+                            )
+                            if (importable.size > 1) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        importable.forEach { cand -> onStartImport(cand, passphrase, includeSsaid) }
+                                    },
+                                    shape = CircleShape,
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                    modifier = Modifier.height(36.dp)
+                                ) {
+                                    Icon(Icons.Rounded.DownloadDone, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Import all (${importable.size})", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+                    }
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             candidates.forEachIndexed { idx, cand ->
                                 val subtitleText = buildString {
                                     if (cand.summary.isNotBlank()) append(cand.summary)
@@ -764,23 +841,15 @@ fun MigrateScreen(
                                     trailing = {
                                         if (cand.encrypted && source == ImportSourceType.SWIFT_BACKUP) {
                                             StatusPill(
-                                                text = "Encrypted .sba",
+                                                text = "Encrypted",
                                                 color = vault.onWarningContainer,
                                                 containerColor = vault.warningContainer
                                             )
                                         } else {
-                                            Surface(
-                                                onClick = { onStartImport(cand, passphrase, includeSsaid) },
-                                                shape = CircleShape,
-                                                color = cs.primary
-                                            ) {
-                                                Text(
-                                                    text = "Import",
-                                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                                    color = cs.onPrimary,
-                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                                )
-                                            }
+                                            SwiftTonalPillButton(
+                                                text = "Import",
+                                                onClick = { onStartImport(cand, passphrase, includeSsaid) }
+                                            )
                                         }
                                     }
                                 )

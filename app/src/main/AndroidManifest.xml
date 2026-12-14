@@ -75,6 +75,37 @@
             android:noHistory="true"
             android:theme="@android:style/Theme.NoDisplay" />
 
+        <activity
+            android:name=".ApkInstallerActivity"
+            android:exported="true"
+            android:label="RevBackup Installer"
+            android:launchMode="singleTask"
+            android:theme="@style/Theme.RevBackup">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/vnd.android.package-archive" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:mimeType="*/*" />
+                <data android:pathPattern=".*\\.apks" />
+                <data android:pathPattern=".*\\.xapk" />
+                <data android:pathPattern=".*\\.apkm" />
+                <data android:pathPattern=".*\\.APKS" />
+                <data android:pathPattern=".*\\.XAPK" />
+                <data android:pathPattern=".*\\.APKM" />
+            </intent-filter>
+        </activity>
+
         <service
             android:name=".service.BackupForegroundService"
             android:exported="false"

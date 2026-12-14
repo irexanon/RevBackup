@@ -80,7 +80,10 @@ sealed interface EngineRestoreRequest {
         val userId: Int = 0,
         val includeSsaid: Boolean = false,
         val includeNetpolicy: Boolean = false,
-        val deepSpoof: Boolean = false
+        val deepSpoof: Boolean = false,
+        val allowDowngrade: Boolean = false,
+        val inPlaceDowngrade: Boolean = false,
+        val includeMagiskDenyList: Boolean = false
     ) : EngineRestoreRequest
 
     data class SpecialPhoneData(

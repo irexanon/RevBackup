@@ -71,7 +71,10 @@ fun CloudScreen(
     onClearCloudDiagnostics: () -> Unit = {},
     onScanCloudOrphans: (String) -> Unit = {},
     onDeleteCloudOrphans: (String, List<CloudOrphanEntry>) -> Unit = { _, _ -> },
-    onClearCloudOrphans: () -> Unit = {}
+    onClearCloudOrphans: () -> Unit = {},
+    onDownloadAndRestoreRclone: (String, String, String) -> Unit = { destId, rref, _ -> onPullRcloneBackup(destId, rref) },
+    onDownloadAndRestoreTelegram: (TelegramBackupEntry) -> Unit = {},
+    onClearCloudStatus: () -> Unit = {}
 ) {
     val vault = LocalVaultColors.current
     val cs = MaterialTheme.colorScheme
@@ -131,6 +134,85 @@ fun CloudScreen(
                     onClick = { showProviderGallery = true },
                     modifier = Modifier.testTag("cloud_add_button")
                 )
+            }
+        }
+
+        if (state.cloudBusy || !state.cloudStatusMessage.isNullOrBlank()) {
+            item {
+                val bg = when {
+                    state.cloudBusy -> cs.secondaryContainer
+                    state.cloudStatusIsError -> cs.errorContainer
+                    else -> vault.verifiedContainer
+                }
+                val fg = when {
+                    state.cloudBusy -> cs.onSecondaryContainer
+                    state.cloudStatusIsError -> cs.onErrorContainer
+                    else -> vault.onVerifiedContainer
+                }
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = bg,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("cloud_live_status_banner")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            if (state.cloudBusy) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.2.dp,
+                                    color = fg
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (state.cloudStatusIsError) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
+                                    contentDescription = null,
+                                    tint = fg,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Text(
+                                text = state.cloudStatusMessage ?: "Working with cloud storage…",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = fg,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (!state.cloudBusy) {
+                                IconButton(
+                                    onClick = onClearCloudStatus,
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Dismiss status",
+                                        tint = fg,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                        if (state.cloudBusy) {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .clip(CircleShape),
+                                color = fg,
+                                trackColor = fg.copy(alpha = 0.2f)
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -693,21 +775,39 @@ fun CloudScreen(
                                 iconTint = vault.tintCloud,
                                 trailing = {
                                     val isDownloading = state.downloadingCloudRrefs.contains(entry.rref)
-                                    val isDownloaded = state.downloadedCloudRrefs.contains(entry.rref)
+                                    val isRestoring = state.restoringCloudRrefs.contains(entry.rref)
+                                    val isBusyItem = isDownloading || isRestoring
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        if (isDownloaded) {
+                                        if (isBusyItem) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                modifier = Modifier.padding(horizontal = 8.dp)
+                                            ) {
+                                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                                Text(
+                                                    text = if (isRestoring) "Restoring…" else "Downloading…",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = cs.primary
+                                                )
+                                            }
+                                        } else {
                                             SwiftTonalPillButton(
-                                                text = "Restore now",
+                                                text = "Restore",
                                                 tint = cs.onPrimary,
                                                 containerColor = cs.primary,
-                                                onClick = onOpenRestoreApps
+                                                onClick = { onDownloadAndRestoreRclone(entry.destId, entry.rref, entry.packageName) }
                                             )
-                                        } else {
-                                            TextButton(
-                                                enabled = !isDownloading,
+                                            IconButton(
                                                 onClick = { onPullRcloneBackup(entry.destId, entry.rref) },
                                                 modifier = Modifier.minimumInteractiveComponentSize()
-                                            ) { Text(if (isDownloading) "Downloading…" else "Download") }
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.Download,
+                                                    contentDescription = "Save copy to phone",
+                                                    tint = cs.onSurfaceVariant
+                                                )
+                                            }
                                         }
                                         IconButton(
                                             onClick = { pendingDeleteRcloneEntry = entry },
@@ -719,6 +819,50 @@ fun CloudScreen(
                                 }
                             )
                             if (idx < filteredRemote.lastIndex) SubtleRowDivider()
+                        }
+                    }
+                }
+            }
+
+            // Telegram Cloud Backups with direct 1-tap Restore
+            if (state.telegram.loggedIn && state.telegramBackups.isNotEmpty()) {
+                item { SectionHeader(title = "Saved in Telegram Cloud (${state.telegramBackups.size})") }
+                item {
+                    GroupedListCard {
+                        state.telegramBackups.forEachIndexed { idx, tgEntry ->
+                            val isBusy = state.downloadingCloudRrefs.contains(tgEntry.messageId) ||
+                                state.restoringCloudRrefs.contains(tgEntry.messageId)
+                            GroupedListRow(
+                                title = tgEntry.name.ifBlank { tgEntry.subFolder },
+                                subtitle = buildString {
+                                    if (tgEntry.date.isNotBlank()) append(tgEntry.date)
+                                    if (tgEntry.sizeBytes > 0L) {
+                                        if (isNotEmpty()) append(" · ")
+                                        append(RevFormatters.formatBytes(tgEntry.sizeBytes))
+                                    }
+                                }.ifBlank { "Telegram backup" },
+                                icon = Icons.AutoMirrored.Rounded.Send,
+                                iconTint = vault.tintCloud,
+                                trailing = {
+                                    if (isBusy) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                            Text("Restoring…", style = MaterialTheme.typography.labelMedium, color = cs.primary)
+                                        }
+                                    } else {
+                                        SwiftTonalPillButton(
+                                            text = "Restore",
+                                            tint = cs.onPrimary,
+                                            containerColor = cs.primary,
+                                            onClick = { onDownloadAndRestoreTelegram(tgEntry) }
+                                        )
+                                    }
+                                }
+                            )
+                            if (idx < state.telegramBackups.lastIndex) SubtleRowDivider()
                         }
                     }
                 }

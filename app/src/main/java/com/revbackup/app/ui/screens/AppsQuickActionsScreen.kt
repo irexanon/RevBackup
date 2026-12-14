@@ -1,5 +1,6 @@
 package com.revbackup.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -62,19 +63,27 @@ fun AppsQuickActionsScreen(
     onRunQuickRestore: (scope: QuickRestoreScope, fromCloud: Boolean) -> Unit,
     onDeleteMissingBackups: (fromCloud: Boolean) -> Unit,
     onOpenAppsList: () -> Unit,
-    onOpenCloudSetup: () -> Unit
+    onOpenCloudSetup: () -> Unit,
+    pinnedKeys: Set<String>? = null,
+    onTogglePin: ((String) -> Unit)? = null
 ) {
+    BackHandler(onBack = onBack)
     val cs = MaterialTheme.colorScheme
     val vault = LocalVaultColors.current
     val remoteDest = remember(destinations) { destinations.firstOrNull { it.id != "local" } }
 
-    var pinnedKeys by rememberSaveable { mutableStateOf(setOf("backup_all", "restore_all")) }
+    var localPinnedKeys by rememberSaveable { mutableStateOf(setOf("backup_all", "restore_all")) }
+    val activePinnedKeys = pinnedKeys ?: localPinnedKeys
     var menuExpanded by remember { mutableStateOf(false) }
     var confirmDeleteMissingCloud by remember { mutableStateOf<Boolean?>(null) }
     var pendingQuickBackup by remember { mutableStateOf<Pair<QuickAppsActionScope, String>?>(null) }
 
     fun togglePin(key: String) {
-        pinnedKeys = if (pinnedKeys.contains(key)) pinnedKeys - key else pinnedKeys + key
+        if (onTogglePin != null) {
+            onTogglePin(key)
+        } else {
+            localPinnedKeys = if (localPinnedKeys.contains(key)) localPinnedKeys - key else localPinnedKeys + key
+        }
     }
 
     Scaffold(
@@ -203,8 +212,8 @@ fun AppsQuickActionsScreen(
                             subtitle = "Backup installed apps from this device",
                             icon = Icons.Rounded.Backup,
                             position = ConnectedGroupPosition.TOP,
-                            pinned = pinnedKeys.contains("backup_all"),
-                            highlighted = pinnedKeys.contains("backup_all"),
+                            pinned = activePinnedKeys.contains("backup_all"),
+                            highlighted = activePinnedKeys.contains("backup_all"),
                             onTogglePin = { togglePin("backup_all") },
                             onClick = onOpenBackupAllApps,
                             modifier = Modifier.testTag("qa_backup_all")
@@ -215,7 +224,7 @@ fun AppsQuickActionsScreen(
                             subtitle = if (unbackedCount > 0) "$unbackedCount apps not backed up yet" else "Backup apps that are not backed up yet",
                             icon = Icons.Rounded.PendingActions,
                             position = ConnectedGroupPosition.MIDDLE,
-                            pinned = pinnedKeys.contains("backup_pending"),
+                            pinned = activePinnedKeys.contains("backup_pending"),
                             onTogglePin = { togglePin("backup_pending") },
                             leftLabel = "To device",
                             rightLabel = "To cloud",
@@ -233,7 +242,7 @@ fun AppsQuickActionsScreen(
                             subtitle = if (updatedCount > 0) "$updatedCount apps with newer APK versions installed" else "Backup apps with newer APK versions installed",
                             icon = Icons.Rounded.SystemUpdate,
                             position = ConnectedGroupPosition.MIDDLE,
-                            pinned = pinnedKeys.contains("backup_updated"),
+                            pinned = activePinnedKeys.contains("backup_updated"),
                             onTogglePin = { togglePin("backup_updated") },
                             leftLabel = "To device",
                             rightLabel = "To cloud",
@@ -251,7 +260,7 @@ fun AppsQuickActionsScreen(
                             subtitle = if (backedUpCount > 0) "Re-backup $backedUpCount currently backed up apps" else "Re-backup all currently backed up apps",
                             icon = Icons.Rounded.History,
                             position = ConnectedGroupPosition.MIDDLE,
-                            pinned = pinnedKeys.contains("redo_existing"),
+                            pinned = activePinnedKeys.contains("redo_existing"),
                             onTogglePin = { togglePin("redo_existing") },
                             leftLabel = "To device",
                             rightLabel = "To cloud",
@@ -267,7 +276,7 @@ fun AppsQuickActionsScreen(
                             subtitle = if (remoteDest != null) "Sync latest snapshots to ${remoteDest.name}" else "Sync all latest app backups from device to cloud",
                             icon = Icons.Rounded.CloudSync,
                             position = ConnectedGroupPosition.BOTTOM,
-                            pinned = pinnedKeys.contains("sync_cloud"),
+                            pinned = activePinnedKeys.contains("sync_cloud"),
                             highlighted = false,
                             onTogglePin = { togglePin("sync_cloud") },
                             onClick = {
@@ -323,7 +332,7 @@ fun AppsQuickActionsScreen(
                             subtitle = "Restore all backed up apps",
                             icon = Icons.Rounded.Restore,
                             position = ConnectedGroupPosition.TOP,
-                            pinned = pinnedKeys.contains("restore_all"),
+                            pinned = activePinnedKeys.contains("restore_all"),
                             showRootHashBadge = true,
                             onTogglePin = { togglePin("restore_all") },
                             leftLabel = "From device",
@@ -339,7 +348,7 @@ fun AppsQuickActionsScreen(
                             subtitle = if (missingBackedUpCount > 0) "$missingBackedUpCount backed up apps not installed" else "Restore backed up apps not installed on this device",
                             icon = Icons.Rounded.DownloadForOffline,
                             position = ConnectedGroupPosition.MIDDLE,
-                            pinned = pinnedKeys.contains("restore_missing"),
+                            pinned = activePinnedKeys.contains("restore_missing"),
                             showRootHashBadge = true,
                             onTogglePin = { togglePin("restore_missing") },
                             leftLabel = "From device",
@@ -353,7 +362,7 @@ fun AppsQuickActionsScreen(
                             subtitle = "Restore backed up apps with newer APK versions",
                             icon = Icons.Rounded.NewReleases,
                             position = ConnectedGroupPosition.BOTTOM,
-                            pinned = pinnedKeys.contains("restore_new"),
+                            pinned = activePinnedKeys.contains("restore_new"),
                             showRootHashBadge = true,
                             onTogglePin = { togglePin("restore_new") },
                             leftLabel = "From device",
@@ -397,7 +406,7 @@ fun AppsQuickActionsScreen(
                             iconContainerColor = cs.errorContainer,
                             iconTint = cs.onErrorContainer,
                             position = ConnectedGroupPosition.TOP,
-                            pinned = pinnedKeys.contains("delete_missing"),
+                            pinned = activePinnedKeys.contains("delete_missing"),
                             onTogglePin = { togglePin("delete_missing") },
                             leftLabel = "From device",
                             rightLabel = "From cloud",
@@ -462,7 +471,7 @@ fun AppsQuickActionsScreen(
                                     ) {
                                         RootHashBadge()
                                         PinToggleButton(
-                                            pinned = pinnedKeys.contains("toggle_apps"),
+                                            pinned = activePinnedKeys.contains("toggle_apps"),
                                             contentDescription = "Pin Enable or Disable apps",
                                             onClick = { togglePin("toggle_apps") }
                                         )

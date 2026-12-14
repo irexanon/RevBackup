@@ -1,16 +1,16 @@
 package com.revbackup.app.ui.screens
 
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PhoneCallback
 import androidx.compose.material.icons.rounded.*
@@ -18,6 +18,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -636,27 +637,71 @@ fun ManageSpaceScreen(
     onDismissSusfsHint: () -> Unit,
     onRunMaintenance: (String) -> Unit,
     onResetEngineData: (Boolean, Boolean) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    breakdown: com.revbackup.app.ui.viewmodel.VaultSpaceBreakdown? = null,
+    onCleanCategory: (String) -> Unit = {},
+    onOpenBulkDelete: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
     val cs = MaterialTheme.colorScheme
     val vault = LocalVaultColors.current
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val total = overview.totalStorageBytes.coerceAtLeast(1L)
-    val used = (overview.totalStorageBytes - overview.freeStorageBytes).coerceAtLeast(0L)
+    val total = (breakdown?.totalDeviceBytes?.takeIf { it > 0L } ?: overview.totalStorageBytes).coerceAtLeast(1L)
+    val free = breakdown?.freeDeviceBytes ?: overview.freeStorageBytes
+    val used = (total - free).coerceAtLeast(0L)
     val usedPct = ((used.toDouble() / total.toDouble()) * 100).toInt().coerceIn(0, 100)
+    val vaultBytes = breakdown?.vaultTotalBytes ?: overview.backupsSizeBytes
+
     var confirmWipeCreds by remember { mutableStateOf(false) }
     var showResetDataDialog by remember { mutableStateOf(false) }
-    val onWipeCredentials: () -> Unit = { confirmWipeCreds = true }
-    val onResetData: () -> Unit = { showResetDataDialog = true }
+    var pendingCleanCat by remember { mutableStateOf<com.revbackup.app.ui.viewmodel.VaultSpaceCategory?>(null) }
+
+    val categoryColors = remember(cs, vault) {
+        mapOf(
+            "apps" to cs.primary,
+            "folders" to cs.tertiary,
+            "messages" to cs.secondary,
+            "calls" to vault.verified,
+            "special" to vault.warning,
+            "cache" to cs.outline
+        )
+    }
+    val categoryIcons = remember {
+        mapOf(
+            "apps" to Icons.Rounded.Apps,
+            "folders" to Icons.Rounded.FolderZip,
+            "messages" to Icons.Rounded.Sms,
+            "calls" to Icons.Rounded.Call,
+            "special" to Icons.Rounded.Wallpaper,
+            "cache" to Icons.Rounded.Cached
+        )
+    }
 
     if (confirmWipeCreds) {
         DestructiveConfirmDialog(
-            title = "Wipe saved passwords?",
+            title = "Clear saved passwords?",
             message = "Removes saved cloud passwords and your device encryption key. Existing backups and schedules are kept.",
-            confirmLabel = "Wipe",
+            confirmLabel = "Clear",
             onConfirm = { onRunMaintenance("wipe-credentials"); confirmWipeCreds = false },
             onDismiss = { confirmWipeCreds = false }
+        )
+    }
+
+    pendingCleanCat?.let { cat ->
+        val isAppsPrune = cat.id == "apps"
+        DestructiveConfirmDialog(
+            title = if (isAppsPrune) "Prune older app snapshots?" else "Clean ${cat.title.lowercase()}?",
+            message = if (isAppsPrune) {
+                "Keeps the newest backup for every app and removes older unpinned duplicates to free up space."
+            } else {
+                "Removes ${cat.title.lowercase()} (${RevFormatters.formatBytes(cat.bytes)}) from this device."
+            },
+            confirmLabel = if (isAppsPrune) "Prune older" else "Clean",
+            onConfirm = {
+                onCleanCategory(cat.id)
+                pendingCleanCat = null
+            },
+            onDismiss = { pendingCleanCat = null }
         )
     }
 
@@ -709,7 +754,7 @@ fun ManageSpaceScreen(
         topBar = {
             SubScreenTopBar(
                 title = "Manage space",
-                subtitle = "Storage usage, cleanup & vault reset",
+                subtitle = "See what uses space & free up storage",
                 onBack = onBack
             )
         }
@@ -721,82 +766,198 @@ fun ManageSpaceScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = navBottom + 28.dp)
                 .testTag("settings_manage_space_screen"),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-
-            VaultCard(contentPadding = PaddingValues(16.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            RevFormatters.formatBytes(overview.backupsSizeBytes),
-                            style = MaterialTheme.typography.headlineMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            "${overview.backupInstances} app snapshots · ${overview.pathBackupsCount} folder archives",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            "${RevFormatters.formatBytes(overview.freeStorageBytes)} free on device",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = vault.verified
+            // 1. Swift-style Storage Hero with Segmented Category Bar
+            VaultCard(
+                containerColor = cs.surfaceContainer,
+                shape = RoundedCornerShape(26.dp),
+                contentPadding = PaddingValues(20.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                text = "RevBackup storage",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = cs.onSurfaceVariant
+                            )
+                            Text(
+                                text = RevFormatters.formatBytes(vaultBytes + (breakdown?.cacheBytes ?: 0L)),
+                                style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold),
+                                color = cs.onSurface
+                            )
+                            Text(
+                                text = "${RevFormatters.formatBytes(free)} free of ${RevFormatters.formatBytes(total)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = vault.verified
+                            )
+                        }
+                        StorageRingGauge(
+                            progress = usedPct / 100f,
+                            centerLabel = "$usedPct%",
+                            subLabel = "Device",
+                            size = 68.dp
                         )
                     }
-                    StorageRingGauge(
-                        progress = usedPct / 100f,
-                        centerLabel = "$usedPct%",
-                        subLabel = "Used",
-                        size = 68.dp
-                    )
+
+                    // Multi-color segmented bar
+                    val cats = breakdown?.categories.orEmpty()
+                    val sumCatBytes = cats.sumOf { it.bytes }.coerceAtLeast(1L)
+                    val nonEmptyCats = cats.filter { it.bytes > 0L }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(12.dp)
+                            .clip(CircleShape)
+                            .background(cs.surfaceContainerHighest),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        if (nonEmptyCats.isEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(cs.surfaceContainerHighest)
+                            )
+                        } else {
+                            nonEmptyCats.forEach { cat ->
+                                val weight = (cat.bytes.toFloat() / sumCatBytes.toFloat()).coerceAtLeast(0.04f)
+                                Box(
+                                    modifier = Modifier
+                                        .weight(weight)
+                                        .fillMaxHeight()
+                                        .background(categoryColors[cat.id] ?: cs.primary)
+                                )
+                            }
+                        }
+                    }
+
+                    if (nonEmptyCats.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            nonEmptyCats.take(4).forEach { cat ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(categoryColors[cat.id] ?: cs.primary)
+                                    )
+                                    Text(
+                                        text = cat.title,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = cs.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
-            // RevCore SUSFS stealth path recommendation
+            // 2. Category Breakdown List (Swift Backup signature breakdown)
+            val categories = breakdown?.categories.orEmpty()
+            if (categories.isNotEmpty()) {
+                SectionHeader(title = "Storage by category")
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    categories.forEachIndexed { idx, cat ->
+                        val accent = categoryColors[cat.id] ?: cs.primary
+                        val canClean = cat.bytes > 0L || cat.itemCount > 0
+                        ConnectedGroupItem(
+                            title = cat.title,
+                            subtitle = "${RevFormatters.formatBytes(cat.bytes)} · ${cat.subtitle}",
+                            icon = categoryIcons[cat.id] ?: Icons.Rounded.Folder,
+                            iconBg = accent.copy(alpha = 0.16f),
+                            iconTint = accent,
+                            position = groupPositionFor(idx, categories.size),
+                            trailing = {
+                                if (canClean) {
+                                    SwiftTonalPillButton(
+                                        text = when (cat.id) {
+                                            "apps" -> "Prune old"
+                                            "cache" -> "Clear"
+                                            else -> "Clean"
+                                        },
+                                        onClick = {
+                                            if (cat.id == "cache") onCleanCategory("cache")
+                                            else pendingCleanCat = cat
+                                        }
+                                    )
+                                } else {
+                                    Text(
+                                        text = "Empty",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = cs.onSurfaceVariant.copy(alpha = 0.65f)
+                                    )
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+
             if (overview.isRooted && !susfsHintDismissed) {
                 FriendlyInfoBanner(
                     icon = Icons.Rounded.VisibilityOff,
                     title = "Tip: Hide backup folder with SUSFS",
-                    subtitle = "Add ${config.backupsDir} to sus_path in your KernelSU/SUSFS manager so banking apps cannot detect local backups.",
+                    subtitle = "Add ${config.backupsDir} to sus_path in KernelSU/SUSFS so banking apps cannot detect local backups.",
                     tint = vault.warning,
                     actionLabel = "Got it",
                     onAction = onDismissSusfsHint
                 )
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            // 3. Cleanup & Maintenance Actions
+            SectionHeader(title = "Cleanup & maintenance")
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                ConnectedGroupItem(
+                    title = "Bulk delete old backups",
+                    subtitle = "Delete by age, keep latest per app, or clean uninstalled apps",
+                    icon = Icons.Rounded.AutoDelete,
+                    iconBg = cs.primaryContainer,
+                    iconTint = cs.onPrimaryContainer,
+                    position = ConnectedGroupPosition.TOP,
+                    onClick = onOpenBulkDelete
+                )
+                ConnectedGroupItem(
+                    title = "Clean leftover temporary files",
+                    subtitle = "Remove incomplete files from interrupted backup runs",
+                    icon = Icons.Rounded.CleaningServices,
+                    iconBg = vault.warningContainer,
+                    iconTint = vault.onWarningContainer,
+                    position = ConnectedGroupPosition.MIDDLE,
+                    onClick = { onRunMaintenance("boot-sweep") }
+                )
                 if (overview.isRooted) {
                     ConnectedGroupItem(
-                        title = "Fix backup folder visibility",
-                        subtitle = "Repair permissions & media visibility across profiles",
+                        title = "Repair backup folder permissions",
+                        subtitle = "Fix media visibility & permissions across user profiles",
                         icon = Icons.Rounded.FolderShared,
-                        iconBg = MaterialTheme.colorScheme.secondaryContainer,
-                        iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
-                        position = ConnectedGroupPosition.TOP,
+                        iconBg = cs.secondaryContainer,
+                        iconTint = cs.onSecondaryContainer,
+                        position = ConnectedGroupPosition.MIDDLE,
                         onClick = { onRunMaintenance("sanitize") }
                     )
                 }
                 ConnectedGroupItem(
-                    title = "Clear temporary staging files",
-                    subtitle = "Clean leftover files from interrupted backup runs",
-                    icon = Icons.Rounded.CleaningServices,
-                    iconBg = vault.warningContainer,
-                    iconTint = vault.onWarningContainer,
-                    position = if (overview.isRooted) ConnectedGroupPosition.MIDDLE else ConnectedGroupPosition.TOP,
-                    onClick = { onRunMaintenance("boot-sweep") }
-                )
-                ConnectedGroupItem(
-                    title = "Wipe saved passwords & keys",
-                    subtitle = "Clears remote passwords & device key; keeps all backups",
+                    title = "Clear saved passwords & keys",
+                    subtitle = "Removes cloud passwords & device key; keeps all backups",
                     icon = Icons.Rounded.KeyOff,
                     iconBg = vault.dangerContainer,
                     iconTint = vault.onDangerContainer,
                     position = ConnectedGroupPosition.MIDDLE,
-                    onClick = onWipeCredentials
+                    onClick = { confirmWipeCreds = true }
                 )
                 ConnectedGroupItem(
                     title = "Reset RevBackup data",
@@ -805,7 +966,7 @@ fun ManageSpaceScreen(
                     iconBg = vault.dangerContainer,
                     iconTint = vault.onDangerContainer,
                     position = ConnectedGroupPosition.BOTTOM,
-                    onClick = onResetData
+                    onClick = { showResetDataDialog = true }
                 )
             }
         }

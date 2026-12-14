@@ -169,7 +169,27 @@ data class CloudUiState(
     val isRunningCloudMaintenance: Boolean = false,
     val downloadingCloudRrefs: Set<String> = emptySet(),
     val downloadedCloudRrefs: Set<String> = emptySet(),
-    val destinationTestStatus: Map<String, Pair<Boolean, String>> = emptyMap()
+    val restoringCloudRrefs: Set<String> = emptySet(),
+    val destinationTestStatus: Map<String, Pair<Boolean, String>> = emptyMap(),
+    val cloudBusy: Boolean = false,
+    val cloudStatusMessage: String? = null,
+    val cloudStatusIsError: Boolean = false
+)
+
+data class VaultSpaceCategory(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val bytes: Long,
+    val itemCount: Int
+)
+
+data class VaultSpaceBreakdown(
+    val totalDeviceBytes: Long = 0L,
+    val freeDeviceBytes: Long = 0L,
+    val vaultTotalBytes: Long = 0L,
+    val cacheBytes: Long = 0L,
+    val categories: List<VaultSpaceCategory> = emptyList()
 )
 
 data class AutomateUiState(
@@ -725,7 +745,11 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         includeSsaid: Boolean = false,
         ssaidPackages: List<String> = emptyList(),
         includeNetpolicy: Boolean = false,
-        dataOnly: Boolean = false
+        dataOnly: Boolean = false,
+        customItems: Set<BackupItemType> = emptySet(),
+        allowDowngrade: Boolean = false,
+        inPlaceDowngrade: Boolean = false,
+        includeMagiskDenyList: Boolean = false
     ) {
         val selectedPkgs = _appsState.value.selectedPackages
         val latestPerPkg = _appsState.value.backups
@@ -736,13 +760,13 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
             engine.emitMessage("None of the selected apps have backups to restore.")
             return
         }
-        val batchItems = if (dataOnly) {
-            setOf(
+        val batchItems = when {
+            customItems.isNotEmpty() -> customItems
+            dataOnly -> setOf(
                 BackupItemType.DATA, BackupItemType.DATA_DE, BackupItemType.EXTERNAL,
                 BackupItemType.OBB, BackupItemType.MEDIA, BackupItemType.PERMISSIONS
             )
-        } else {
-            emptySet()
+            else -> emptySet()
         }
         safeLaunch {
             engine.startRestore(
@@ -753,7 +777,10 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
                     userId = _appsState.value.selectedUserId,
                     includeSsaid = includeSsaid,
                     includeNetpolicy = includeNetpolicy,
-                    deepSpoof = spoofInstaller
+                    deepSpoof = spoofInstaller,
+                    allowDowngrade = allowDowngrade,
+                    inPlaceDowngrade = inPlaceDowngrade,
+                    includeMagiskDenyList = includeMagiskDenyList
                 )
             )
         }
@@ -1185,9 +1212,40 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun addDestination(dest: DestinationConfig, password: String) {
         safeLaunch {
-            engine.cloud.addDestination(dest, password).onOk { engine.emitMessage(it) }.onErr { engine.emitMessage(it.message) }
+            _cloudState.update {
+                it.copy(
+                    cloudBusy = true,
+                    cloudStatusMessage = "Connecting ${dest.name}…",
+                    cloudStatusIsError = false
+                )
+            }
+            engine.cloud.addDestination(dest, password)
+                .onOk { msg ->
+                    engine.emitMessage(msg)
+                    _cloudState.update {
+                        it.copy(
+                            cloudBusy = false,
+                            cloudStatusMessage = "Connected ${dest.name} — ready to sync",
+                            cloudStatusIsError = false
+                        )
+                    }
+                }
+                .onErr { err ->
+                    engine.emitMessage(err.message)
+                    _cloudState.update {
+                        it.copy(
+                            cloudBusy = false,
+                            cloudStatusMessage = err.message,
+                            cloudStatusIsError = true
+                        )
+                    }
+                }
             refreshCloud()
         }
+    }
+
+    fun clearCloudStatus() {
+        _cloudState.update { it.copy(cloudStatusMessage = null, cloudStatusIsError = false) }
     }
 
     fun addSafCloudDestination(customName: String, treeUri: Uri) {
@@ -1200,7 +1258,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         }
         val docId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrDefault("")
         val inferredName = customName.ifBlank {
-            docId.substringAfterLast(':').substringAfterLast('/').ifBlank { "Cloud Folder" }
+            docId.substringAfterLast(':').substringAfterLast('/').ifBlank { "Synced Folder" }
         }
         val destId = "saf_" + inferredName.lowercase().replace(Regex("[^a-z0-9]"), "").take(12).ifBlank { "cloud" }
         addDestination(
@@ -1217,6 +1275,14 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun testDestination(id: String) {
         safeLaunch {
+            val destName = _cloudState.value.destinations.firstOrNull { it.id == id }?.name ?: "cloud storage"
+            _cloudState.update {
+                it.copy(
+                    cloudBusy = true,
+                    cloudStatusMessage = "Testing connection to $destName…",
+                    cloudStatusIsError = false
+                )
+            }
             val res = engine.cloud.testDestination(id)
             val ok = res is RevResult.Ok && !res.value.contains("fail", ignoreCase = true) && !res.value.contains("error", ignoreCase = true)
             val msg = when (res) {
@@ -1226,6 +1292,9 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
             engine.emitMessage(msg)
             _cloudState.update { st ->
                 st.copy(
+                    cloudBusy = false,
+                    cloudStatusMessage = if (ok) "$destName is connected and ready" else msg,
+                    cloudStatusIsError = !ok,
                     destinations = st.destinations.map { if (it.id == id) it.copy(lastTestStatus = msg) else it },
                     destinationTestStatus = st.destinationTestStatus + (id to (ok to msg))
                 )
@@ -1376,22 +1445,171 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun loadRcloneBackups(destId: String) {
         safeLaunch {
+            _cloudState.update { it.copy(cloudBusy = true, cloudStatusMessage = "Loading backups from cloud…", cloudStatusIsError = false) }
             val list = engine.cloud.listRcloneBackups(destId).getOrDefault(emptyList())
-            _cloudState.update { it.copy(activeRcloneDestId = destId, rcloneBackups = list) }
+            _cloudState.update {
+                it.copy(
+                    activeRcloneDestId = destId,
+                    rcloneBackups = list,
+                    cloudBusy = false,
+                    cloudStatusMessage = if (list.isEmpty()) "No backups found in this cloud folder yet." else "Loaded ${list.size} cloud backup(s)",
+                    cloudStatusIsError = false
+                )
+            }
         }
     }
 
     fun pullRcloneBackup(destId: String, rref: String) {
-        _cloudState.update { it.copy(downloadingCloudRrefs = it.downloadingCloudRrefs + rref) }
+        _cloudState.update {
+            it.copy(
+                downloadingCloudRrefs = it.downloadingCloudRrefs + rref,
+                cloudBusy = true,
+                cloudStatusMessage = "Downloading backup from cloud…",
+                cloudStatusIsError = false
+            )
+        }
         _showOpProgressOverlay.value = true
         engine.cloud.pullRcloneBackup(destId, rref)
         safeLaunch {
-            kotlinx.coroutines.delay(900L)
+            engine.awaitRunningOperations(timeoutMs = 180_000L)
+            refreshApps()
+            _cloudState.update {
+                it.copy(
+                    downloadingCloudRrefs = it.downloadingCloudRrefs - rref,
+                    downloadedCloudRrefs = it.downloadedCloudRrefs + rref,
+                    cloudBusy = false,
+                    cloudStatusMessage = "Downloaded to your phone — ready to restore",
+                    cloudStatusIsError = false
+                )
+            }
+        }
+    }
+
+    /**
+     * 1-tap Swift-style Cloud Restore: downloads the backup from cloud, waits for the download
+     * to finish, refreshes local backups, and immediately starts restoring that app automatically.
+     */
+    fun downloadAndRestoreCloudBackup(destId: String, rref: String, packageName: String) {
+        safeLaunch {
+            _cloudState.update {
+                it.copy(
+                    downloadingCloudRrefs = it.downloadingCloudRrefs + rref,
+                    restoringCloudRrefs = it.restoringCloudRrefs + rref,
+                    cloudBusy = true,
+                    cloudStatusMessage = "Downloading ${packageName.ifBlank { rref }} from cloud…",
+                    cloudStatusIsError = false
+                )
+            }
+            _showOpProgressOverlay.value = true
+            engine.cloud.pullRcloneBackup(destId, rref)
+            engine.awaitRunningOperations(timeoutMs = 180_000L)
+            val (apps, backups) = engine.listApps(_appsState.value.selectedUserId).getOrDefault(emptyList<AppEntry>() to emptyList())
+            _appsState.update { it.copy(apps = apps, backups = backups) }
+            val matched = backups
+                .filter { rec ->
+                    (packageName.isNotBlank() && rec.packageName.equals(packageName, ignoreCase = true)) ||
+                        rec.ref.contains(rref, ignoreCase = true)
+                }
+                .maxByOrNull { it.createdAt }
             _cloudState.update {
                 it.copy(
                     downloadingCloudRrefs = it.downloadingCloudRrefs - rref,
                     downloadedCloudRrefs = it.downloadedCloudRrefs + rref
                 )
+            }
+            if (matched != null) {
+                _cloudState.update {
+                    it.copy(
+                        cloudStatusMessage = "Download complete — restoring ${matched.label.ifBlank { matched.packageName }}…",
+                        cloudStatusIsError = false
+                    )
+                }
+                engine.startRestore(
+                    EngineRestoreRequest.SingleApp(
+                        RestoreRequest(
+                            ref = matched.ref,
+                            packageName = matched.packageName
+                        )
+                    )
+                )
+                engine.awaitRunningOperations(timeoutMs = 180_000L)
+                refreshApps()
+                _cloudState.update {
+                    it.copy(
+                        restoringCloudRrefs = it.restoringCloudRrefs - rref,
+                        cloudBusy = false,
+                        cloudStatusMessage = "Restored ${matched.label.ifBlank { matched.packageName }} from cloud",
+                        cloudStatusIsError = false
+                    )
+                }
+            } else {
+                _cloudState.update {
+                    it.copy(
+                        restoringCloudRrefs = it.restoringCloudRrefs - rref,
+                        cloudBusy = false,
+                        cloudStatusMessage = "Downloaded to local vault. Open Apps or Folders to finish restoring.",
+                        cloudStatusIsError = false
+                    )
+                }
+            }
+        }
+    }
+
+    fun downloadAndRestoreTelegramBackup(entry: TelegramBackupEntry) {
+        safeLaunch {
+            _cloudState.update {
+                it.copy(
+                    downloadingCloudRrefs = it.downloadingCloudRrefs + entry.messageId,
+                    restoringCloudRrefs = it.restoringCloudRrefs + entry.messageId,
+                    cloudBusy = true,
+                    cloudStatusMessage = "Downloading ${entry.name} from Telegram…",
+                    cloudStatusIsError = false
+                )
+            }
+            _showOpProgressOverlay.value = true
+            engine.cloud.pullTelegramBackup(entry)
+            engine.awaitRunningOperations(timeoutMs = 180_000L)
+            val (apps, backups) = engine.listApps(_appsState.value.selectedUserId).getOrDefault(emptyList<AppEntry>() to emptyList())
+            _appsState.update { it.copy(apps = apps, backups = backups) }
+            val guessedPkg = entry.name.substringBefore('/').substringBefore(' ')
+            val matched = backups
+                .filter { rec ->
+                    (guessedPkg.isNotBlank() && rec.packageName.equals(guessedPkg, ignoreCase = true)) ||
+                        entry.name.contains(rec.packageName, ignoreCase = true)
+                }
+                .maxByOrNull { it.createdAt }
+            _cloudState.update {
+                it.copy(
+                    downloadingCloudRrefs = it.downloadingCloudRrefs - entry.messageId,
+                    downloadedCloudRrefs = it.downloadedCloudRrefs + entry.messageId
+                )
+            }
+            if (matched != null) {
+                _cloudState.update {
+                    it.copy(cloudStatusMessage = "Restoring ${matched.label.ifBlank { matched.packageName }}…")
+                }
+                engine.startRestore(
+                    EngineRestoreRequest.SingleApp(
+                        RestoreRequest(ref = matched.ref, packageName = matched.packageName)
+                    )
+                )
+                engine.awaitRunningOperations(timeoutMs = 180_000L)
+                refreshApps()
+                _cloudState.update {
+                    it.copy(
+                        restoringCloudRrefs = it.restoringCloudRrefs - entry.messageId,
+                        cloudBusy = false,
+                        cloudStatusMessage = "Restored ${matched.label.ifBlank { matched.packageName }} from Telegram"
+                    )
+                }
+            } else {
+                _cloudState.update {
+                    it.copy(
+                        restoringCloudRrefs = it.restoringCloudRrefs - entry.messageId,
+                        cloudBusy = false,
+                        cloudStatusMessage = "Downloaded ${entry.name} to your local vault."
+                    )
+                }
             }
         }
     }
@@ -2129,6 +2347,264 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
                 .onFailure { engine.emitMessage("Could not launch $packageName") }
         } else {
             engine.emitMessage("No launchable activity for $packageName")
+        }
+    }
+
+    // ---- v2.7.0 Swift-Grade UX Helpers ----
+
+    fun togglePinnedQuickAction(key: String) {
+        safeLaunch {
+            val pinned = prefsRepo.togglePinnedQuickAction(key)
+            engine.emitMessage(if (pinned) "Pinned shortcut to Home" else "Unpinned shortcut from Home")
+        }
+    }
+
+    fun manageAppProcess(packageName: String, action: String) {
+        if (!overview.value.isRooted) {
+            engine.emitMessage("Root access is required for direct app controls")
+            return
+        }
+        val safePkg = packageName.replace(Regex("[^A-Za-z0-9._]"), "")
+        if (safePkg.isBlank()) return
+        val userId = _appsState.value.selectedUserId
+        safeLaunch {
+            val (cmd, successMsg) = when (action) {
+                "force_stop" -> "am force-stop --user $userId $safePkg" to "Force-stopped $safePkg"
+                "freeze" -> "pm disable-user --user $userId $safePkg" to "Frozen (disabled) $safePkg"
+                "unfreeze" -> "pm enable --user $userId $safePkg" to "Unfrozen (enabled) $safePkg"
+                "clear_cache" -> "rm -rf /data/user/$userId/$safePkg/cache/* /data/user/$userId/$safePkg/code_cache/* /sdcard/Android/data/$safePkg/cache/*" to "Cleared cache for $safePkg"
+                "clear_data" -> "pm clear --user $userId $safePkg" to "Cleared all app data for $safePkg"
+                else -> return@safeLaunch
+            }
+            val res = withContext(Dispatchers.IO) {
+                com.revbackup.core.privilege.RootShell.execRoot(cmd, timeoutSec = 20)
+            }
+            if (res.ok) {
+                engine.emitMessage(successMsg)
+                refreshApps()
+            } else {
+                engine.emitMessage(res.stderr.ifBlank { "Action failed for $safePkg" })
+            }
+        }
+    }
+
+    fun applyWallpaperFromBackup(bitmap: Bitmap, flags: Int) {
+        safeLaunch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val wm = android.app.WallpaperManager.getInstance(getApplication<Application>().applicationContext)
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+                        wm.setBitmap(bitmap, null, true, flags)
+                    } else {
+                        wm.setBitmap(bitmap)
+                    }
+                }
+            }
+            res.onSuccess {
+                val targetLabel = when (flags) {
+                    android.app.WallpaperManager.FLAG_SYSTEM -> "Home screen"
+                    android.app.WallpaperManager.FLAG_LOCK -> "Lock screen"
+                    else -> "Home & Lock screens"
+                }
+                engine.emitMessage("Applied wallpaper to $targetLabel")
+            }.onFailure { err ->
+                engine.emitMessage("Could not apply wallpaper: ${err.message ?: "unknown error"}")
+            }
+        }
+    }
+
+    fun exportOfflineThread(title: String, messages: List<OfflineChatMessage>, asJson: Boolean) {
+        if (messages.isEmpty()) return
+        safeLaunch {
+            val safeName = title.replace(Regex("[^A-Za-z0-9._-]"), "_").take(32).ifBlank { "messages" }
+            val ext = if (asJson) "json" else "txt"
+            val file = withContext(Dispatchers.IO) {
+                val out = File(getApplication<Application>().cacheDir, "revbackup_${safeName}_${System.currentTimeMillis()}.$ext")
+                val content = if (asJson) {
+                    val arr = org.json.JSONArray()
+                    messages.forEach { m ->
+                        arr.put(
+                            org.json.JSONObject()
+                                .put("address", m.address)
+                                .put("dateMs", m.dateMs)
+                                .put("isSent", m.isSent)
+                                .put("typeCode", m.typeCode)
+                                .put("body", m.body)
+                        )
+                    }
+                    arr.toString(2)
+                } else {
+                    buildString {
+                        appendLine("RevBackup Conversation Export: $title")
+                        appendLine("Messages: ${messages.size}")
+                        appendLine("----------------------------------------")
+                        val fmt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
+                        messages.forEach { m ->
+                            val who = if (m.isSent) "Me" else m.address
+                            val whenStr = if (m.dateMs > 0L) fmt.format(java.util.Date(m.dateMs)) else ""
+                            appendLine("[$whenStr] $who: ${m.body}")
+                        }
+                    }
+                }
+                out.writeText(content)
+                out
+            }
+            _shareableBackupFile.value = file
+            engine.emitMessage("Exported ${messages.size} message(s) as .${ext.uppercase()}")
+        }
+    }
+
+    fun computeStorageBreakdown(): VaultSpaceBreakdown {
+        val ov = overview.value
+        val appsBackups = _appsState.value.backups
+        val specialBackups = _systemState.value.specialBackups
+        val pathBackups = _systemState.value.pathBackups
+
+        val appsBytes = appsBackups.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+        val msgList = specialBackups.filter { rec -> rec.categories.any { it in listOf("messages", "rcs") } }
+        val callList = specialBackups.filter { rec -> rec.categories.any { it in listOf("call_logs", "contacts", "calendar") } && rec !in msgList }
+        val otherSpecial = specialBackups.filter { it !in msgList && it !in callList }
+
+        fun estimateSpecialSize(list: List<SpecialBackupRecord>): Long {
+            return list.sumOf { rec ->
+                val f = File(rec.ref)
+                if (f.exists()) folderByteSize(f) else 0L
+            }
+        }
+
+        val msgBytes = estimateSpecialSize(msgList)
+        val callBytes = estimateSpecialSize(callList)
+        val otherSpecialBytes = estimateSpecialSize(otherSpecial)
+        val foldersBytes = pathBackups.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+        val cacheBytes = folderByteSize(getApplication<Application>().cacheDir)
+
+        val statPath = File(ov.backupsDirectory.ifBlank { "/storage/emulated/0" }).let {
+            if (it.exists()) it else getApplication<Application>().filesDir
+        }
+        val (totalDev, freeDev) = runCatching {
+            val sf = android.os.StatFs(statPath.absolutePath)
+            sf.totalBytes to sf.availableBytes
+        }.getOrDefault(0L to ov.freeStorageBytes)
+
+        val categories = listOf(
+            VaultSpaceCategory("apps", "Apps", "${appsBackups.size} snapshot(s)", appsBytes, appsBackups.size),
+            VaultSpaceCategory("folders", "Folders", "${pathBackups.size} backup(s)", foldersBytes, pathBackups.size),
+            VaultSpaceCategory("messages", "Messages", "${msgList.size} snapshot(s)", msgBytes, msgList.size),
+            VaultSpaceCategory("calls", "Call logs & Contacts", "${callList.size} snapshot(s)", callBytes, callList.size),
+            VaultSpaceCategory("special", "Wallpapers, Wi-Fi & Device", "${otherSpecial.size} snapshot(s)", otherSpecialBytes, otherSpecial.size),
+            VaultSpaceCategory("cache", "Temporary cache", "Safe to clear anytime", cacheBytes, if (cacheBytes > 0L) 1 else 0)
+        )
+        val vaultTotal = (appsBytes + foldersBytes + msgBytes + callBytes + otherSpecialBytes).coerceAtLeast(ov.backupsSizeBytes)
+        return VaultSpaceBreakdown(
+            totalDeviceBytes = totalDev,
+            freeDeviceBytes = freeDev.coerceAtLeast(ov.freeStorageBytes),
+            vaultTotalBytes = vaultTotal,
+            cacheBytes = cacheBytes,
+            categories = categories
+        )
+    }
+
+    private fun folderByteSize(file: File): Long {
+        if (!file.exists()) return 0L
+        if (file.isFile) return file.length()
+        return runCatching {
+            file.walkTopDown().maxDepth(6).filter { it.isFile }.sumOf { it.length() }
+        }.getOrDefault(0L)
+    }
+
+    fun clearAppCache() {
+        safeLaunch {
+            val freed = withContext(Dispatchers.IO) {
+                val dir = getApplication<Application>().cacheDir
+                val before = folderByteSize(dir)
+                dir.listFiles()?.forEach { child -> runCatching { child.deleteRecursively() } }
+                (before - folderByteSize(dir)).coerceAtLeast(0L)
+            }
+            engine.emitMessage("Cleared temporary cache (${RevFormatters.formatBytes(freed)} freed)")
+            refreshAll()
+        }
+    }
+
+    fun cleanSpaceCategory(categoryId: String) {
+        when (categoryId) {
+            "cache" -> clearAppCache()
+            "apps" -> bulkDeleteBackups(
+                BulkDeleteOptions(
+                    keepLatest = true,
+                    keepProtected = true
+                )
+            )
+            "folders" -> safeLaunch {
+                val items = _systemState.value.pathBackups
+                var removed = 0
+                items.forEach { rec ->
+                    if (engine.vault.deleteBackup(rec.ref).getOrDefault(false)) removed++
+                }
+                engine.emitMessage("Deleted $removed folder backup(s)")
+                refreshSystemTools()
+                refreshAll()
+            }
+            "messages", "calls", "special" -> safeLaunch {
+                val all = _systemState.value.specialBackups
+                val targets = when (categoryId) {
+                    "messages" -> all.filter { r -> r.categories.any { it in listOf("messages", "rcs") } }
+                    "calls" -> all.filter { r -> r.categories.any { it in listOf("call_logs", "contacts", "calendar") } }
+                    else -> all.filter { r -> r.categories.none { it in listOf("messages", "rcs", "call_logs", "contacts", "calendar") } }
+                }
+                var removed = 0
+                targets.forEach { rec ->
+                    if (engine.vault.deleteBackup(rec.ref).getOrDefault(false)) removed++
+                }
+                engine.emitMessage("Cleaned $removed backup snapshot(s)")
+                refreshSystemTools()
+                refreshAll()
+            }
+        }
+    }
+
+    fun deleteSelectedAppBackups() {
+        val selectedPkgs = _appsState.value.selectedPackages
+        if (selectedPkgs.isEmpty()) return
+        safeLaunch {
+            val targets = _appsState.value.backups.filter { it.packageName in selectedPkgs && !it.pinned && !it.locked }
+            var deleted = 0
+            targets.forEach { rec ->
+                if (engine.vault.deleteBackup(rec.ref).getOrDefault(false)) deleted++
+            }
+            clearSelection()
+            refreshApps()
+            engine.emitMessage("Deleted $deleted backup(s) for ${selectedPkgs.size} selected app(s)")
+        }
+    }
+
+    fun batchApplyTagsToSelected(tagsRaw: String) {
+        val selectedPkgs = _appsState.value.selectedPackages
+        if (selectedPkgs.isEmpty()) return
+        val parsed = tagsRaw.split(",").map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        safeLaunch {
+            val curr = uiPreferences.value.appTags.toMutableMap()
+            selectedPkgs.forEach { pkg ->
+                val merged = ((curr[pkg].orEmpty()) + parsed).distinct()
+                if (merged.isNotEmpty()) curr[pkg] = merged
+            }
+            prefsRepo.saveAppTags(curr)
+            clearSelection()
+            engine.emitMessage("Tagged ${selectedPkgs.size} app(s) with ${parsed.joinToString(", ") { "#$it" }}")
+        }
+    }
+
+    fun batchToggleExcludeSelected() {
+        val selectedPkgs = _appsState.value.selectedPackages
+        if (selectedPkgs.isEmpty()) return
+        safeLaunch {
+            var updatedCfg = _automateState.value.config
+            selectedPkgs.forEach { pkg ->
+                updatedCfg = engine.system.toggleExcludedPackage(pkg).getOrDefault(updatedCfg)
+            }
+            _automateState.update { it.copy(config = updatedCfg) }
+            clearSelection()
+            refreshApps()
+            engine.emitMessage("Updated exclusion status for ${selectedPkgs.size} app(s)")
         }
     }
 

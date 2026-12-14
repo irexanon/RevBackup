@@ -71,6 +71,7 @@ data class UiPreferences(
     val leftSwipeActions: List<AppSwipeAction> = listOf(AppSwipeAction.BACKUP, AppSwipeAction.LABELS),
     val rightSwipeActions: List<AppSwipeAction> = listOf(AppSwipeAction.RESTORE, AppSwipeAction.FAVORITE),
     val appLanguageTag: String = "",
+    val pinnedQuickActions: Set<String> = emptySet(),
     val loaded: Boolean = false
 )
 
@@ -128,6 +129,7 @@ class AppPreferencesRepository(private val context: Context) {
         val LEFT_SWIPE_ACTIONS = stringPreferencesKey("left_swipe_actions")
         val RIGHT_SWIPE_ACTIONS = stringPreferencesKey("right_swipe_actions")
         val APP_LANGUAGE_TAG = stringPreferencesKey("app_language_tag")
+        val PINNED_QUICK_ACTIONS = stringPreferencesKey("pinned_quick_actions")
     }
 
     val preferencesFlow: Flow<UiPreferences> = context.revBackupDataStore.data.map { prefs ->
@@ -174,6 +176,12 @@ class AppPreferencesRepository(private val context: Context) {
             leftSwipeActions = leftSwipes,
             rightSwipeActions = rightSwipes,
             appLanguageTag = prefs[Keys.APP_LANGUAGE_TAG] ?: "",
+            pinnedQuickActions = prefs[Keys.PINNED_QUICK_ACTIONS]
+                ?.split(",")
+                ?.map { it.trim() }
+                ?.filter { it.isNotBlank() }
+                ?.toSet()
+                ?: emptySet(),
             loaded = true
         )
     }
@@ -242,6 +250,27 @@ class AppPreferencesRepository(private val context: Context) {
 
     suspend fun setAppLanguageTag(tag: String) {
         context.revBackupDataStore.edit { it[Keys.APP_LANGUAGE_TAG] = tag.trim() }
+    }
+
+    suspend fun togglePinnedQuickAction(key: String): Boolean {
+        var nowPinned = false
+        context.revBackupDataStore.edit { prefs ->
+            val current = prefs[Keys.PINNED_QUICK_ACTIONS]
+                ?.split(",")
+                ?.map { it.trim() }
+                ?.filter { it.isNotBlank() }
+                ?.toMutableSet()
+                ?: mutableSetOf()
+            nowPinned = if (current.contains(key)) {
+                current.remove(key)
+                false
+            } else {
+                current.add(key)
+                true
+            }
+            prefs[Keys.PINNED_QUICK_ACTIONS] = current.joinToString(",")
+        }
+        return nowPinned
     }
 
     private fun decodeSwipeActions(raw: String, fallback: List<AppSwipeAction>): List<AppSwipeAction> {

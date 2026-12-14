@@ -794,7 +794,9 @@ private fun RevBackupAppShell(
                             onOpenCloudSetup = {
                                 clearSubs()
                                 currentTab = 1
-                            }
+                            },
+                            pinnedKeys = uiPrefs.pinnedQuickActions,
+                            onTogglePin = vm::togglePinnedQuickAction
                         )
                         ActiveSubScreen.SPECIAL,
                         ActiveSubScreen.PATHS,
@@ -949,7 +951,9 @@ private fun RevBackupAppShell(
                             onBack = { popSub() },
                             onSelectPath = { path ->
                                 vm.updateEngineConfig { it.copy(backupsDir = path) }
-                            }
+                            },
+                            vaultSizeBytes = overview.backupsSizeBytes,
+                            totalBytes = overview.totalStorageBytes
                         )
                         ActiveSubScreen.ADVANCED_SETTINGS -> AdvancedSettingsScreen(
                             overview = overview,
@@ -1028,15 +1032,28 @@ private fun RevBackupAppShell(
                             onGenerateKeypair = vm::generateKeypair,
                             onBack = { popSub() }
                         )
-                        ActiveSubScreen.SETTINGS_MANAGE_SPACE -> ManageSpaceScreen(
-                            overview = overview,
-                            config = automateState.config,
-                            susfsHintDismissed = uiPrefs.susfsHintDismissed,
-                            onDismissSusfsHint = vm::dismissSusfsHint,
-                            onRunMaintenance = vm::runMaintenance,
-                            onResetEngineData = vm::resetEngineData,
-                            onBack = { popSub() }
-                        )
+                        ActiveSubScreen.SETTINGS_MANAGE_SPACE -> {
+                            val spaceBreakdown = remember(
+                                overview,
+                                appsState.backups,
+                                systemState.specialBackups,
+                                systemState.pathBackups
+                            ) {
+                                vm.computeStorageBreakdown()
+                            }
+                            ManageSpaceScreen(
+                                overview = overview,
+                                config = automateState.config,
+                                susfsHintDismissed = uiPrefs.susfsHintDismissed,
+                                onDismissSusfsHint = vm::dismissSusfsHint,
+                                onRunMaintenance = vm::runMaintenance,
+                                onResetEngineData = vm::resetEngineData,
+                                onBack = { popSub() },
+                                breakdown = spaceBreakdown,
+                                onCleanCategory = vm::cleanSpaceCategory,
+                                onOpenBulkDelete = { navigate(ActiveSubScreen.MULTIPLE_BACKUPS) }
+                            )
+                        }
                         ActiveSubScreen.SETTINGS_HEALTH -> BackupHealthScreen(
                             report = healthReport,
                             isScanning = isScanningHealth,
@@ -1109,12 +1126,14 @@ private fun RevBackupAppShell(
                             isLoading = automateState.offlineMessagesLoading,
                             error = automateState.offlineMessagesError,
                             onLoadBackup = vm::loadOfflineMessagesFromBackup,
-                            onBack = { popSub() }
+                            onBack = { popSub() },
+                            onExportThread = vm::exportOfflineThread
                         )
                         ActiveSubScreen.WALLPAPER_VIEWER -> WallpaperViewerScreen(
                             bitmap = inspectedWallpaperBitmap,
                             title = "Wallpaper Preview",
-                            onBack = { popSub() }
+                            onBack = { popSub() },
+                            onApplyWallpaper = vm::applyWallpaperFromBackup
                         )
                         ActiveSubScreen.ENCRYPTION_KEYRING -> EncryptionKeyringScreen(
                             globalPassSet = automateState.globalPassSet,
@@ -1315,7 +1334,18 @@ when (tab) {
                                                         onDismissOp = vm::dismissCompletedOp,
                                                         onInspectProgress = vm::openOperationProgressOverlay,
                                                         onVerifyAllBackups = vm::startVerifyAllBackups,
-                                                        compactStorageInfo = uiPrefs.compactStorageInfo
+                                                        compactStorageInfo = uiPrefs.compactStorageInfo,
+                                                        pinnedQuickActions = uiPrefs.pinnedQuickActions,
+                                                        onRunPinnedAction = { key ->
+                                                            when (key) {
+                                                                "backup_pending" -> handleHomeDestination(HomeDestination.APPS_UNBACKED)
+                                                                "backup_updated" -> handleHomeDestination(HomeDestination.APPS_UPDATED)
+                                                                "restore_missing" -> handleHomeDestination(HomeDestination.APPS_NOT_INSTALLED)
+                                                                "delete_missing" -> vm.deleteMissingAppBackups()
+                                                                "sync_cloud" -> { currentTab = 1 }
+                                                                else -> navigate(ActiveSubScreen.APPS_QUICK_ACTIONS)
+                                                            }
+                                                        }
                                                     )
                                                     1 -> CloudScreen(
                                                         state = cloudState,
@@ -1356,7 +1386,10 @@ when (tab) {
                                                         onClearCloudDiagnostics = vm::clearCloudDiagnostics,
                                                         onScanCloudOrphans = vm::scanCloudOrphans,
                                                         onDeleteCloudOrphans = vm::deleteCloudOrphans,
-                                                        onClearCloudOrphans = vm::clearCloudOrphans
+                                                        onClearCloudOrphans = vm::clearCloudOrphans,
+                                                        onDownloadAndRestoreRclone = vm::downloadAndRestoreCloudBackup,
+                                                        onDownloadAndRestoreTelegram = vm::downloadAndRestoreTelegramBackup,
+                                                        onClearCloudStatus = vm::clearCloudStatus
                                                     )
                                                     2 -> SchedulesScreen(
                                                         schedules = automateState.schedules,

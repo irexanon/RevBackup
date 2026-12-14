@@ -113,24 +113,14 @@ internal fun ServerDestinationSetupSheet(
                 }
             }
 
-            if (isRestic && isRooted && !resticAvailable) {
+            if (isRestic && !resticAvailable) {
                 item {
-                    VaultCard(containerColor = vault.warningContainer, contentPadding = PaddingValues(14.dp)) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = "Install restic engine first",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                color = vault.onWarningContainer
-                            )
-                            Button(
-                                onClick = onFetchCloudBinaries,
-                                shape = CircleShape,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("Download & install restic now")
-                            }
-                        }
-                    }
+                    FriendlyInfoBanner(
+                        icon = Icons.Rounded.Info,
+                        title = "restic CLI not detected",
+                        subtitle = "Install restic via Termux or use built-in WebDAV / Nextcloud for encrypted backups with zero extra setup.",
+                        tint = vault.warning
+                    )
                 }
             }
 

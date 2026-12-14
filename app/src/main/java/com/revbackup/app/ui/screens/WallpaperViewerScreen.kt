@@ -5,6 +5,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Build
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -44,8 +45,10 @@ import java.io.FileOutputStream
 fun WallpaperViewerScreen(
     bitmap: Bitmap?,
     title: String = "Wallpaper Preview",
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onApplyWallpaper: ((Bitmap, Int) -> Unit)? = null
 ) {
+    BackHandler(onBack = onBack)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var scale by remember { mutableFloatStateOf(1f) }
@@ -61,6 +64,11 @@ fun WallpaperViewerScreen(
 
     fun applyWallpaper(flags: Int, label: String) {
         val bmp = bitmap ?: return
+        if (onApplyWallpaper != null) {
+            showApplySheet = false
+            onApplyWallpaper(bmp, flags)
+            return
+        }
         scope.launch {
             isApplying = true
             val ok = withContext(Dispatchers.IO) {
@@ -190,6 +198,7 @@ fun WallpaperViewerScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)

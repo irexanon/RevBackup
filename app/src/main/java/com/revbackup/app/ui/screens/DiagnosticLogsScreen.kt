@@ -1,12 +1,13 @@
 package com.revbackup.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -17,7 +18,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.revbackup.app.ui.components.AlphabetFastScroller
+import com.revbackup.app.ui.components.*
+import com.revbackup.app.ui.theme.LocalVaultColors
 import com.revbackup.core.model.DiagnosticLogEntry
 import com.revbackup.core.model.FgsQuotaStatus
 import com.revbackup.core.model.PersistedTaskError
@@ -26,7 +28,7 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Persistent Room `SLog` Diagnostic Viewer + Android 15+ 6-hour FGS Quota Card + TaskErrors Recovery.
+ * Diagnostic Logs & Background Runtime Viewer (Material 3).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -40,10 +42,13 @@ fun DiagnosticLogsScreen(
     onClearTaskErrors: () -> Unit,
     onBack: () -> Unit
 ) {
+    BackHandler(onBack = onBack)
+    val cs = MaterialTheme.colorScheme
+    val vault = LocalVaultColors.current
     var levelFilter by rememberSaveable { mutableStateOf("ALL") }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
-    val timeFmt = remember { SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()) }
+    val timeFmt = remember { SimpleDateFormat("MMM d · HH:mm:ss", Locale.getDefault()) }
 
     val filtered = remember(logs, levelFilter, searchQuery) {
         val q = searchQuery.trim()
@@ -54,98 +59,133 @@ fun DiagnosticLogsScreen(
     }
 
     Scaffold(
+        containerColor = cs.surface,
         topBar = {
-            TopAppBar(
-                title = { Text("Diagnostic Logs (SLog)") },
-                navigationIcon = {
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("slog_back")) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
-                    }
-                },
+            SubScreenTopBar(
+                title = "Diagnostic logs",
+                subtitle = "${logs.size} recorded event(s)",
+                onBack = onBack,
                 actions = {
-                    IconButton(onClick = onExportLogs, modifier = Modifier.testTag("slog_export")) {
+                    IconButton(
+                        onClick = onExportLogs,
+                        modifier = Modifier.minimumInteractiveComponentSize().testTag("slog_export")
+                    ) {
                         Icon(Icons.Rounded.Share, contentDescription = "Export logs")
                     }
-                    IconButton(onClick = onClearLogs, modifier = Modifier.testTag("slog_clear")) {
+                    IconButton(
+                        onClick = onClearLogs,
+                        modifier = Modifier.minimumInteractiveComponentSize().testTag("slog_clear")
+                    ) {
                         Icon(Icons.Rounded.DeleteSweep, contentDescription = "Clear logs")
                     }
                 }
             )
         }
     ) { padding ->
-        Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+        ) {
             LazyColumn(
                 state = listState,
-                contentPadding = PaddingValues(start = 16.dp, end = 28.dp, top = 10.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                contentPadding = PaddingValues(start = 16.dp, end = 28.dp, top = 8.dp, bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // FGS 6-hour rolling quota card
+                // Background runtime allowance card (friendly phrasing for 6h Android FGS quota)
                 item(key = "fgs_quota_card") {
                     val usedMin = (fgsQuota.usedMsInLast24h / 60_000L).coerceAtLeast(0L)
                     val remMin = (fgsQuota.remainingMs / 60_000L).coerceAtLeast(0L)
                     val frac = (fgsQuota.usedMsInLast24h.toFloat() / fgsQuota.maxQuotaMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
-                    Card(
-                        shape = RoundedCornerShape(18.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = when {
-                                fgsQuota.exhausted -> MaterialTheme.colorScheme.errorContainer
-                                fgsQuota.nearLimit -> MaterialTheme.colorScheme.tertiaryContainer
-                                else -> MaterialTheme.colorScheme.surfaceContainerLow
-                            }
-                        )
-                    ) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                    val container = when {
+                        fgsQuota.exhausted -> vault.dangerContainer
+                        fgsQuota.nearLimit -> vault.warningContainer
+                        else -> cs.surfaceContainerLow
+                    }
+                    VaultCard(containerColor = container) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Background run time (24h)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Android allows up to 6 hours of background backup time per day",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant
+                                )
+                            }
+                            StatusPill(
+                                text = "${usedMin}m / 360m",
+                                color = if (fgsQuota.exhausted) vault.onDangerContainer else cs.onPrimaryContainer,
+                                containerColor = if (fgsQuota.exhausted) vault.dangerContainer else cs.primaryContainer
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { frac },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = if (fgsQuota.exhausted) cs.error else cs.primary,
+                            trackColor = cs.surfaceContainerHighest
+                        )
+                        Text(
+                            text = "${remMin} minutes remaining today" +
+                                if (fgsQuota.timeoutCount24h > 0) " · ${fgsQuota.timeoutCount24h} pause(s)" else "",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant
+                        )
+                    }
+                }
+
+                // Saved task errors recovery card
+                if (persistedErrors.isNotEmpty()) {
+                    item(key = "persisted_errors_card") {
+                        VaultCard(containerColor = vault.dangerContainer.copy(alpha = 0.65f)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("Android dataSync FGS Quota (24h)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                Text("${usedMin}m / 360m", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "Recent task issues (${persistedErrors.size})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = vault.onDangerContainer
+                                )
+                                TextButton(onClick = onClearTaskErrors) { Text("Clear all") }
                             }
-                            LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth())
-                            Text(
-                                "${remMin}m remaining · ${fgsQuota.timeoutCount24h} timeout(s) in last 24h",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-
-                // Persisted TaskErrors.txt recovery section
-                if (persistedErrors.isNotEmpty()) {
-                    item(key = "persisted_errors_card") {
-                        Card(
-                            shape = RoundedCornerShape(18.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f))
-                        ) {
-                            Column(
-                                modifier = Modifier.fillMaxWidth().padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                            persistedErrors.take(5).forEach { err ->
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = cs.surface.copy(alpha = 0.72f)
                                 ) {
-                                    Text("Saved Task Errors (${persistedErrors.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                    TextButton(onClick = onClearTaskErrors) { Text("Clear") }
-                                }
-                                persistedErrors.take(5).forEach { err ->
                                     Row(
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text("${err.opTitle} (${err.item.ifBlank { err.opType }})", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                                            Text(err.errorMessage, style = MaterialTheme.typography.bodySmall)
+                                            Text(
+                                                text = "${err.opTitle} · ${err.item.ifBlank { err.opType }}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Text(
+                                                text = err.errorMessage,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = cs.onSurfaceVariant
+                                            )
                                         }
-                                        IconButton(onClick = { onDismissTaskError(err.id) }) {
-                                            Icon(Icons.Rounded.Close, contentDescription = "Dismiss error", modifier = Modifier.size(18.dp))
+                                        IconButton(
+                                            onClick = { onDismissTaskError(err.id) },
+                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                        ) {
+                                            Icon(Icons.Rounded.Close, contentDescription = "Dismiss issue", modifier = Modifier.size(18.dp))
                                         }
                                     }
                                 }
@@ -154,24 +194,38 @@ fun DiagnosticLogsScreen(
                     }
                 }
 
-                // Search & Level filters
+                // Search & Level filter chips
                 item(key = "slog_filters") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedTextField(
                             value = searchQuery,
                             onValueChange = { searchQuery = it },
-                            placeholder = { Text("Search tag, category, or message…") },
+                            placeholder = { Text("Search logs…") },
                             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                            trailingIcon = {
+                                if (searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { searchQuery = "" }) {
+                                        Icon(Icons.Rounded.Clear, contentDescription = "Clear search")
+                                    }
+                                }
+                            },
                             singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth().testTag("slog_search")
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("slog_search")
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("ALL", "INFO", "WARN", "ERROR").forEach { lvl ->
+                            listOf(
+                                "ALL" to "All",
+                                "INFO" to "Info",
+                                "WARN" to "Warnings",
+                                "ERROR" to "Errors"
+                            ).forEach { (key, label) ->
                                 FilterChip(
-                                    selected = levelFilter == lvl,
-                                    onClick = { levelFilter = lvl },
-                                    label = { Text(lvl) }
+                                    selected = levelFilter == key,
+                                    onClick = { levelFilter = key },
+                                    label = { Text(label) }
                                 )
                             }
                         }
@@ -180,60 +234,69 @@ fun DiagnosticLogsScreen(
 
                 if (filtered.isEmpty()) {
                     item {
-                        Text(
-                            "No matching diagnostic log entries.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = 24.dp)
+                        EmptyVaultState(
+                            icon = Icons.Rounded.Terminal,
+                            title = "No matching logs",
+                            subtitle = "Events will appear here as backups, restores, and cloud syncs run."
                         )
                     }
                 } else {
                     items(filtered, key = { it.id }) { entry ->
-                        val tint = when (entry.level) {
-                            "ERROR" -> MaterialTheme.colorScheme.error
-                            "WARN" -> MaterialTheme.colorScheme.tertiary
-                            else -> MaterialTheme.colorScheme.primary
+                        val (pillFg, pillBg) = when (entry.level) {
+                            "ERROR" -> vault.onDangerContainer to vault.dangerContainer
+                            "WARN" -> vault.onWarningContainer to vault.warningContainer
+                            else -> cs.onPrimaryContainer to cs.primaryContainer
                         }
-                        Card(
-                            shape = RoundedCornerShape(12.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = cs.surfaceContainerLow
                         ) {
                             Column(
-                                modifier = Modifier.fillMaxWidth().padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        StatusPill(text = entry.level, color = pillFg, containerColor = pillBg)
+                                        Text(
+                                            text = "${entry.category}/${entry.tag}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = cs.onSurfaceVariant
+                                        )
+                                    }
                                     Text(
-                                        "${entry.level} · ${entry.category}/${entry.tag}",
+                                        text = timeFmt.format(Date(entry.timestampMs)),
                                         style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = tint
-                                    )
-                                    Text(
-                                        timeFmt.format(Date(entry.timestampMs)),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = cs.onSurfaceVariant
                                     )
                                 }
                                 Text(
-                                    entry.message,
+                                    text = entry.message,
                                     style = MaterialTheme.typography.bodySmall,
                                     fontFamily = FontFamily.Monospace
                                 )
                                 if (entry.detail.isNotBlank()) {
                                     Text(
-                                        entry.detail,
+                                        text = entry.detail,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = cs.onSurfaceVariant
                                     )
                                 }
                             }
                         }
                     }
                 }
+
+                item { Spacer(Modifier.navigationBarsPadding()) }
             }
 
             AlphabetFastScroller(

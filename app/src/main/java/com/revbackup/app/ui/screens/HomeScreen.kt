@@ -115,7 +115,9 @@ fun HomeScreen(
     onCancelOp: (String) -> Unit,
     onDismissOp: (String) -> Unit,
     onInspectProgress: () -> Unit,
-    compactStorageInfo: Boolean = false
+    compactStorageInfo: Boolean = false,
+    pinnedQuickActions: Set<String> = emptySet(),
+    onRunPinnedAction: (String) -> Unit = {}
 ) {
     val vault = LocalVaultColors.current
     val cs = MaterialTheme.colorScheme
@@ -186,6 +188,43 @@ fun HomeScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        Surface(
+                            onClick = { showQuickBackupSheet = true },
+                            shape = CircleShape,
+                            color = cs.primaryContainer,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .testTag("home_quick_backup_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Bolt,
+                                    contentDescription = "Quick backup menu",
+                                    tint = cs.onPrimaryContainer,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        Surface(
+                            onClick = {
+                                onRunHealthScan()
+                                showHealthSheet = true
+                            },
+                            shape = CircleShape,
+                            color = cs.surfaceContainerHigh,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .testTag("home_health_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.HealthAndSafety,
+                                    contentDescription = "Backup health check",
+                                    tint = if (healthReport != null && healthReport.score >= 80) vault.verified else cs.onSurface,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
                         Surface(
                             onClick = { onNavigate(HomeDestination.GLOBAL_SEARCH) },
                             shape = CircleShape,
@@ -814,6 +853,65 @@ fun HomeScreen(
                                     leftTag = "home_restore_button",
                                     rightTag = "home_restore_cloud_button"
                                 )
+                            }
+                        }
+
+                        // Dynamically pinned quick actions from AppsQuickActionsScreen
+                        val extraPinned = remember(pinnedQuickActions) {
+                            listOf(
+                                Triple("backup_pending", "Backup pending apps", Icons.Rounded.PendingActions),
+                                Triple("backup_updated", "Backup updated apps", Icons.Rounded.SystemUpdate),
+                                Triple("redo_existing", "Redo existing backups", Icons.Rounded.History),
+                                Triple("sync_cloud", "Sync latest backups to cloud", Icons.Rounded.CloudSync),
+                                Triple("restore_missing", "Restore missing apps", Icons.Rounded.DownloadForOffline),
+                                Triple("restore_new", "Restore newer backup versions", Icons.Rounded.NewReleases),
+                                Triple("delete_missing", "Clean uninstalled app backups", Icons.Rounded.DeleteSweep),
+                                Triple("toggle_apps", "Enable / Disable apps", Icons.Rounded.ToggleOn)
+                            ).filter { it.first in pinnedQuickActions }
+                        }
+                        extraPinned.forEach { (pinKey, pinTitle, pinIcon) ->
+                            Surface(
+                                onClick = { onRunPinnedAction(pinKey) },
+                                shape = connectedGroupShape(ConnectedGroupPosition.MIDDLE),
+                                color = cs.surfaceContainer,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("home_pinned_$pinKey")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .background(cs.primaryContainer),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = pinIcon,
+                                            contentDescription = null,
+                                            tint = cs.onPrimaryContainer,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = pinTitle,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                                        color = cs.onSurface,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.PushPin,
+                                        contentDescription = "Pinned shortcut",
+                                        tint = cs.primary.copy(alpha = 0.7f),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             }
                         }
 

@@ -42,33 +42,40 @@ fun StorageLocationScreen(
     onBrowseDirectory: (String) -> Unit = {},
     onCreateDirectory: (String) -> Unit = {},
     onBack: () -> Unit,
-    onSelectPath: (String) -> Unit
+    onSelectPath: (String) -> Unit,
+    vaultSizeBytes: Long = 0L,
+    totalBytes: Long = 0L
 ) {
     BackHandler(onBack = onBack)
+    val cs = MaterialTheme.colorScheme
+    val vault = LocalVaultColors.current
     val normalizedCurrent = currentPath.ifBlank { "/sdcard/RevBackup" }
     var selectedPath by remember(normalizedCurrent) { mutableStateOf(normalizedCurrent) }
-    var customPathInput by remember(normalizedCurrent) { mutableStateOf(normalizedCurrent) }
     var showCustomDialog by remember { mutableStateOf(false) }
 
     val internalVol = volumes.firstOrNull { !it.removable }
-    val internalBase = internalVol?.path ?: "/sdcard"
+    val internalBase = internalVol?.path ?: "/storage/emulated/0"
     val internalTarget = "$internalBase/RevBackup"
 
     val removableSd = volumes.firstOrNull { it.removable && !it.label.contains("usb", true) }
     val usbOtg = volumes.firstOrNull { it.removable && it.label.contains("usb", true) }
     val sdPath = removableSd?.let { "${it.path}/RevBackup" } ?: ""
     val usbPath = usbOtg?.let { "${it.path}/RevBackup" } ?: ""
-    val internalSelected = selectedPath == internalTarget || selectedPath == "/sdcard/RevBackup" 
+    val internalSelected = selectedPath == internalTarget || selectedPath == "/sdcard/RevBackup"
     val sdSelected = removableSd != null && selectedPath == sdPath
     val usbSelected = usbOtg != null && selectedPath == usbPath
     val customSelected = !internalSelected && !sdSelected && !usbSelected
+    val hasChanged = selectedPath != normalizedCurrent
+
+    val effectiveTotal = totalBytes.coerceAtLeast(freeBytes + vaultSizeBytes).coerceAtLeast(1L)
+    val usedFraction = ((effectiveTotal - freeBytes).coerceAtLeast(0L).toFloat() / effectiveTotal.toFloat()).coerceIn(0f, 1f)
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = cs.surface,
         topBar = {
             SubScreenTopBar(
-                title = "Save folder",
-                subtitle = "Choose where backups are stored",
+                title = "Backup folder",
+                subtitle = "Where local backups are stored",
                 onBack = onBack
             )
         }
@@ -99,63 +106,166 @@ fun StorageLocationScreen(
                 lifecycleOwner.lifecycle.addObserver(obs)
                 onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
             }
+
             LazyColumn(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R && !hasAllFiles) {
                     item {
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = if (hasAllFiles) MaterialTheme.colorScheme.secondaryContainer
-                            else MaterialTheme.colorScheme.errorContainer,
-                            modifier = Modifier.fillMaxWidth()
+                        VaultCard(
+                            containerColor = cs.errorContainer,
+                            shape = RoundedCornerShape(24.dp),
+                            contentPadding = PaddingValues(16.dp)
                         ) {
                             Row(
-                                modifier = Modifier.padding(14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 Icon(
-                                    imageVector = if (hasAllFiles) Icons.Rounded.VerifiedUser else Icons.Rounded.FolderOff,
+                                    imageVector = Icons.Rounded.FolderOff,
                                     contentDescription = null,
-                                    tint = if (hasAllFiles) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                                    tint = cs.onErrorContainer
                                 )
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
-                                        text = if (hasAllFiles) "Uninstall-safe storage enabled" else "All Files Access needed",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold
+                                        text = "All Files Access required",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = cs.onErrorContainer
                                     )
                                     Text(
-                                        text = if (hasAllFiles) {
-                                            "Backups stored on external storage survive app uninstall (.nomedia protected)."
-                                        } else {
-                                            "Grant All Files Access so backups stay in /sdcard/RevBackup if you uninstall the app."
-                                        },
+                                        text = "Allow access so your backups stay safe in your folder even if you reinstall RevBackup.",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = cs.onErrorContainer.copy(alpha = 0.85f)
                                     )
                                 }
-                                if (!hasAllFiles) {
-                                    FilledTonalButton(
-                                        onClick = {
-                                            val intent = runCatching {
-                                                android.content.Intent(
-                                                    android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                                                    android.net.Uri.parse("package:${ctx.packageName}")
-                                                )
-                                            }.getOrElse {
-                                                android.content.Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
-                                            }
-                                            runCatching { ctx.startActivity(intent) }
-                                        },
-                                        modifier = Modifier.testTag("grant_all_files_access_btn")
+                                Button(
+                                    onClick = {
+                                        val intent = runCatching {
+                                            android.content.Intent(
+                                                android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                                android.net.Uri.parse("package:${ctx.packageName}")
+                                            )
+                                        }.getOrElse {
+                                            android.content.Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                                        }
+                                        runCatching { ctx.startActivity(intent) }
+                                    },
+                                    shape = CircleShape,
+                                    modifier = Modifier.testTag("grant_all_files_access_btn")
+                                ) {
+                                    Text("Allow")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Swift-style Active Folder Summary Card
+                item {
+                    VaultCard(
+                        containerColor = cs.surfaceContainer,
+                        shape = RoundedCornerShape(26.dp),
+                        contentPadding = PaddingValues(20.dp)
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(cs.primaryContainer),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Folder,
+                                        contentDescription = null,
+                                        tint = cs.onPrimaryContainer,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = selectedPath.substringAfterLast('/').ifBlank { "RevBackup" },
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = cs.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = selectedPath,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = cs.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (hasAllFiles) {
+                                    StatusPill(
+                                        text = "Protected",
+                                        icon = Icons.Rounded.VerifiedUser,
+                                        color = vault.onVerifiedContainer,
+                                        containerColor = vault.verifiedContainer
+                                    )
+                                }
+                            }
+
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                LinearProgressIndicator(
+                                    progress = { usedFraction },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(8.dp)
+                                        .clip(CircleShape),
+                                    color = cs.primary,
+                                    trackColor = cs.surfaceContainerHighest
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = if (vaultSizeBytes > 0L) "Backups: ${RevFormatters.formatBytes(vaultSizeBytes)}" else "Ready for backups",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = cs.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = "${RevFormatters.formatBytes(freeBytes)} free",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = cs.primary
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                FilledTonalButton(
+                                    onClick = { showCustomDialog = true },
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(44.dp)
+                                ) {
+                                    Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Change folder", maxLines = 1)
+                                }
+                                if (!internalSelected) {
+                                    OutlinedButton(
+                                        onClick = { selectedPath = internalTarget },
+                                        shape = CircleShape,
+                                        modifier = Modifier.height(44.dp)
                                     ) {
-                                        Text("Allow")
+                                        Text("Reset default")
                                     }
                                 }
                             }
@@ -163,60 +273,49 @@ fun StorageLocationScreen(
                     }
                 }
 
-                // Option 1: Internal storage
-                item {
-                    StorageOptionCard(
-                        title = "Internal storage",
-                        subtitle = "$internalTarget · ${RevFormatters.formatBytes(freeBytes)} free",
-                        icon = Icons.Rounded.Smartphone,
-                        selected = internalSelected,
-                        enabled = true,
-                        onClick = { selectedPath = internalTarget }
-                    )
-                }
+                item { SectionHeader(title = "Storage locations") }
 
-                // Option 2: SD Card
                 item {
-                    StorageOptionCard(
-                        title = removableSd?.label ?: "SD Card",
-                        subtitle = if (removableSd != null) sdPath else "Not inserted",
-                        icon = Icons.Rounded.SdCard,
-                        selected = sdSelected,
-                        enabled = removableSd != null,
-                        onClick = { if (removableSd != null) selectedPath = sdPath }
-                    )
-                }
-
-                // Option 3: USB OTG drive
-                item {
-                    StorageOptionCard(
-                        title = usbOtg?.label ?: "USB OTG drive",
-                        subtitle = if (usbOtg != null) usbPath else "Plug in a flash drive to select",
-                        icon = Icons.Rounded.Usb,
-                        selected = usbSelected,
-                        enabled = usbOtg != null,
-                        onClick = { if (usbOtg != null) selectedPath = usbPath }
-                    )
-                }
-
-                // Option 4: Custom path
-                item {
-                    StorageOptionCard(
-                        title = "Custom folder path",
-                        subtitle = selectedPath,
-                        icon = Icons.Rounded.CreateNewFolder,
-                        selected = customSelected,
-                        enabled = true,
-                        onClick = {
-                            customPathInput = selectedPath
-                            showCustomDialog = true
-                        }
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        StorageOptionCard(
+                            title = "Internal storage",
+                            subtitle = "$internalTarget · ${RevFormatters.formatBytes(freeBytes)} free",
+                            icon = Icons.Rounded.Smartphone,
+                            selected = internalSelected,
+                            enabled = true,
+                            onClick = { selectedPath = internalTarget }
+                        )
+                        StorageOptionCard(
+                            title = removableSd?.label ?: "SD Card",
+                            subtitle = if (removableSd != null) sdPath else "No SD card detected",
+                            icon = Icons.Rounded.SdCard,
+                            selected = sdSelected,
+                            enabled = removableSd != null,
+                            onClick = { if (removableSd != null) selectedPath = sdPath }
+                        )
+                        StorageOptionCard(
+                            title = usbOtg?.label ?: "USB OTG drive",
+                            subtitle = if (usbOtg != null) usbPath else "Connect a USB drive to back up directly",
+                            icon = Icons.Rounded.Usb,
+                            selected = usbSelected,
+                            enabled = usbOtg != null,
+                            onClick = { if (usbOtg != null) selectedPath = usbPath }
+                        )
+                        StorageOptionCard(
+                            title = "Custom folder",
+                            subtitle = if (customSelected) selectedPath else "Pick any folder on your device",
+                            icon = Icons.Rounded.CreateNewFolder,
+                            selected = customSelected,
+                            enabled = true,
+                            onClick = { showCustomDialog = true }
+                        )
+                    }
                 }
             }
 
             Surface(
-                color = MaterialTheme.colorScheme.background,
+                color = cs.surface,
+                tonalElevation = 1.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Button(
@@ -227,10 +326,13 @@ fun StorageLocationScreen(
                     shape = CircleShape,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = navBottom + 16.dp)
+                        .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = navBottom + 16.dp)
                         .height(52.dp)
                 ) {
-                    Text("Use selected folder", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = if (hasChanged) "Save backup folder" else "Done",
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             }
         }
@@ -238,7 +340,7 @@ fun StorageLocationScreen(
 
     if (showCustomDialog) {
         RevNativeFolderPickerDialog(
-            title = "Choose save folder",
+            title = "Choose backup folder",
             confirmLabel = "Use this folder",
             initialPath = selectedPath.takeIf { it.startsWith("/") },
             volumes = volumes,

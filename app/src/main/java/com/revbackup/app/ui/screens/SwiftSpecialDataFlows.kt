@@ -43,6 +43,9 @@ import androidx.compose.material.icons.automirrored.rounded.CallReceived
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.FilterChip
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Cloud
@@ -729,7 +732,20 @@ internal fun SwiftMessagesFlowScreen(
 
         MessagesSubMode.SELECT_BACKUP, MessagesSubMode.SELECT_RESTORE -> {
             val isRestore = mode == MessagesSubMode.SELECT_RESTORE
-            val allSelected = threads.isNotEmpty() && selectedThreads.size == threads.size
+            var threadQuery by remember { mutableStateOf("") }
+            var dateWindowDays by remember { mutableIntStateOf(0) } // 0 = All, 7, 30, 365
+            val filteredThreads = remember(threads, threadQuery, dateWindowDays) {
+                val q = threadQuery.trim().lowercase()
+                val cutoffMs = if (dateWindowDays > 0) System.currentTimeMillis() - dateWindowDays.toLong() * 86_400_000L else 0L
+                threads.filter { t ->
+                    val matchDate = cutoffMs == 0L || t.latestDateMs >= cutoffMs
+                    val matchQuery = q.isBlank() ||
+                        t.address.lowercase().contains(q) ||
+                        t.latestBody.lowercase().contains(q)
+                    matchDate && matchQuery
+                }
+            }
+            val allSelected = filteredThreads.isNotEmpty() && filteredThreads.all { it.address in selectedThreads }
             val countSubtitle = if (threads.isNotEmpty()) {
                 "${selectedThreads.size}/${threads.size} selected"
             } else if (totalMessageCount > 0) {
@@ -746,11 +762,12 @@ internal fun SwiftMessagesFlowScreen(
                         subtitle = countSubtitle,
                         onBack = { mode = MessagesSubMode.DASHBOARD },
                         trailing = {
-                            if (threads.isNotEmpty()) {
+                            if (filteredThreads.isNotEmpty()) {
                                 Checkbox(
                                     checked = allSelected,
                                     onCheckedChange = { checked ->
-                                        selectedThreads = if (checked) threads.map { it.address }.toSet() else emptySet()
+                                        val shownIds = filteredThreads.map { it.address }.toSet()
+                                        selectedThreads = if (checked) selectedThreads + shownIds else selectedThreads - shownIds
                                     },
                                     colors = CheckboxDefaults.colors(
                                         checkedColor = cs.primary,
@@ -846,7 +863,36 @@ internal fun SwiftMessagesFlowScreen(
                         contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 96.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        items(threads, key = { it.address }) { thread ->
+                        item(key = "msg_search_filter") {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = threadQuery,
+                                    onValueChange = { threadQuery = it },
+                                    placeholder = { Text("Search number or message…") },
+                                    leadingIcon = { Icon(Icons.Rounded.Search, null, modifier = Modifier.size(18.dp)) },
+                                    trailingIcon = if (threadQuery.isNotEmpty()) {
+                                        {
+                                            IconButton(onClick = { threadQuery = "" }) {
+                                                Icon(Icons.Rounded.Close, "Clear search", modifier = Modifier.size(18.dp))
+                                            }
+                                        }
+                                    } else null,
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.fillMaxWidth().testTag("messages_picker_search")
+                                )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(listOf(0 to "All dates", 7 to "7 days", 30 to "30 days", 365 to "1 year")) { (days, label) ->
+                                        FilterChip(
+                                            selected = dateWindowDays == days,
+                                            onClick = { dateWindowDays = days },
+                                            label = { Text(label) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        items(filteredThreads, key = { it.address }) { thread ->
                             val checked = thread.address in selectedThreads
                             Surface(
                                 onClick = {
@@ -1228,10 +1274,24 @@ internal fun SwiftCallLogsFlowScreen(
 
         CallLogsSubMode.SELECT_BACKUP, CallLogsSubMode.SELECT_RESTORE -> {
             val isRestore = mode == CallLogsSubMode.SELECT_RESTORE
-            val allSelected = callLogPreviews.isNotEmpty() && selectedCalls.size == callLogPreviews.size
+            var callQuery by remember { mutableStateOf("") }
+            var callDateWindowDays by remember { mutableIntStateOf(0) }
+            val filteredCallIndices = remember(callLogPreviews, callQuery, callDateWindowDays) {
+                val q = callQuery.trim().lowercase()
+                val cutoffMs = if (callDateWindowDays > 0) System.currentTimeMillis() - callDateWindowDays.toLong() * 86_400_000L else 0L
+                callLogPreviews.indices.filter { idx ->
+                    val item = callLogPreviews[idx]
+                    val matchDate = cutoffMs == 0L || item.dateMs >= cutoffMs
+                    val matchQuery = q.isBlank() ||
+                        item.cachedName.lowercase().contains(q) ||
+                        item.number.lowercase().contains(q)
+                    matchDate && matchQuery
+                }
+            }
+            val allSelected = filteredCallIndices.isNotEmpty() && filteredCallIndices.all { it in selectedCalls }
             val countSub = if (callLogPreviews.isNotEmpty()) {
                 val denom = totalCallCount.coerceAtLeast(callLogPreviews.size)
-                val selDisplay = if (allSelected) denom else selectedCalls.size
+                val selDisplay = if (selectedCalls.size == callLogPreviews.size) denom else selectedCalls.size
                 "$selDisplay/$denom selected"
             } else if (isLoadingPreviews) {
                 "Loading call logs…"
@@ -1247,11 +1307,12 @@ internal fun SwiftCallLogsFlowScreen(
                         subtitle = countSub,
                         onBack = { mode = CallLogsSubMode.DASHBOARD },
                         trailing = {
-                            if (callLogPreviews.isNotEmpty()) {
+                            if (filteredCallIndices.isNotEmpty()) {
                                 Checkbox(
                                     checked = allSelected,
                                     onCheckedChange = { c ->
-                                        selectedCalls = if (c) callLogPreviews.indices.toSet() else emptySet()
+                                        val shown = filteredCallIndices.toSet()
+                                        selectedCalls = if (c) selectedCalls + shown else selectedCalls - shown
                                     },
                                     colors = CheckboxDefaults.colors(
                                         checkedColor = cs.primary,
@@ -1307,7 +1368,36 @@ internal fun SwiftCallLogsFlowScreen(
                         contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 96.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        items(callLogPreviews.indices.toList(), key = { it }) { idx ->
+                        item(key = "call_search_filter") {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = callQuery,
+                                    onValueChange = { callQuery = it },
+                                    placeholder = { Text("Search name or phone number…") },
+                                    leadingIcon = { Icon(Icons.Rounded.Search, null, modifier = Modifier.size(18.dp)) },
+                                    trailingIcon = if (callQuery.isNotEmpty()) {
+                                        {
+                                            IconButton(onClick = { callQuery = "" }) {
+                                                Icon(Icons.Rounded.Close, "Clear search", modifier = Modifier.size(18.dp))
+                                            }
+                                        }
+                                    } else null,
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.fillMaxWidth().testTag("calls_picker_search")
+                                )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(listOf(0 to "All dates", 7 to "7 days", 30 to "30 days", 365 to "1 year")) { (days, label) ->
+                                        FilterChip(
+                                            selected = callDateWindowDays == days,
+                                            onClick = { callDateWindowDays = days },
+                                            label = { Text(label) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        items(filteredCallIndices, key = { it }) { idx ->
                             val item = callLogPreviews[idx]
                             val checked = idx in selectedCalls
                             val (callIcon, callTint) = when (item.type) {

@@ -264,7 +264,8 @@ internal class RevEngineImpl(private val env: EngineEnvironment) : RevEngine, Re
             is EngineRestoreRequest.BatchApps ->
                 backupCoordinator.startBatchRestore(
                     request.backups, request.items, request.password,
-                    request.userId, request.includeSsaid, request.includeNetpolicy, request.deepSpoof
+                    request.userId, request.includeSsaid, request.includeNetpolicy, request.deepSpoof,
+                    request.allowDowngrade, request.inPlaceDowngrade, request.includeMagiskDenyList
                 )
             is EngineRestoreRequest.SpecialPhoneData ->
                 specialCoordinator.startSpecialRestore(request.ref, request.categories, request.password)

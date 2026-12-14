@@ -465,7 +465,10 @@ internal class RevBackupRestoreCoordinator(
         userId: Int = 0,
         includeSsaid: Boolean = false,
         includeNetpolicy: Boolean = false,
-        deepSpoof: Boolean = false
+        deepSpoof: Boolean = false,
+        allowDowngrade: Boolean = false,
+        inPlaceDowngrade: Boolean = false,
+        includeMagiskDenyList: Boolean = false
     ): String {
         if (backups.isEmpty()) return ""
         val opid = "brest-${UUID.randomUUID().toString().take(8)}"
@@ -503,9 +506,9 @@ internal class RevBackupRestoreCoordinator(
                         includeSsaid = includeSsaid,
                         includeNetpolicy = includeNetpolicy,
                         deepSpoof = deepSpoof,
-                        allowDowngrade = cfgForBatch.allowBatchApkDowngrades,
-                        inPlaceDowngrade = cfgForBatch.inPlaceApkDowngrades,
-                        includeMagiskDenyList = cfgForBatch.includeMagiskDenyList,
+                        allowDowngrade = allowDowngrade || cfgForBatch.allowBatchApkDowngrades,
+                        inPlaceDowngrade = inPlaceDowngrade || cfgForBatch.inPlaceApkDowngrades,
+                        includeMagiskDenyList = includeMagiskDenyList || cfgForBatch.includeMagiskDenyList,
                         onProgress = progressCb
                     )
                 } else {
@@ -516,8 +519,8 @@ internal class RevBackupRestoreCoordinator(
                         selectedItems = items,
                         installer = installer,
                         silentBackend = backend,
-                        allowDowngrade = cfgForBatch.allowBatchApkDowngrades,
-                        inPlaceDowngrade = cfgForBatch.inPlaceApkDowngrades,
+                        allowDowngrade = allowDowngrade || cfgForBatch.allowBatchApkDowngrades,
+                        inPlaceDowngrade = inPlaceDowngrade || cfgForBatch.inPlaceApkDowngrades,
                         onProgress = progressCb
                     ).map { msg ->
                         val dt = System.currentTimeMillis() - t0
