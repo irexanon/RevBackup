@@ -1043,22 +1043,27 @@ fun AppDetailScreen(
     if (showAdvancedSheet) {
         var showPartsHelp by remember { mutableStateOf(false) }
         var showEngineFlags by remember { mutableStateOf(false) }
-        val availableParts = remember(isRooted) {
-            if (isRooted) listOf(
+        // Swift-style: only list parts this app actually has (non-zero size), like Swift Backup.
+        val availableParts = remember(isRooted, sizeBreakdown) {
+            val sb = sizeBreakdown
+            listOf(
                 BackupItemType.APK to "APKs",
                 BackupItemType.DATA to "Data",
                 BackupItemType.EXTERNAL to "Ext. data",
                 BackupItemType.OBB to "Expansion",
-                BackupItemType.MEDIA to "Media",
-                BackupItemType.PERMISSIONS to "Permissions",
-                BackupItemType.DATA_DE to "Protected",
-                BackupItemType.PROFILES to "Profiles"
-            ) else listOf(
-                BackupItemType.APK to "APKs",
-                BackupItemType.EXTERNAL to "Ext. data",
-                BackupItemType.OBB to "Expansion",
                 BackupItemType.MEDIA to "Media"
-            )
+            ).filter { (t, _) ->
+                when {
+                    !isRooted && t == BackupItemType.DATA -> false
+                    t == BackupItemType.APK -> true
+                    sb == null -> true // sizes not loaded yet
+                    t == BackupItemType.DATA -> sb.dataBytes > 0L
+                    t == BackupItemType.EXTERNAL -> sb.externalBytes > 0L
+                    t == BackupItemType.OBB -> sb.obbBytes > 0L
+                    t == BackupItemType.MEDIA -> sb.mediaBytes > 0L
+                    else -> false
+                }
+            }
         }
 
         ModalBottomSheet(
@@ -1135,37 +1140,6 @@ fun AppDetailScreen(
                             )
                         }
 
-                        // Presets strip
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            val builtinPresets = listOf(
-                                Triple("builtin_all", "Everything", everythingPreset),
-                                Triple("builtin_appdata", "App + Data", appPlusDataPreset),
-                                Triple("builtin_apk", "App only", appOnlyPreset)
-                            )
-                            val allowedNonRoot = setOf(BackupItemType.APK, BackupItemType.MEDIA, BackupItemType.OBB, BackupItemType.EXTERNAL)
-                            val customPresets = presets.mapNotNull { preset ->
-                                val mapped = preset.items.mapNotNull { key ->
-                                    BackupItemType.entries.firstOrNull { it.apiKey == key }
-                                }.filter { isRooted || allowedNonRoot.contains(it) }.toSet()
-                                if (mapped.isEmpty()) null else Triple("custom_${preset.id}", preset.name, mapped)
-                            }.filter { custom -> builtinPresets.none { it.second.equals(custom.second, ignoreCase = true) } }
-                            items(builtinPresets + customPresets, key = { it.first }) { (_, label, itemsSet) ->
-                                val selected = selectedItems == itemsSet
-                                Surface(
-                                    onClick = { selectedItems = itemsSet },
-                                    shape = CircleShape,
-                                    color = if (selected) cs.primary else cs.surfaceContainer,
-                                    contentColor = if (selected) cs.onPrimary else cs.onSurfaceVariant
-                                ) {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                                    )
-                                }
-                            }
-                        }
-
                         // 2-Column Pill Toggle Grid
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             availableParts.chunked(2).forEach { pair ->
@@ -1198,13 +1172,30 @@ fun AppDetailScreen(
                                                     contentDescription = null,
                                                     modifier = Modifier.size(18.dp)
                                                 )
-                                                Text(
-                                                    text = label,
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    fontWeight = FontWeight.Medium,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
+                                                Column {
+                                                    Text(
+                                                        text = label,
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        fontWeight = FontWeight.Medium,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    val partBytes = when (itemPart) {
+                                                        BackupItemType.APK -> sizeBreakdown?.apkBytes ?: app.apkSizeBytes
+                                                        BackupItemType.DATA -> sizeBreakdown?.dataBytes ?: 0L
+                                                        BackupItemType.EXTERNAL -> sizeBreakdown?.externalBytes ?: 0L
+                                                        BackupItemType.OBB -> sizeBreakdown?.obbBytes ?: 0L
+                                                        BackupItemType.MEDIA -> sizeBreakdown?.mediaBytes ?: 0L
+                                                        else -> 0L
+                                                    }
+                                                    if (partBytes > 0L) {
+                                                        Text(
+                                                            text = RevFormatters.formatBytes(partBytes),
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            maxLines = 1
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                     }
