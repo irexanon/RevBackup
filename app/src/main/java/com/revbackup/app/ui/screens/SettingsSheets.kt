@@ -4,6 +4,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -20,6 +22,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -77,11 +80,11 @@ fun AppBackupSettingsScreen(
         MultipleBackupStrategy.CONDITIONAL_APK_OR_DATA -> "Conditional · APK or Data (max ${config.autoBackupKeep})"
     }
 
-    val encryptionSummary = if (config.encryptDataDefault || config.encryptApkDefault) {
-        if (config.encryptionPasswordStrategy == "advanced") "Encrypted · User password"
-        else "Encrypted with AEGIS-256 by default"
-    } else {
-        "Not encrypted by default"
+    val encryptionSummary = when {
+        !config.encryptDataDefault && !config.encryptApkDefault -> "Encryption off"
+        config.encryptionPasswordStrategy.equals("standard", ignoreCase = true) ->
+            "Standard · Device-managed AEGIS-256"
+        else -> "Advanced · User password"
     }
 
     val compressionLabel = CompressionCodec.entries.firstOrNull {
@@ -133,13 +136,9 @@ fun AppBackupSettingsScreen(
                         iconBg = cs.primaryContainer,
                         iconTint = cs.onPrimaryContainer,
                         position = ConnectedGroupPosition.TOP,
-                        trailing = {
-                            RevBackupSwitch(
-                                checked = showSystemApps,
-                                onCheckedChange = onSetShowSystemApps,
-                                modifier = Modifier.testTag("switch_show_system_apps")
-                            )
-                        }
+                        toggleChecked = showSystemApps,
+                        onToggleChange = onSetShowSystemApps,
+                        modifier = Modifier.testTag("switch_show_system_apps")
                     )
                     ConnectedGroupItem(
                         title = "Swipe actions",
@@ -234,17 +233,15 @@ fun AppBackupSettingsScreen(
                     SettingsSubSectionTitle("APK")
                     ConnectedGroupItem(
                         title = "Always use Play Store as installer",
-                        subtitle = "Sets installer package to Google Play on restore (Root)",
+                        subtitle = if (overview.isRooted) "Sets installer package to Google Play on restore"
+                        else "Requires Root · Sets installer package to Google Play",
                         icon = Icons.Rounded.Shop,
                         iconBg = cs.primaryContainer,
                         iconTint = cs.onPrimaryContainer,
                         position = ConnectedGroupPosition.TOP,
-                        trailing = {
-                            RevBackupSwitch(
-                                checked = config.forcePlayStoreInstaller,
-                                onCheckedChange = { v -> onUpdateConfig { it.copy(forcePlayStoreInstaller = v) } }
-                            )
-                        }
+                        enabled = overview.isRooted,
+                        toggleChecked = config.forcePlayStoreInstaller,
+                        onToggleChange = { v -> onUpdateConfig { it.copy(forcePlayStoreInstaller = v) } }
                     )
                     ConnectedGroupItem(
                         title = "APK downgrades in batch restores",
@@ -253,26 +250,20 @@ fun AppBackupSettingsScreen(
                         iconBg = cs.secondaryContainer,
                         iconTint = cs.onSecondaryContainer,
                         position = ConnectedGroupPosition.MIDDLE,
-                        trailing = {
-                            RevBackupSwitch(
-                                checked = config.allowBatchApkDowngrades,
-                                onCheckedChange = { v -> onUpdateConfig { it.copy(allowBatchApkDowngrades = v) } }
-                            )
-                        }
+                        toggleChecked = config.allowBatchApkDowngrades,
+                        onToggleChange = { v -> onUpdateConfig { it.copy(allowBatchApkDowngrades = v) } }
                     )
                     ConnectedGroupItem(
                         title = "In-place app downgrades",
-                        subtitle = "Downgrade installed apps without uninstalling first (Root)",
+                        subtitle = if (overview.isRooted) "Downgrade installed apps without uninstalling first"
+                        else "Requires Root · Downgrade apps without uninstalling first",
                         icon = Icons.Rounded.SystemUpdateAlt,
                         iconBg = cs.tertiaryContainer,
                         iconTint = cs.onTertiaryContainer,
                         position = ConnectedGroupPosition.BOTTOM,
-                        trailing = {
-                            RevBackupSwitch(
-                                checked = config.inPlaceApkDowngrades,
-                                onCheckedChange = { v -> onUpdateConfig { it.copy(inPlaceApkDowngrades = v) } }
-                            )
-                        }
+                        enabled = overview.isRooted,
+                        toggleChecked = config.inPlaceApkDowngrades,
+                        onToggleChange = { v -> onUpdateConfig { it.copy(inPlaceApkDowngrades = v) } }
                     )
                 }
             }
@@ -303,21 +294,19 @@ fun AppBackupSettingsScreen(
                     )
                     ConnectedGroupItem(
                         title = "Restore app SSAIDs",
-                        subtitle = "Preserve per-app Android ID across ROM/factory resets (Root)",
+                        subtitle = if (overview.isRooted) "Preserve per-app Android ID across ROM/factory resets"
+                        else "Requires Root · Preserve per-app Android ID across resets",
                         icon = Icons.Rounded.Fingerprint,
                         iconBg = vault.warningContainer,
                         iconTint = vault.onWarningContainer,
                         position = ConnectedGroupPosition.MIDDLE,
-                        trailing = {
-                            RevBackupSwitch(
-                                checked = config.includeSsaidDefault,
-                                onCheckedChange = { v ->
-                                    onUpdateConfig { it.copy(includeSsaidDefault = v) }
-                                    if (v) showSsaidNoteDialog = true
-                                },
-                                modifier = Modifier.testTag("switch_restore_ssaid")
-                            )
-                        }
+                        enabled = overview.isRooted,
+                        toggleChecked = config.includeSsaidDefault,
+                        onToggleChange = { v ->
+                            onUpdateConfig { it.copy(includeSsaidDefault = v) }
+                            if (v) showSsaidNoteDialog = true
+                        },
+                        modifier = Modifier.testTag("switch_restore_ssaid")
                     )
                     ConnectedGroupItem(
                         title = "App data backup size limits",
@@ -336,12 +325,8 @@ fun AppBackupSettingsScreen(
                         iconBg = cs.tertiaryContainer,
                         iconTint = cs.onTertiaryContainer,
                         position = ConnectedGroupPosition.BOTTOM,
-                        trailing = {
-                            RevBackupSwitch(
-                                checked = config.includeCache,
-                                onCheckedChange = { includeCache -> onUpdateConfig { it.copy(includeCache = includeCache) } }
-                            )
-                        }
+                        toggleChecked = config.includeCache,
+                        onToggleChange = { includeCache -> onUpdateConfig { it.copy(includeCache = includeCache) } }
                     )
                 }
             }
@@ -355,19 +340,26 @@ fun AppBackupSettingsScreen(
             onDismissRequest = { showCompressionDialog = false },
             title = { Text("Compression level") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(
+                    modifier = Modifier.selectableGroup(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     CompressionCodec.entries.forEach { codec ->
                         val selected = picked.equals(codec.apiKey, ignoreCase = true)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable { picked = codec.apiKey }
+                                .selectable(
+                                    selected = selected,
+                                    onClick = { picked = codec.apiKey },
+                                    role = Role.RadioButton
+                                )
                                 .padding(horizontal = 6.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            RadioButton(selected = selected, onClick = { picked = codec.apiKey })
+                            RadioButton(selected = selected, onClick = null)
                             Text(codec.label, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                         }
                     }
@@ -399,19 +391,26 @@ fun AppBackupSettingsScreen(
             onDismissRequest = { showRuntimePermsDialog = false },
             title = { Text("Restore runtime permissions") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    modifier = Modifier.selectableGroup(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     options.forEach { (key, title) ->
                         val active = selectedMode.equals(key, ignoreCase = true)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable { selectedMode = key }
+                                .selectable(
+                                    selected = active,
+                                    onClick = { selectedMode = key },
+                                    role = Role.RadioButton
+                                )
                                 .padding(horizontal = 6.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            RadioButton(selected = active, onClick = { selectedMode = key })
+                            RadioButton(selected = active, onClick = null)
                             Text(title, style = MaterialTheme.typography.bodyLarge)
                         }
                     }
@@ -566,12 +565,8 @@ fun EncryptionSettingsScreen(
                         iconBg = vault.verifiedContainer,
                         iconTint = vault.onVerifiedContainer,
                         position = ConnectedGroupPosition.TOP,
-                        trailing = {
-                            RevBackupSwitch(
-                                checked = config.encryptDataDefault,
-                                onCheckedChange = { v -> onUpdateConfig { it.copy(encryptDataDefault = v) } }
-                            )
-                        }
+                        toggleChecked = config.encryptDataDefault,
+                        onToggleChange = { v -> onUpdateConfig { it.copy(encryptDataDefault = v) } }
                     )
                     ConnectedGroupItem(
                         title = "Also encrypt APK installers",
@@ -580,12 +575,8 @@ fun EncryptionSettingsScreen(
                         iconBg = cs.secondaryContainer,
                         iconTint = cs.onSecondaryContainer,
                         position = ConnectedGroupPosition.MIDDLE,
-                        trailing = {
-                            RevBackupSwitch(
-                                checked = config.encryptApkDefault,
-                                onCheckedChange = { v -> onUpdateConfig { it.copy(encryptApkDefault = v) } }
-                            )
-                        }
+                        toggleChecked = config.encryptApkDefault,
+                        onToggleChange = { v -> onUpdateConfig { it.copy(encryptApkDefault = v) } }
                     )
                     ConnectedGroupItem(
                         title = "Old passwords keyring",
@@ -676,7 +667,11 @@ private fun StrategyRadioCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
-            .clickable(onClick = onClick)
+            .selectable(
+                selected = selected,
+                onClick = onClick,
+                role = Role.RadioButton
+            )
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
@@ -685,7 +680,7 @@ private fun StrategyRadioCard(
             ) {
                 RadioButton(
                     selected = selected,
-                    onClick = onClick,
+                    onClick = null,
                     colors = RadioButtonDefaults.colors(selectedColor = cs.primary)
                 )
                 Text(
@@ -740,6 +735,7 @@ fun ManageSpaceScreen(
     var confirmClearCache by remember { mutableStateOf(false) }
     var confirmDeleteBackups by remember { mutableStateOf(false) }
     var confirmDeleteAll by remember { mutableStateOf(false) }
+    var confirmCleanCat by remember { mutableStateOf<com.revbackup.app.ui.viewmodel.VaultSpaceCategory?>(null) }
 
     Scaffold(
         containerColor = cs.background,
@@ -854,12 +850,12 @@ fun ManageSpaceScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = "Delete cloud cache (${RevFormatters.formatBytes(cacheBytes)})",
+                            text = "Clear temporary cache (${RevFormatters.formatBytes(cacheBytes)})",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "Removes cached cloud indexes, temporary archive staging files, and preview thumbnails.",
+                            text = "Removes local staging files, preview thumbnails, and cached indexes. Your backups remain intact.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = cs.onSurfaceVariant
                         )
@@ -872,17 +868,18 @@ fun ManageSpaceScreen(
                             ),
                             modifier = Modifier.testTag("manage_space_delete_cache")
                         ) {
-                            Text("Delete cloud cache", fontWeight = FontWeight.SemiBold)
+                            Text("Clear temporary cache", fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
             }
 
-            // 4. Solid red Delete backup files card (matches 19-00-33)
+            // 4. Delete backup files card (Material 3 errorContainer + per-category clean)
             item {
                 Surface(
                     shape = RoundedCornerShape(20.dp),
-                    color = Color(0xFFC62828),
+                    color = cs.errorContainer,
+                    border = BorderStroke(1.dp, cs.error.copy(alpha = 0.35f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -893,26 +890,48 @@ fun ManageSpaceScreen(
                             text = "Delete backup files (${RevFormatters.formatBytes(vaultBytes)})",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
-                            color = Color.White
+                            color = cs.onErrorContainer
                         )
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             backupCategories.forEach { cat ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
                                         text = cat.title,
                                         style = MaterialTheme.typography.bodyMedium,
-                                        color = Color.White.copy(alpha = 0.9f)
+                                        color = cs.onErrorContainer.copy(alpha = 0.9f),
+                                        modifier = Modifier.weight(1f)
                                     )
-                                    Text(
-                                        text = RevFormatters.formatBytes(cat.bytes),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontFamily = MonoFontFamily,
-                                        fontWeight = FontWeight.Medium,
-                                        color = Color.White
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = RevFormatters.formatBytes(cat.bytes),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontFamily = MonoFontFamily,
+                                            fontWeight = FontWeight.Medium,
+                                            color = cs.onErrorContainer
+                                        )
+                                        if (cat.bytes > 0L) {
+                                            IconButton(
+                                                onClick = { confirmCleanCat = cat },
+                                                modifier = Modifier
+                                                    .size(32.dp)
+                                                    .testTag("manage_space_clean_${cat.id}")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.DeleteOutline,
+                                                    contentDescription = "Delete ${cat.title} backups",
+                                                    tint = cs.error,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -921,22 +940,22 @@ fun ManageSpaceScreen(
                             onClick = { confirmDeleteBackups = true },
                             shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = Color.White,
-                                contentColor = Color(0xFFB71C1C)
+                                containerColor = cs.error,
+                                contentColor = cs.onError
                             ),
                             modifier = Modifier.testTag("manage_space_delete_backups")
                         ) {
-                            Text("Delete backup files", fontWeight = FontWeight.Bold)
+                            Text("Delete all backup files", fontWeight = FontWeight.Bold)
                         }
                     }
                 }
             }
 
-            // 5. Solid red Delete all data card (matches 19-00-33)
+            // 5. Delete all data card (Material 3 error surface)
             item {
                 Surface(
                     shape = RoundedCornerShape(20.dp),
-                    color = Color(0xFFB71C1C),
+                    color = cs.error,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -947,19 +966,19 @@ fun ManageSpaceScreen(
                             text = "Delete all data",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
-                            color = Color.White
+                            color = cs.onError
                         )
                         Text(
                             text = "Permanently deletes all local backup files, cached data, and app settings.",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White.copy(alpha = 0.9f)
+                            color = cs.onError.copy(alpha = 0.9f)
                         )
                         Button(
                             onClick = { confirmDeleteAll = true },
                             shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = Color.White,
-                                contentColor = Color(0xFFB71C1C)
+                                containerColor = cs.onError,
+                                contentColor = cs.error
                             ),
                             modifier = Modifier.testTag("manage_space_delete_all")
                         ) {
@@ -986,14 +1005,27 @@ fun ManageSpaceScreen(
 
     if (confirmClearCache) {
         DestructiveConfirmDialog(
-            title = "Delete cloud & temporary cache?",
+            title = "Clear temporary cache?",
             message = "Frees ${RevFormatters.formatBytes(cacheBytes)} of temporary cache. Your backups remain safe.",
-            confirmLabel = "Delete cache",
+            confirmLabel = "Clear cache",
             onConfirm = {
                 onCleanCategory("cache")
                 confirmClearCache = false
             },
             onDismiss = { confirmClearCache = false }
+        )
+    }
+
+    confirmCleanCat?.let { cat ->
+        DestructiveConfirmDialog(
+            title = "Delete ${cat.title} backups?",
+            message = "Permanently removes ${RevFormatters.formatBytes(cat.bytes)} of local ${cat.title.lowercase()} backups.",
+            confirmLabel = "Delete ${cat.title}",
+            onConfirm = {
+                onCleanCategory(cat.id)
+                confirmCleanCat = null
+            },
+            onDismiss = { confirmCleanCat = null }
         )
     }
 
@@ -1086,12 +1118,8 @@ fun MessagesBackupSettingsScreen(
                     iconBg = vault.warningContainer,
                     iconTint = vault.onWarningContainer,
                     position = ConnectedGroupPosition.MIDDLE,
-                    trailing = {
-                        RevBackupSwitch(
-                            checked = enc,
-                            onCheckedChange = { enc = it; persist() }
-                        )
-                    }
+                    toggleChecked = enc,
+                    onToggleChange = { enc = it; persist() }
                 )
             }
             item {
@@ -1102,15 +1130,11 @@ fun MessagesBackupSettingsScreen(
                     iconBg = cs.secondaryContainer,
                     iconTint = cs.onSecondaryContainer,
                     position = ConnectedGroupPosition.BOTTOM,
-                    trailing = {
-                        RevBackupSwitch(
-                            checked = mms || rcs,
-                            onCheckedChange = { enabled ->
-                                mms = enabled
-                                rcs = enabled
-                                persist()
-                            }
-                        )
+                    toggleChecked = mms || rcs,
+                    onToggleChange = { enabled ->
+                        mms = enabled
+                        rcs = enabled
+                        persist()
                     }
                 )
             }
@@ -1187,12 +1211,8 @@ fun CallLogsBackupSettingsScreen(
                     iconBg = vault.warningContainer,
                     iconTint = vault.onWarningContainer,
                     position = ConnectedGroupPosition.MIDDLE,
-                    trailing = {
-                        RevBackupSwitch(
-                            checked = enc,
-                            onCheckedChange = { enc = it; persist() }
-                        )
-                    }
+                    toggleChecked = enc,
+                    onToggleChange = { enc = it; persist() }
                 )
             }
             item {
@@ -1203,12 +1223,8 @@ fun CallLogsBackupSettingsScreen(
                     iconBg = cs.secondaryContainer,
                     iconTint = cs.onSecondaryContainer,
                     position = ConnectedGroupPosition.BOTTOM,
-                    trailing = {
-                        RevBackupSwitch(
-                            checked = blocked,
-                            onCheckedChange = { blocked = it; persist() }
-                        )
-                    }
+                    toggleChecked = blocked,
+                    onToggleChange = { blocked = it; persist() }
                 )
             }
         }
@@ -1241,18 +1257,25 @@ private fun BackupRetentionLimitDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(
+                modifier = Modifier.selectableGroup(),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 options.forEach { (value, label) ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable { picked = value }
+                            .selectable(
+                                selected = picked == value,
+                                onClick = { picked = value },
+                                role = Role.RadioButton
+                            )
                             .padding(horizontal = 6.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        RadioButton(selected = picked == value, onClick = { picked = value })
+                        RadioButton(selected = picked == value, onClick = null)
                         Text(label, style = MaterialTheme.typography.bodyLarge)
                     }
                 }
@@ -1291,7 +1314,7 @@ fun FolderBackupSettingsScreen(
     fun persist() = onSave(hidden, noCache, keepTs, enc)
 
     Scaffold(
-        containerColor = cs.surface,
+        containerColor = cs.background,
         topBar = {
             SubScreenTopBar(
                 title = "Folder backups",
@@ -1333,12 +1356,8 @@ fun FolderBackupSettingsScreen(
                         iconBg = vault.verifiedContainer,
                         iconTint = vault.onVerifiedContainer,
                         position = ConnectedGroupPosition.TOP,
-                        trailing = {
-                            RevBackupSwitch(
-                                checked = noCache,
-                                onCheckedChange = { noCache = it; persist() }
-                            )
-                        }
+                        toggleChecked = noCache,
+                        onToggleChange = { noCache = it; persist() }
                     )
                     ConnectedGroupItem(
                         title = "Include hidden files (dotfiles)",
@@ -1347,12 +1366,8 @@ fun FolderBackupSettingsScreen(
                         iconBg = MaterialTheme.colorScheme.tertiaryContainer,
                         iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
                         position = ConnectedGroupPosition.MIDDLE,
-                        trailing = {
-                            RevBackupSwitch(
-                                checked = hidden,
-                                onCheckedChange = { hidden = it; persist() }
-                            )
-                        }
+                        toggleChecked = hidden,
+                        onToggleChange = { hidden = it; persist() }
                     )
                     ConnectedGroupItem(
                         title = "Preserve file timestamps",
@@ -1361,12 +1376,8 @@ fun FolderBackupSettingsScreen(
                         iconBg = MaterialTheme.colorScheme.secondaryContainer,
                         iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
                         position = ConnectedGroupPosition.MIDDLE,
-                        trailing = {
-                            RevBackupSwitch(
-                                checked = keepTs,
-                                onCheckedChange = { keepTs = it; persist() }
-                            )
-                        }
+                        toggleChecked = keepTs,
+                        onToggleChange = { keepTs = it; persist() }
                     )
                     ConnectedGroupItem(
                         title = "Encrypt folder archives",
@@ -1375,12 +1386,8 @@ fun FolderBackupSettingsScreen(
                         iconBg = vault.warningContainer,
                         iconTint = vault.onWarningContainer,
                         position = ConnectedGroupPosition.BOTTOM,
-                        trailing = {
-                            RevBackupSwitch(
-                                checked = enc,
-                                onCheckedChange = { enc = it; persist() }
-                            )
-                        }
+                        toggleChecked = enc,
+                        onToggleChange = { enc = it; persist() }
                     )
                 }
             }

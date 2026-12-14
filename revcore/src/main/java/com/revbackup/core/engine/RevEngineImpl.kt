@@ -50,7 +50,10 @@ internal class RevEngineImpl(private val env: EngineEnvironment) : RevEngine, Re
     private val apkBundleImporter = ApkBundleImporter(env.appContext, installer)
     private val swiftImporter = SwiftBackupImporter(env.appContext, store, installer, phoneDataEngine)
     private val labsEngine = RevLabsToolsEngine(store)
-    private val tracker = RevOperationTracker(env) { level, category, tag, message, detail ->
+    private val tracker = RevOperationTracker(
+        env = env,
+        isExtraLoggingEnabled = { store.isExtraLoggingEnabledSync() }
+    ) { level, category, tag, message, detail ->
         store.indexRepository.logDiagnostic(level, category, tag, message, detail)
     }
 

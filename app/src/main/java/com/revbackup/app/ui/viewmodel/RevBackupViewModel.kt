@@ -2399,10 +2399,17 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun deleteCustomLabel(labelId: String) {
+    fun deleteCustomLabel(labelId: String, fallbackName: String? = null) {
         safeLaunch {
-            prefsRepo.deleteCustomLabel(labelId)
+            prefsRepo.deleteCustomLabel(labelId, fallbackName)
             engine.emitMessage("Deleted label")
+        }
+    }
+
+    fun assignAppsToLabel(labelName: String, selectedPackages: Set<String>) {
+        safeLaunch {
+            prefsRepo.assignAppsToLabel(labelName, selectedPackages)
+            engine.emitMessage("Assigned '${labelName}' to ${selectedPackages.size} app(s)")
         }
     }
 

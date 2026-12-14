@@ -7,6 +7,8 @@ import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -28,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -135,11 +138,11 @@ fun SettingsScreen(
         ThemePreference.LIGHT -> "Light"
     }
     val encryptionSummary = when {
-        config.hasAgeKeypair && globalPassSet -> "Encryption key & master password"
-        globalPassSet -> "Master password saved"
-        config.hasAgeKeypair -> "Device encryption key"
-        config.encryptDataDefault || config.encryptApkDefault -> "Prompt on backup"
-        else -> "Standard"
+        !config.encryptDataDefault && !config.encryptApkDefault -> "Encryption off"
+        config.encryptionPasswordStrategy.equals("standard", ignoreCase = true) ->
+            "Standard · Device-managed AEGIS-256"
+        globalPassSet -> "Advanced · Password saved"
+        else -> "Advanced · Set password"
     }
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
@@ -274,13 +277,9 @@ fun SettingsScreen(
                     iconBg = MaterialTheme.colorScheme.secondaryContainer,
                     iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
                     position = ConnectedGroupPosition.MIDDLE,
-                    trailing = {
-                        RevBackupSwitch(
-                            checked = uiPreferences.dynamicColor,
-                            onCheckedChange = onSetDynamicColor,
-                            modifier = Modifier.testTag("settings_dynamic_colors_switch")
-                        )
-                    }
+                    toggleChecked = uiPreferences.dynamicColor,
+                    onToggleChange = onSetDynamicColor,
+                    modifier = Modifier.testTag("settings_dynamic_colors_switch")
                 )
                 ConnectedGroupItem(
                     title = "AMOLED black backgrounds",
@@ -289,13 +288,9 @@ fun SettingsScreen(
                     iconBg = MaterialTheme.colorScheme.surfaceContainerHighest,
                     iconTint = MaterialTheme.colorScheme.onSurface,
                     position = ConnectedGroupPosition.MIDDLE,
-                    trailing = {
-                        RevBackupSwitch(
-                            checked = uiPreferences.amoledBlack,
-                            onCheckedChange = onSetAmoledBlack,
-                            modifier = Modifier.testTag("settings_amoled_switch")
-                        )
-                    }
+                    toggleChecked = uiPreferences.amoledBlack,
+                    onToggleChange = onSetAmoledBlack,
+                    modifier = Modifier.testTag("settings_amoled_switch")
                 )
                 ConnectedGroupItem(
                     title = "Language",
@@ -313,24 +308,10 @@ fun SettingsScreen(
                     icon = Icons.Rounded.ViewStream,
                     iconBg = MaterialTheme.colorScheme.secondaryContainer,
                     iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
-                    position = ConnectedGroupPosition.MIDDLE,
-                    trailing = {
-                        RevBackupSwitch(
-                            checked = uiPreferences.compactStorageInfo,
-                            onCheckedChange = onSetCompactStorageInfo,
-                            modifier = Modifier.testTag("settings_compact_storage_switch")
-                        )
-                    }
-                )
-                ConnectedGroupItem(
-                    title = "Swipe actions",
-                    subtitle = "Customize left & right swipe actions in Apps list",
-                    icon = Icons.Rounded.Swipe,
-                    iconBg = MaterialTheme.colorScheme.tertiaryContainer,
-                    iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
                     position = ConnectedGroupPosition.BOTTOM,
-                    onClick = onOpenSwipeActions,
-                    modifier = Modifier.testTag("settings_swipe_actions")
+                    toggleChecked = uiPreferences.compactStorageInfo,
+                    onToggleChange = onSetCompactStorageInfo,
+                    modifier = Modifier.testTag("settings_compact_storage_switch")
                 )
             }
         }
@@ -391,7 +372,7 @@ fun SettingsScreen(
 
                 ConnectedGroupItem(
                     title = "App backups",
-                    subtitle = "Presets (${uiPreferences.backupPresets.size}), compression, rules & restore options",
+                    subtitle = "${config.multipleBackupStrategy.label} · ${config.compression.uppercase()} · Labels, swipe & rules",
                     icon = Icons.Rounded.Apps,
                     iconBg = MaterialTheme.colorScheme.primaryContainer,
                     iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -403,11 +384,11 @@ fun SettingsScreen(
                     append(if (uiPreferences.messagesIncludeMms) "SMS + MMS" else "SMS only")
                     if (uiPreferences.messagesIncludeRcs) append(" + RCS")
                     append(" · ")
-                    append(if (uiPreferences.messagesMaxCount == 0) "All" else "Last ${uiPreferences.messagesMaxCount}")
+                    append(if (uiPreferences.messagesMaxBackups <= 0) "No limit" else "Keep ${uiPreferences.messagesMaxBackups}")
                     if (uiPreferences.messagesEncrypt) append(" · Encrypted")
                 }
                 val callSummary = buildString {
-                    append(if (uiPreferences.callLogsMaxCount == 0) "All calls" else "Last ${uiPreferences.callLogsMaxCount}")
+                    append(if (uiPreferences.callLogsMaxBackups <= 0) "No limit" else "Keep ${uiPreferences.callLogsMaxBackups}")
                     if (uiPreferences.callLogsIncludeBlocked) append(" · Incl. blocked")
                     if (uiPreferences.callLogsEncrypt) append(" · Encrypted")
                 }
@@ -444,49 +425,9 @@ fun SettingsScreen(
                     icon = Icons.Rounded.FolderOpen,
                     iconBg = MaterialTheme.colorScheme.tertiaryContainer,
                     iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
-                    position = ConnectedGroupPosition.MIDDLE,
+                    position = ConnectedGroupPosition.BOTTOM,
                     onClick = onOpenFolderSettings,
                     modifier = Modifier.testTag("settings_folder_backups")
-                )
-                ConnectedGroupItem(
-                    title = "App label configs",
-                    subtitle = "${config.appLabelConfigs.size} reusable label preset(s) for 1-tap & scheduled runs",
-                    icon = Icons.Rounded.Bookmarks,
-                    iconBg = MaterialTheme.colorScheme.primaryContainer,
-                    iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    position = ConnectedGroupPosition.MIDDLE,
-                    onClick = onOpenAppLabelConfigs,
-                    modifier = Modifier.testTag("settings_app_label_configs")
-                )
-                ConnectedGroupItem(
-                    title = "Multiple backups & cleanup",
-                    subtitle = "${config.multipleBackupStrategy.label} · Bulk cleanup & retention",
-                    icon = Icons.Rounded.Layers,
-                    iconBg = MaterialTheme.colorScheme.secondaryContainer,
-                    iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
-                    position = ConnectedGroupPosition.MIDDLE,
-                    onClick = onOpenMultipleBackups,
-                    modifier = Modifier.testTag("settings_multiple_backups")
-                )
-                ConnectedGroupItem(
-                    title = "Backup size limits",
-                    subtitle = "Per-part MB caps for Data, External, Media & OBB",
-                    icon = Icons.Rounded.DataUsage,
-                    iconBg = vault.warningContainer,
-                    iconTint = vault.onWarningContainer,
-                    position = ConnectedGroupPosition.MIDDLE,
-                    onClick = onOpenBackupSizeLimits,
-                    modifier = Modifier.testTag("settings_backup_size_limits")
-                )
-                ConnectedGroupItem(
-                    title = "Special data & restore rules",
-                    subtitle = "Downgrades, Play Store spoof, Magisk DenyList & SSAID",
-                    icon = Icons.Rounded.Rule,
-                    iconBg = vault.verifiedContainer,
-                    iconTint = vault.onVerifiedContainer,
-                    position = ConnectedGroupPosition.BOTTOM,
-                    onClick = onOpenSpecialDataCatalog,
-                    modifier = Modifier.testTag("settings_special_data_catalog")
                 )
             }
         }
@@ -513,7 +454,7 @@ fun SettingsScreen(
                     modifier = Modifier.testTag("settings_storage_location")
                 )
                 ConnectedGroupItem(
-                    title = "Default backup password",
+                    title = "Encryption & password",
                     subtitle = encryptionSummary,
                     icon = Icons.Rounded.Lock,
                     iconBg = vault.warningContainer,
@@ -521,16 +462,6 @@ fun SettingsScreen(
                     position = ConnectedGroupPosition.MIDDLE,
                     onClick = onOpenEncryptionSettings,
                     modifier = Modifier.testTag("settings_encryption_strategy")
-                )
-                ConnectedGroupItem(
-                    title = "Encryption keyring & old passwords",
-                    subtitle = "Manage fallback decryption keys for older archives",
-                    icon = Icons.Rounded.VpnKey,
-                    iconBg = MaterialTheme.colorScheme.tertiaryContainer,
-                    iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
-                    position = ConnectedGroupPosition.MIDDLE,
-                    onClick = onOpenEncryptionKeyring,
-                    modifier = Modifier.testTag("settings_encryption_keyring")
                 )
                 ConnectedGroupItem(
                     title = "Manage space",
@@ -564,7 +495,9 @@ fun SettingsScreen(
                                     putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
                                 }
                             } else {
-                                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                    data = Uri.fromParts("package", context.packageName, null)
+                                }
                             }
                             context.startActivity(intent)
                         }
@@ -577,13 +510,9 @@ fun SettingsScreen(
                     iconBg = vault.warningContainer,
                     iconTint = vault.onWarningContainer,
                     position = ConnectedGroupPosition.BOTTOM,
-                    trailing = {
-                        RevBackupSwitch(
-                            checked = uiPreferences.notificationSounds,
-                            onCheckedChange = onSetNotificationSounds,
-                            modifier = Modifier.testTag("settings_notif_sounds_switch")
-                        )
-                    }
+                    toggleChecked = uiPreferences.notificationSounds,
+                    onToggleChange = onSetNotificationSounds,
+                    modifier = Modifier.testTag("settings_notif_sounds_switch")
                 )
             }
         }
@@ -637,24 +566,14 @@ fun SettingsScreen(
                     onClick = { showConfigPortabilityDialog = true }
                 )
                 ConnectedGroupItem(
-                    title = "Activity log",
-                    subtitle = if (auditLogs.isNotEmpty()) "${auditLogs.size} events · History & diagnostics" else "History & diagnostics",
+                    title = "RevLogger",
+                    subtitle = if (auditLogs.isNotEmpty()) "${auditLogs.size} events · History, SLog & diagnostics" else "Backup history, SLog & diagnostics",
                     icon = Icons.AutoMirrored.Rounded.ReceiptLong,
                     iconBg = vault.dangerContainer,
                     iconTint = vault.onDangerContainer,
                     position = ConnectedGroupPosition.MIDDLE,
                     onClick = onOpenActivityLog,
                     modifier = Modifier.testTag("settings_revlogger")
-                )
-                ConnectedGroupItem(
-                    title = "Diagnostic logs (SLog)",
-                    subtitle = "Live SLog console, TaskErrors.txt & 6h FGS quota ledger",
-                    icon = Icons.Rounded.Terminal,
-                    iconBg = MaterialTheme.colorScheme.primaryContainer,
-                    iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    position = ConnectedGroupPosition.MIDDLE,
-                    onClick = onOpenDiagnosticLogs,
-                    modifier = Modifier.testTag("settings_diagnostic_logs")
                 )
                 ConnectedGroupItem(
                     title = "Rev Labs",
@@ -728,16 +647,23 @@ fun SettingsScreen(
             onDismissRequest = { showThemeModeDialog = false },
             title = { Text("App theme mode") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    modifier = Modifier.selectableGroup(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     ThemePreference.entries.forEach { pref ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable {
-                                    onSetTheme(pref)
-                                    showThemeModeDialog = false
-                                }
+                                .selectable(
+                                    selected = uiPreferences.theme == pref,
+                                    onClick = {
+                                        onSetTheme(pref)
+                                        showThemeModeDialog = false
+                                    },
+                                    role = Role.RadioButton
+                                )
                                 .padding(horizontal = 8.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -770,17 +696,24 @@ fun SettingsScreen(
             onDismissRequest = { showAccessModeDialog = false },
             title = { Text("Operation mode") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    modifier = Modifier.selectableGroup(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     accessModes.forEach { (key, title, desc) ->
                         val selected = uiPreferences.preferredAccessMode.equals(key, ignoreCase = true)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable {
-                                    onSetPreferredAccessMode(key)
-                                    showAccessModeDialog = false
-                                }
+                                .selectable(
+                                    selected = selected,
+                                    onClick = {
+                                        onSetPreferredAccessMode(key)
+                                        showAccessModeDialog = false
+                                    },
+                                    role = Role.RadioButton
+                                )
                                 .padding(horizontal = 8.dp, vertical = 8.dp)
                                 .testTag("access_mode_option_$key"),
                             verticalAlignment = Alignment.CenterVertically,

@@ -4,6 +4,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -21,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.revbackup.app.data.preferences.AppSwipeAction
@@ -101,12 +104,13 @@ fun SwipeActionsEditorScreen(
             )
         }
     ) { innerPadding ->
+        val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = navBottom + 24.dp)
                 .testTag("swipe_actions_editor_screen"),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
@@ -159,7 +163,9 @@ fun SwipeActionsEditorScreen(
             },
             text = {
                 LazyColumn(
-                    modifier = Modifier.heightIn(max = 400.dp),
+                    modifier = Modifier
+                        .heightIn(max = 400.dp)
+                        .selectableGroup(),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     items(SWIPE_DIALOG_OPTIONS, key = { it.name }) { opt ->
@@ -167,7 +173,11 @@ fun SwipeActionsEditorScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable { tempSelection = opt }
+                                .selectable(
+                                    selected = tempSelection == opt,
+                                    onClick = { tempSelection = opt },
+                                    role = Role.RadioButton
+                                )
                                 .padding(horizontal = 6.dp, vertical = 10.dp)
                                 .testTag("swipe_opt_${opt.name}"),
                             verticalAlignment = Alignment.CenterVertically,
@@ -175,7 +185,7 @@ fun SwipeActionsEditorScreen(
                         ) {
                             RadioButton(
                                 selected = tempSelection == opt,
-                                onClick = { tempSelection = opt },
+                                onClick = null,
                                 colors = RadioButtonDefaults.colors(selectedColor = cs.primary)
                             )
                             Text(

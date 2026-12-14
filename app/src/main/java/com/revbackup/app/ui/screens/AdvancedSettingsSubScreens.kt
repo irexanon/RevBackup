@@ -5,6 +5,9 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -20,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -50,8 +54,9 @@ fun EncryptionKeyringScreen(
     var newGlobalPass by remember { mutableStateOf("") }
     var newOldPass by remember { mutableStateOf("") }
 
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     Scaffold(
-        containerColor = cs.surface,
+        containerColor = cs.background,
         topBar = {
             SubScreenTopBar(
                 title = "Password & keyring",
@@ -64,7 +69,7 @@ fun EncryptionKeyringScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = navBottom + 28.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             item {
@@ -339,7 +344,7 @@ fun MultipleBackupsStrategyScreen(
                     onUpdateConfig {
                         it.copy(
                             multipleBackupStrategy = resolved,
-                            autoBackupKeep = if (selectedGroup == 0) 1 else maxBackups
+                            autoBackupKeep = if (selectedGroup == 0) it.autoBackupKeep else maxBackups
                         )
                     }
                     onBack()
@@ -409,22 +414,28 @@ fun MultipleBackupsStrategyScreen(
                                 MultipleBackupStrategy.CONDITIONAL_DATA to "Data changes",
                                 MultipleBackupStrategy.CONDITIONAL_APK_OR_DATA to "APK or Data changes"
                             )
-                            condOptions.forEach { (trig, label) ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable { conditionStrategy = trig }
-                                        .padding(vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    RadioButton(
-                                        selected = conditionStrategy == trig,
-                                        onClick = { conditionStrategy = trig },
-                                        colors = RadioButtonDefaults.colors(selectedColor = cs.primary)
-                                    )
-                                    Text(label, style = MaterialTheme.typography.bodyLarge)
+                            Column(modifier = Modifier.selectableGroup()) {
+                                condOptions.forEach { (trig, label) ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .selectable(
+                                                selected = conditionStrategy == trig,
+                                                onClick = { conditionStrategy = trig },
+                                                role = Role.RadioButton
+                                            )
+                                            .padding(vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        RadioButton(
+                                            selected = conditionStrategy == trig,
+                                            onClick = null,
+                                            colors = RadioButtonDefaults.colors(selectedColor = cs.primary)
+                                        )
+                                        Text(label, style = MaterialTheme.typography.bodyLarge)
+                                    }
                                 }
                             }
                         }
@@ -509,7 +520,11 @@ private fun MultipleStrategyCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
-            .clickable(onClick = onClick)
+            .selectable(
+                selected = selected,
+                onClick = onClick,
+                role = Role.RadioButton
+            )
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
@@ -518,7 +533,7 @@ private fun MultipleStrategyCard(
             ) {
                 RadioButton(
                     selected = selected,
-                    onClick = onClick,
+                    onClick = null,
                     colors = RadioButtonDefaults.colors(selectedColor = cs.primary)
                 )
                 Text(
@@ -596,7 +611,8 @@ private data class SpecialDataRestoreItem(
     val title: String,
     val description: String,
     val icon: androidx.compose.ui.graphics.vector.ImageVector,
-    val tint: Color
+    val containerColor: Color,
+    val contentColor: Color
 )
 
 /**
@@ -612,24 +628,23 @@ fun SpecialDataCatalogScreen(
 ) {
     BackHandler(onBack = onBack)
     val cs = MaterialTheme.colorScheme
+    val vault = LocalVaultColors.current
 
-    val items = remember {
-        listOf(
-            SpecialDataRestoreItem("Notification settings and channels", "Per-channel sound, vibration, importance, and DND overrides", Icons.Rounded.NotificationsActive, Color(0xFF42A5F5)),
-            SpecialDataRestoreItem("Notification access", "Notification listener service bindings", Icons.Rounded.MarkChatRead, Color(0xFF26A69A)),
-            SpecialDataRestoreItem("Accessibility service", "Enabled accessibility service components", Icons.Rounded.AccessibilityNew, Color(0xFF66BB6A)),
-            SpecialDataRestoreItem("Usage access", "AppOps GET_USAGE_STATS permission state", Icons.Rounded.Insights, Color(0xFFAB47BC)),
-            SpecialDataRestoreItem("Install unknown apps", "REQUEST_INSTALL_PACKAGES AppOp allowance", Icons.Rounded.InstallMobile, Color(0xFFFF7043)),
-            SpecialDataRestoreItem("Display over other apps", "SYSTEM_ALERT_WINDOW overlay permission", Icons.Rounded.Layers, Color(0xFF5C6BC0)),
-            SpecialDataRestoreItem("Modify system settings", "WRITE_SETTINGS AppOp state", Icons.Rounded.SettingsSuggest, Color(0xFF29B6F6)),
-            SpecialDataRestoreItem("Battery optimization mode", "Unrestricted / optimized Doze whitelist status", Icons.Rounded.BatteryChargingFull, Color(0xFF9CCC65)),
-            SpecialDataRestoreItem("Network access modes", "Background data restriction & metered whitelist", Icons.Rounded.Wifi, Color(0xFF26C6DA)),
-            SpecialDataRestoreItem("All files access", "MANAGE_EXTERNAL_STORAGE AppOp grant", Icons.Rounded.FolderOpen, Color(0xFFFFCA28)),
-            SpecialDataRestoreItem("Alarms and reminders", "SCHEDULE_EXACT_ALARM exact timing permission", Icons.Rounded.Alarm, Color(0xFFEC407A)),
-            SpecialDataRestoreItem("Other system modes", "Picture-in-Picture, unrestricted data, and AppOps flags", Icons.Rounded.Tune, Color(0xFF78909C)),
-            SpecialDataRestoreItem("Magisk Hide / DenyList mode", "Root hiding / DenyList package membership", Icons.Rounded.Shield, Color(0xFFEF5350))
-        )
-    }
+    val items = listOf(
+        SpecialDataRestoreItem("Notification settings and channels", "Per-channel sound, vibration, importance, and DND overrides", Icons.Rounded.NotificationsActive, cs.primaryContainer, cs.onPrimaryContainer),
+        SpecialDataRestoreItem("Notification access", "Notification listener service bindings", Icons.Rounded.MarkChatRead, cs.secondaryContainer, cs.onSecondaryContainer),
+        SpecialDataRestoreItem("Accessibility service", "Enabled accessibility service components", Icons.Rounded.AccessibilityNew, vault.verifiedContainer, vault.onVerifiedContainer),
+        SpecialDataRestoreItem("Usage access", "AppOps GET_USAGE_STATS permission state", Icons.Rounded.Insights, cs.tertiaryContainer, cs.onTertiaryContainer),
+        SpecialDataRestoreItem("Install unknown apps", "REQUEST_INSTALL_PACKAGES AppOp allowance", Icons.Rounded.InstallMobile, vault.warningContainer, vault.onWarningContainer),
+        SpecialDataRestoreItem("Display over other apps", "SYSTEM_ALERT_WINDOW overlay permission", Icons.Rounded.Layers, cs.primaryContainer, cs.onPrimaryContainer),
+        SpecialDataRestoreItem("Modify system settings", "WRITE_SETTINGS AppOp state", Icons.Rounded.SettingsSuggest, cs.secondaryContainer, cs.onSecondaryContainer),
+        SpecialDataRestoreItem("Battery optimization mode", "Unrestricted / optimized Doze whitelist status", Icons.Rounded.BatteryChargingFull, vault.verifiedContainer, vault.onVerifiedContainer),
+        SpecialDataRestoreItem("Network access modes", "Background data restriction & metered whitelist", Icons.Rounded.Wifi, cs.tertiaryContainer, cs.onTertiaryContainer),
+        SpecialDataRestoreItem("All files access", "MANAGE_EXTERNAL_STORAGE AppOp grant", Icons.Rounded.FolderOpen, vault.warningContainer, vault.onWarningContainer),
+        SpecialDataRestoreItem("Alarms and reminders", "SCHEDULE_EXACT_ALARM exact timing permission", Icons.Rounded.Alarm, cs.primaryContainer, cs.onPrimaryContainer),
+        SpecialDataRestoreItem("Other system modes", "Picture-in-Picture, unrestricted data, and AppOps flags", Icons.Rounded.Tune, cs.secondaryContainer, cs.onSecondaryContainer),
+        SpecialDataRestoreItem("Magisk Hide / DenyList mode", "Root hiding / DenyList package membership", Icons.Rounded.Shield, vault.dangerContainer, vault.onDangerContainer)
+    )
 
     Scaffold(
         containerColor = cs.background,
@@ -646,43 +661,39 @@ fun SpecialDataCatalogScreen(
                 .padding(padding)
                 .testTag("special_data_catalog_screen"),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Top toggle card
+            // Top toggle cards
             item {
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = cs.surfaceContainerLow,
-                    border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.45f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = "Restore special data",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = "Note: May work only on Pixel stock ROMs or AOSP based custom ROMs",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = cs.onSurfaceVariant
-                            )
-                        }
-                        RevBackupSwitch(
-                            checked = config.restoreSpecialDataDefault,
-                            onCheckedChange = { enabled ->
-                                onUpdateConfig { it.copy(restoreSpecialDataDefault = enabled) }
-                            },
-                            modifier = Modifier.testTag("switch_restore_special_data")
-                        )
-                    }
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    ConnectedGroupItem(
+                        title = "Restore special data",
+                        subtitle = "Note: May work only on Pixel stock ROMs or AOSP based custom ROMs",
+                        icon = Icons.Rounded.Tune,
+                        iconBg = cs.primaryContainer,
+                        iconTint = cs.onPrimaryContainer,
+                        position = ConnectedGroupPosition.TOP,
+                        toggleChecked = config.restoreSpecialDataDefault,
+                        onToggleChange = { enabled ->
+                            onUpdateConfig { it.copy(restoreSpecialDataDefault = enabled) }
+                        },
+                        modifier = Modifier.testTag("switch_restore_special_data")
+                    )
+                    ConnectedGroupItem(
+                        title = "Restore Magisk Hide / DenyList",
+                        subtitle = if (isRooted) "Re-apply Magisk DenyList entries on restore"
+                        else "Requires Root · Re-apply Magisk DenyList entries on restore",
+                        icon = Icons.Rounded.Shield,
+                        iconBg = vault.dangerContainer,
+                        iconTint = vault.onDangerContainer,
+                        position = ConnectedGroupPosition.BOTTOM,
+                        enabled = isRooted,
+                        toggleChecked = config.includeMagiskDenyList,
+                        onToggleChange = { enabled ->
+                            onUpdateConfig { it.copy(includeMagiskDenyList = enabled) }
+                        },
+                        modifier = Modifier.testTag("switch_restore_magisk_denylist")
+                    )
                 }
             }
 
@@ -715,14 +726,14 @@ fun SpecialDataCatalogScreen(
                             ) {
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
-                                    color = entry.tint.copy(alpha = 0.16f),
+                                    color = entry.containerColor,
                                     modifier = Modifier.size(38.dp)
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
                                             imageVector = entry.icon,
                                             contentDescription = null,
-                                            tint = entry.tint,
+                                            tint = entry.contentColor,
                                             modifier = Modifier.size(20.dp)
                                         )
                                     }
@@ -774,6 +785,7 @@ fun BackupSizeLimitsScreen(
     var mediaMb by remember(limits) { mutableStateOf(if (limits.mediaMb > 0) limits.mediaMb.toString() else "") }
     var obbMb by remember(limits) { mutableStateOf(if (limits.obbMb > 0) limits.obbMb.toString() else "") }
 
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val saveAction = {
         onSaveLimits(
             PerPartSizeLimits(
@@ -783,11 +795,10 @@ fun BackupSizeLimitsScreen(
                 obbMb = obbMb.toIntOrNull()?.coerceAtLeast(0) ?: 0
             )
         )
-        onBack()
     }
 
     Scaffold(
-        containerColor = cs.surface,
+        containerColor = cs.background,
         topBar = {
             SubScreenTopBar(
                 title = "App size limits",
@@ -811,7 +822,7 @@ fun BackupSizeLimitsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = navBottom + 28.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             item {

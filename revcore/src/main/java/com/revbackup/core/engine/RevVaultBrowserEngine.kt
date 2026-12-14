@@ -84,13 +84,35 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
 
     suspend fun getLocalBackupDetailInfo(ref: String, passphrase: String = ""): BackupDetailInfo? =
         withContext(Dispatchers.IO) {
+            val dir = File(ref)
             val mf = unified.inspectBackup(ref, passphrase) ?: return@withContext null
-            val effectivePass = passphrase.ifBlank { store.resolvePassphrase(mf.scopeId) }
+            val sealedFile = File(dir, com.revbackup.core.crypto.RevSealedMetadata.SEALED_META_FILE)
+            val hasSealed = sealedFile.exists()
+            val candidates = if (passphrase.isNotBlank()) {
+                listOf(passphrase)
+            } else {
+                store.resolveCandidatePasswords(mf.scopeId, "")
+            }
+            var unlockedPass = ""
+            var didUnseal = !mf.encrypted || !hasSealed
+            if (hasSealed) {
+                val manifestFile = File(dir, "manifest.json")
+                val pubJson = runCatching { org.json.JSONObject(manifestFile.readText()) }.getOrNull()
+                if (pubJson != null) {
+                    for (cand in candidates) {
+                        if (cand.isBlank()) continue
+                        val (_, ok) = com.revbackup.core.crypto.RevSealedMetadata.unsealManifest(dir, pubJson, cand, strict = false)
+                        if (ok) {
+                            unlockedPass = cand
+                            didUnseal = true
+                            break
+                        }
+                    }
+                }
+            }
+            val effectivePass = unlockedPass.ifBlank { passphrase }
             val resolved = if (effectivePass != passphrase) unified.inspectBackup(ref, effectivePass) ?: mf else mf
-            val info = resolved.toBackupDetailInfo(
-                unlocked = !resolved.encrypted || effectivePass.isNotBlank() ||
-                    !File(ref, com.revbackup.core.crypto.RevSealedMetadata.SEALED_META_FILE).exists()
-            )
+            val info = resolved.toBackupDetailInfo(unlocked = didUnseal)
             info.copy(
                 deviceSdk = if (info.deviceSdk > 0) info.deviceSdk else Build.VERSION.SDK_INT,
                 deviceAbi = info.deviceAbi.ifBlank { RootShell.primaryAbi() },

@@ -13,12 +13,14 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -26,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.CornerRadius
@@ -41,6 +44,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -312,16 +316,23 @@ fun ConnectedGroupItem(
     subtitleColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     trailing: (@Composable () -> Unit)? = null,
     titleMaxLines: Int = 2,
-    subtitleMaxLines: Int = 2,
+    subtitleMaxLines: Int = 4,
+    enabled: Boolean = true,
+    showChevron: Boolean = true,
+    toggleChecked: Boolean? = null,
+    onToggleChange: ((Boolean) -> Unit)? = null,
     onClick: (() -> Unit)? = null
 ) {
     val shape = connectedGroupShape(position)
+    val haptics = LocalHapticFeedback.current
+    val isSwitchRow = toggleChecked != null && onToggleChange != null
 
     val rowContent: @Composable () -> Unit = {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = 60.dp)
+                .alpha(if (enabled) 1f else 0.52f)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -361,28 +372,69 @@ fun ConnectedGroupItem(
                     )
                 }
             }
-            trailing?.invoke()
+            when {
+                isSwitchRow -> {
+                    RevBackupSwitch(
+                        checked = toggleChecked,
+                        onCheckedChange = null,
+                        enabled = enabled
+                    )
+                }
+                trailing != null -> trailing.invoke()
+                onClick != null && showChevron -> {
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
         }
     }
 
-    if (onClick != null) {
-        val source = remember { MutableInteractionSource() }
-        Surface(
-            onClick = onClick,
-            shape = shape,
-            color = containerColor,
-            interactionSource = source,
-            modifier = modifier.pressScale(source).fillMaxWidth()
-        ) {
-            rowContent()
+    when {
+        isSwitchRow -> {
+            Surface(
+                shape = shape,
+                color = containerColor,
+                modifier = modifier
+                    .fillMaxWidth()
+                    .clip(shape)
+                    .toggleable(
+                        value = toggleChecked,
+                        enabled = enabled,
+                        role = Role.Switch,
+                        onValueChange = { next ->
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleChange!!.invoke(next)
+                        }
+                    )
+            ) {
+                rowContent()
+            }
         }
-    } else {
-        Surface(
-            shape = shape,
-            color = containerColor,
-            modifier = modifier.fillMaxWidth()
-        ) {
-            rowContent()
+        onClick != null -> {
+            val source = remember { MutableInteractionSource() }
+            Surface(
+                onClick = onClick,
+                enabled = enabled,
+                shape = shape,
+                color = containerColor,
+                interactionSource = source,
+                modifier = modifier.pressScale(source).fillMaxWidth()
+            ) {
+                rowContent()
+            }
+        }
+        else -> {
+            Surface(
+                shape = shape,
+                color = containerColor,
+                modifier = modifier.fillMaxWidth()
+            ) {
+                rowContent()
+            }
         }
     }
 }
@@ -393,16 +445,18 @@ fun ConnectedGroupItem(
 @Composable
 fun RevBackupSwitch(
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
+    onCheckedChange: ((Boolean) -> Unit)?,
     modifier: Modifier = Modifier,
     enabled: Boolean = true
 ) {
     val haptics = LocalHapticFeedback.current
     Switch(
         checked = checked,
-        onCheckedChange = { next ->
-            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            onCheckedChange(next)
+        onCheckedChange = onCheckedChange?.let { cb ->
+            { next ->
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                cb(next)
+            }
         },
         enabled = enabled,
         modifier = modifier,

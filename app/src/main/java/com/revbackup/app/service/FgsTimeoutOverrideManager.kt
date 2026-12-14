@@ -33,9 +33,16 @@ object FgsTimeoutOverrideManager {
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getBoolean(KEY_ACTIVE, false)
 
+    private fun isExtendTimeoutEnabled(context: Context): Boolean = runCatching {
+        val cfgFile = java.io.File(java.io.File(context.filesDir, "revbackup"), "config.json")
+        if (!cfgFile.exists()) return@runCatching false
+        org.json.JSONObject(cfgFile.readText()).optBoolean("extend_schedule_data_sync_timeout", false)
+    }.getOrDefault(false)
+
     suspend fun applyIfNeeded(context: Context): Boolean = mutex.withLock {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return@withLock false
         val appCtx = context.applicationContext
+        if (!isExtendTimeoutEnabled(appCtx)) return@withLock false
         val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         if (prefs.getBoolean(KEY_ACTIVE, false)) return@withLock true
 

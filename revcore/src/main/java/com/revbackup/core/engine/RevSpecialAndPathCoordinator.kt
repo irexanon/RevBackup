@@ -76,6 +76,26 @@ internal class RevSpecialAndPathCoordinator(
                 tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "special-backup", percent = pct, phase = phase, item = item))
             }
             res.onSuccess { rec ->
+                if (categories.contains("messages") && prefs.messagesMaxBackups > 0) {
+                    runCatching {
+                        val existing = store.unifiedStore.listPhoneDataBackups()
+                            .filter { it.categories.any { c -> c == "messages" || c == "rcs" } }
+                            .sortedByDescending { it.createdAt }
+                        existing.drop(prefs.messagesMaxBackups).forEach { oldRec ->
+                            store.unifiedStore.deleteBackup(oldRec.ref)
+                        }
+                    }
+                }
+                if (categories.contains("call_logs") && prefs.callLogsMaxBackups > 0) {
+                    runCatching {
+                        val existing = store.unifiedStore.listPhoneDataBackups()
+                            .filter { it.categories.any { c -> c == "call_logs" } }
+                            .sortedByDescending { it.createdAt }
+                        existing.drop(prefs.callLogsMaxBackups).forEach { oldRec ->
+                            store.unifiedStore.deleteBackup(oldRec.ref)
+                        }
+                    }
+                }
                 val uploadTarget = cloudCoordinator.resolveUploadDestination(destId, prefs.autoCloudUpload, prefs.autoCloudWifiOnly)
                 var cloudNote = ""
                 if (uploadTarget != null) {

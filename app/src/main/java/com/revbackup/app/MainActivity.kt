@@ -940,7 +940,8 @@ private fun RevBackupAppShell(
                             onBack = { popSub() },
                             onExport = vm::exportAuditReport,
                             onPrune = { vm.runMaintenance("log-prune") },
-                            onClearLogs = vm::clearAuditLogs
+                            onClearLogs = vm::clearAuditLogs,
+                            onOpenDiagnosticLogs = { navigate(ActiveSubScreen.DIAGNOSTIC_LOGS) }
                         )
                         ActiveSubScreen.TELEGRAM -> TelegramCloudScreen(
                             session = cloudState.telegram,
@@ -1027,14 +1028,14 @@ private fun RevBackupAppShell(
                             includeMms = uiPrefs.messagesIncludeMms,
                             includeRcs = uiPrefs.messagesIncludeRcs,
                             portableJson = uiPrefs.messagesPortableJson,
-                            maxCount = uiPrefs.messagesMaxCount,
+                            maxCount = uiPrefs.messagesMaxBackups,
                             encrypt = uiPrefs.messagesEncrypt,
                             isRooted = overview.isRooted,
                             onSave = vm::updateMessagesBackupSettings,
                             onBack = { popSub() }
                         )
                         ActiveSubScreen.SETTINGS_CALL_LOGS -> CallLogsBackupSettingsScreen(
-                            maxCount = uiPrefs.callLogsMaxCount,
+                            maxCount = uiPrefs.callLogsMaxBackups,
                             includeBlocked = uiPrefs.callLogsIncludeBlocked,
                             encrypt = uiPrefs.callLogsEncrypt,
                             onSave = vm::updateCallLogsBackupSettings,
@@ -1197,7 +1198,11 @@ private fun RevBackupAppShell(
                         )
                         ActiveSubScreen.APP_LABEL_CONFIGS -> AppLabelConfigsScreen(
                             configs = automateState.config.appLabelConfigs,
-                            availableLabels = uiPrefs.appTags.values.flatten().distinct().sorted(),
+                            availableLabels = (uiPrefs.customLabels.map { it.name } + uiPrefs.appTags.values.flatten())
+                                .map { it.trim() }
+                                .filter { it.isNotBlank() }
+                                .distinctBy { it.lowercase() }
+                                .sorted(),
                             isRooted = overview.isRooted,
                             onSaveConfig = vm::saveAppLabelConfig,
                             onDeleteConfig = vm::deleteAppLabelConfig,
@@ -1235,13 +1240,20 @@ private fun RevBackupAppShell(
                         )
                         ActiveSubScreen.SETTINGS_LANGUAGE -> LanguageSettingsScreen(
                             currentLanguageTag = uiPrefs.appLanguageTag,
-                            onSelectLanguage = vm::setAppLanguageTag,
+                            onSelectLanguage = { tag ->
+                                vm.setAppLanguageTag(tag)
+                                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                                    (context as? android.app.Activity)?.let { act -> act.window?.decorView?.post { act.recreate() } }
+                                }
+                            },
                             onBack = { popSub() }
                         )
                         ActiveSubScreen.MANAGE_APP_LABELS -> ManageAppLabelsScreen(
                             customLabels = uiPrefs.customLabels,
                             appTags = uiPrefs.appTags,
+                            apps = appsState.apps,
                             onSaveLabel = vm::saveCustomLabel,
+                            onAssignAppsToLabel = vm::assignAppsToLabel,
                             onDeleteLabel = vm::deleteCustomLabel,
                             onDeleteAllLabels = vm::clearAllCustomLabels,
                             onBack = { popSub() }

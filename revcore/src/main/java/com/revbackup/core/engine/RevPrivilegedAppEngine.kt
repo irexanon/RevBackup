@@ -1144,6 +1144,15 @@ class RevPrivilegedAppEngine(
                 val t0 = System.currentTimeMillis()
                 runCatching {
                     val permMode = cfg.runtimePermissionsRestoreMode.lowercase()
+                    if (cfg.testPdras) {
+                        store.indexRepository.logDiagnostic(
+                            level = "DEBUG",
+                            category = "PDRA",
+                            tag = pkg,
+                            message = "PDRA restore check: permMode=$permMode, restoreSpecialData=${cfg.restoreSpecialDataDefault}, backend=${backend.name}",
+                            detail = "wantedKeys=${wantedKeys.joinToString(",")}"
+                        )
+                    }
                     if (permMode != "none") {
                         val permSet = linkedSetOf<String>()
                         val permsArr = manifest.optJSONArray("granted_permissions")

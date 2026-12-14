@@ -500,12 +500,48 @@ class RevVaultStore(val env: EngineEnvironment) {
         runCatching { oldPasswordsFile.delete() }.getOrDefault(false)
     }
 
-    fun resolveCandidatePasswords(packageName: String = "", explicitPassphrase: String = ""): List<String> =
-        com.revbackup.core.crypto.RevPasswordKeyring.buildCandidates(
+    fun getOrCreateDeviceManagedKey(): String {
+        val devFile = File(localCredsDir, "pass.device")
+        if (devFile.exists()) {
+            val existing = devFile.readText().trim()
+            if (existing.isNotBlank()) return existing
+        }
+        val bytes = ByteArray(24)
+        SecureRandom().nextBytes(bytes)
+        val generated = "revdev_" + bytes.joinToString("") { "%02x".format(it) }
+        runCatching {
+            localCredsDir.mkdirs()
+            devFile.writeText(generated)
+        }
+        return generated
+    }
+
+    fun readEncryptionStrategySync(): String = runCatching {
+        if (configFile.exists()) JSONObject(configFile.readText()).optString("encryption_password_strategy", "standard")
+        else "standard"
+    }.getOrDefault("standard")
+
+    fun isExtraLoggingEnabledSync(): Boolean = runCatching {
+        if (configFile.exists()) JSONObject(configFile.readText()).optBoolean("extra_logging", false)
+        else false
+    }.getOrDefault(false)
+
+    fun resolveCandidatePasswords(packageName: String = "", explicitPassphrase: String = ""): List<String> {
+        val devFile = File(localCredsDir, "pass.device")
+        val devKey = if (devFile.exists()) devFile.readText().trim() else ""
+        val globalFile = File(localCredsDir, "pass.global")
+        val globalKey = if (globalFile.exists()) globalFile.readText().trim() else ""
+        val extras = buildList {
+            if (globalKey.isNotBlank()) add(globalKey)
+            if (devKey.isNotBlank()) add(devKey)
+            addAll(readOldPasswords())
+        }.distinct()
+        return com.revbackup.core.crypto.RevPasswordKeyring.buildCandidates(
             explicitPassphrase = explicitPassphrase,
             activePassphrase = resolvePassphrase(packageName),
-            oldPasswords = readOldPasswords()
+            oldPasswords = extras
         )
+    }
 
     fun resolvePassphrase(packageName: String): String {
         if (packageName.isNotBlank()) {
@@ -513,7 +549,12 @@ class RevVaultStore(val env: EngineEnvironment) {
             if (appFile.exists()) return appFile.readText().trim()
         }
         val globalFile = File(localCredsDir, "pass.global")
-        return if (globalFile.exists()) globalFile.readText().trim() else ""
+        val globalPass = if (globalFile.exists()) globalFile.readText().trim() else ""
+        val strategy = readEncryptionStrategySync()
+        if (strategy.equals("advanced", ignoreCase = true)) {
+            return globalPass
+        }
+        return globalPass.ifBlank { getOrCreateDeviceManagedKey() }
     }
 
     fun readGlobalPassphrase(): String = resolvePassphrase("")

@@ -5,6 +5,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -22,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -61,7 +65,7 @@ val REV_LANGUAGE_OPTIONS = listOf(
 
 fun displayLanguageName(tag: String): String {
     val clean = tag.trim()
-    if (clean.isBlank()) return "English (System)"
+    if (clean.isBlank()) return "System default"
     return REV_LANGUAGE_OPTIONS.firstOrNull { it.tag.equals(clean, ignoreCase = true) }?.nativeName ?: clean
 }
 
@@ -73,24 +77,14 @@ fun LanguageSettingsScreen(
 ) {
     BackHandler(onBack = onBack)
     val cs = MaterialTheme.colorScheme
-    var showCreditsDialog by remember { mutableStateOf(false) }
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     Scaffold(
         containerColor = cs.background,
         topBar = {
             SubScreenTopBar(
                 title = "Language",
-                onBack = onBack,
-                actions = {
-                    TextButton(onClick = { showCreditsDialog = true }) {
-                        Text(
-                            text = "CREDITS",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = cs.primary
-                        )
-                    }
-                }
+                onBack = onBack
             )
         }
     ) { innerPadding ->
@@ -98,8 +92,9 @@ fun LanguageSettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .selectableGroup()
                 .testTag("language_settings_screen"),
-            contentPadding = PaddingValues(bottom = 32.dp)
+            contentPadding = PaddingValues(bottom = navBottom + 24.dp)
         ) {
             items(REV_LANGUAGE_OPTIONS, key = { it.tag.ifBlank { "sys" } }) { opt ->
                 val selected = currentLanguageTag.equals(opt.tag, ignoreCase = true) ||
@@ -107,7 +102,11 @@ fun LanguageSettingsScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onSelectLanguage(opt.tag) }
+                        .selectable(
+                            selected = selected,
+                            onClick = { onSelectLanguage(opt.tag) },
+                            role = Role.RadioButton
+                        )
                         .padding(horizontal = 20.dp, vertical = 14.dp)
                         .testTag("language_row_${opt.tag.ifBlank { "system" }}"),
                     verticalAlignment = Alignment.CenterVertically,
@@ -115,7 +114,7 @@ fun LanguageSettingsScreen(
                 ) {
                     RadioButton(
                         selected = selected,
-                        onClick = { onSelectLanguage(opt.tag) },
+                        onClick = null,
                         colors = RadioButtonDefaults.colors(
                             selectedColor = cs.primary,
                             unselectedColor = cs.onSurfaceVariant
@@ -143,23 +142,6 @@ fun LanguageSettingsScreen(
                 )
             }
         }
-    }
-
-    if (showCreditsDialog) {
-        AlertDialog(
-            onDismissRequest = { showCreditsDialog = false },
-            title = { Text("Translation credits") },
-            text = {
-                Text(
-                    "RevBackup localization is powered by the Android per-app language engine and community contributors. Select a language to apply immediately.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = cs.onSurfaceVariant
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { showCreditsDialog = false }) { Text("Close") }
-            }
-        )
     }
 }
 
@@ -189,8 +171,10 @@ private val LABEL_COLOR_PALETTES: List<List<Long>> = listOf(
 fun ManageAppLabelsScreen(
     customLabels: List<CustomAppLabel>,
     appTags: Map<String, List<String>>,
+    apps: List<AppEntry> = emptyList(),
     onSaveLabel: (CustomAppLabel, String?) -> Unit,
-    onDeleteLabel: (String) -> Unit,
+    onAssignAppsToLabel: (String, Set<String>) -> Unit = { _, _ -> },
+    onDeleteLabel: (String, String?) -> Unit,
     onDeleteAllLabels: () -> Unit,
     onBack: () -> Unit
 ) {
@@ -213,17 +197,30 @@ fun ManageAppLabelsScreen(
     var confirmDeleteAll by remember { mutableStateOf(false) }
 
     if (creatingNew || editingLabel != null) {
+        val initialAssigned = remember(editingLabel, appTags) {
+            val targetName = editingLabel?.name
+            if (targetName.isNullOrBlank()) emptySet()
+            else appTags.entries
+                .filter { (_, tags) -> tags.any { it.equals(targetName, ignoreCase = true) } }
+                .map { it.key }
+                .toSet()
+        }
         CreateEditLabelScreen(
             initialLabel = editingLabel,
             existingNames = mergedLabels.map { it.name },
-            onSave = { saved, oldName ->
+            apps = apps,
+            initiallyAssignedPackages = initialAssigned,
+            onSave = { saved, oldName, selectedPackages ->
                 onSaveLabel(saved, oldName)
+                if (apps.isNotEmpty()) {
+                    onAssignAppsToLabel(saved.name, selectedPackages)
+                }
                 creatingNew = false
                 editingLabel = null
             },
             onDelete = editingLabel?.let { target ->
                 {
-                    onDeleteLabel(target.id)
+                    onDeleteLabel(target.id, target.name)
                     editingLabel = null
                 }
             },
@@ -322,12 +319,13 @@ fun ManageAppLabelsScreen(
                 }
             }
         } else {
+            val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                    .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = navBottom + 24.dp)
                     .testTag("manage_labels_list"),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
@@ -397,14 +395,21 @@ fun ManageAppLabelsScreen(
 private fun CreateEditLabelScreen(
     initialLabel: CustomAppLabel?,
     existingNames: List<String>,
-    onSave: (CustomAppLabel, String?) -> Unit,
+    apps: List<AppEntry> = emptyList(),
+    initiallyAssignedPackages: Set<String> = emptySet(),
+    onSave: (CustomAppLabel, String?, Set<String>) -> Unit,
     onDelete: (() -> Unit)?,
     onCancel: () -> Unit
 ) {
     BackHandler(onBack = onCancel)
     val cs = MaterialTheme.colorScheme
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     var name by remember(initialLabel) { mutableStateOf(initialLabel?.name.orEmpty()) }
     var touched by remember { mutableStateOf(false) }
+    var assignedPackages by remember(initialLabel, initiallyAssignedPackages) {
+        mutableStateOf(initiallyAssignedPackages)
+    }
+    var showAssignAppsDialog by remember { mutableStateOf(false) }
     val initialColor = initialLabel?.colorHex ?: 0xFFE53935L
     val initialFamilyIndex = remember(initialColor) {
         LABEL_COLOR_PALETTES.indexOfFirst { fam -> fam.any { it == initialColor } }.coerceAtLeast(0)
@@ -441,7 +446,7 @@ private fun CreateEditLabelScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 16.dp),
+                .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = navBottom + 24.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
             // Centered LABEL PREVIEW
@@ -556,6 +561,58 @@ private fun CreateEditLabelScreen(
                 }
             }
 
+            if (apps.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = cs.surfaceContainerLow,
+                    border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showAssignAppsDialog = true }
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                            .testTag("label_assign_apps_row"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = cs.primaryContainer,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Apps,
+                                    contentDescription = null,
+                                    tint = cs.onPrimaryContainer,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Assigned apps",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = if (assignedPackages.isEmpty()) "Tap to assign apps to this label"
+                                else "${assignedPackages.size} app(s) selected",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = "Select apps",
+                            tint = cs.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
             // Cancel & Save buttons
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
@@ -573,7 +630,11 @@ private fun CreateEditLabelScreen(
                         touched = true
                         if (trimmed.isNotBlank() && !duplicate) {
                             val id = initialLabel?.id ?: "lbl_${UUID.randomUUID().toString().take(8)}"
-                            onSave(CustomAppLabel(id = id, name = trimmed, colorHex = selectedColorHex), initialLabel?.name)
+                            onSave(
+                                CustomAppLabel(id = id, name = trimmed, colorHex = selectedColorHex),
+                                initialLabel?.name,
+                                assignedPackages
+                            )
                         }
                     },
                     enabled = trimmed.isNotBlank() && !duplicate,
@@ -584,6 +645,88 @@ private fun CreateEditLabelScreen(
                 }
             }
         }
+    }
+
+    if (showAssignAppsDialog) {
+        var search by remember { mutableStateOf("") }
+        val filteredApps = remember(apps, search, assignedPackages) {
+            val q = search.trim()
+            apps
+                .filter {
+                    q.isEmpty() ||
+                        it.label.contains(q, ignoreCase = true) ||
+                        it.packageName.contains(q, ignoreCase = true)
+                }
+                .sortedWith(
+                    compareByDescending<AppEntry> { assignedPackages.contains(it.packageName) }
+                        .thenBy { it.label.lowercase() }
+                )
+        }
+        AlertDialog(
+            onDismissRequest = { showAssignAppsDialog = false },
+            title = { Text("Assign apps (${assignedPackages.size})") },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedTextField(
+                        value = search,
+                        onValueChange = { search = it },
+                        placeholder = { Text("Search apps") },
+                        leadingIcon = { Icon(Icons.Rounded.Search, null) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    LazyColumn(
+                        modifier = Modifier.weight(1f, fill = false),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        items(filteredApps, key = { it.packageName }) { app ->
+                            val checked = assignedPackages.contains(app.packageName)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .toggleable(
+                                        value = checked,
+                                        role = Role.Checkbox,
+                                        onValueChange = { isChecked ->
+                                            assignedPackages = if (isChecked) assignedPackages + app.packageName
+                                            else assignedPackages - app.packageName
+                                        }
+                                    )
+                                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Checkbox(checked = checked, onCheckedChange = null)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = app.label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = app.packageName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = cs.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAssignAppsDialog = false }) { Text("Done") }
+            }
+        )
     }
 }
 
@@ -597,23 +740,30 @@ private fun ColorCircleSwatch(
     val checkTint = if (isLightColor(color)) Color(0xFF121417) else Color.White
     Box(
         modifier = Modifier
-            .size(40.dp)
+            .size(48.dp)
             .clip(CircleShape)
-            .background(color)
-            .then(
-                if (selected) Modifier.border(2.5.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
-                else Modifier
-            )
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        if (selected) {
-            Icon(
-                imageVector = Icons.Rounded.Check,
-                contentDescription = "Selected color",
-                tint = checkTint,
-                modifier = Modifier.size(20.dp)
-            )
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(color)
+                .then(
+                    if (selected) Modifier.border(2.5.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
+                    else Modifier
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = "Selected color",
+                    tint = checkTint,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
     }
 }
@@ -681,9 +831,10 @@ fun BlacklistSettingsScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 10.dp)
             )
+            val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = navBottom + 24.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(filtered, key = { it.packageName }) { app ->
@@ -698,7 +849,11 @@ fun BlacklistSettingsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
-                            .clickable { onToggleExcluded(app.packageName) }
+                            .toggleable(
+                                value = excluded,
+                                role = Role.Switch,
+                                onValueChange = { onToggleExcluded(app.packageName) }
+                            )
                     ) {
                         Row(
                             modifier = Modifier
@@ -725,7 +880,7 @@ fun BlacklistSettingsScreen(
                             }
                             RevBackupSwitch(
                                 checked = excluded,
-                                onCheckedChange = { onToggleExcluded(app.packageName) }
+                                onCheckedChange = null
                             )
                         }
                     }

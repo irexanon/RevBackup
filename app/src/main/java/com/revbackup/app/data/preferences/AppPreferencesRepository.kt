@@ -67,8 +67,10 @@ data class UiPreferences(
     val messagesIncludeRcs: Boolean = true,
     val messagesPortableJson: Boolean = true,
     val messagesMaxCount: Int = 0, // 0 = all
+    val messagesMaxBackups: Int = 0, // 0 = no limit
     val messagesEncrypt: Boolean = false,
     val callLogsMaxCount: Int = 0, // 0 = all
+    val callLogsMaxBackups: Int = 0, // 0 = no limit
     val callLogsIncludeBlocked: Boolean = true,
     val callLogsEncrypt: Boolean = false,
     val foldersIncludeHidden: Boolean = false,
@@ -127,8 +129,10 @@ class AppPreferencesRepository(private val context: Context) {
         val MSG_INCLUDE_RCS = booleanPreferencesKey("msg_include_rcs")
         val MSG_PORTABLE_JSON = booleanPreferencesKey("msg_portable_json")
         val MSG_MAX_COUNT = intPreferencesKey("msg_max_count")
+        val MSG_MAX_BACKUPS = intPreferencesKey("msg_max_backups")
         val MSG_ENCRYPT = booleanPreferencesKey("msg_encrypt")
         val CALL_MAX_COUNT = intPreferencesKey("call_max_count")
+        val CALL_MAX_BACKUPS = intPreferencesKey("call_max_backups")
         val CALL_INCLUDE_BLOCKED = booleanPreferencesKey("call_include_blocked")
         val CALL_ENCRYPT = booleanPreferencesKey("call_encrypt")
         val FOLDER_INCLUDE_HIDDEN = booleanPreferencesKey("folder_include_hidden")
@@ -176,8 +180,10 @@ class AppPreferencesRepository(private val context: Context) {
             messagesIncludeRcs = prefs[Keys.MSG_INCLUDE_RCS] ?: true,
             messagesPortableJson = prefs[Keys.MSG_PORTABLE_JSON] ?: true,
             messagesMaxCount = prefs[Keys.MSG_MAX_COUNT] ?: 0,
+            messagesMaxBackups = prefs[Keys.MSG_MAX_BACKUPS] ?: 0,
             messagesEncrypt = prefs[Keys.MSG_ENCRYPT] ?: false,
             callLogsMaxCount = prefs[Keys.CALL_MAX_COUNT] ?: 0,
+            callLogsMaxBackups = prefs[Keys.CALL_MAX_BACKUPS] ?: 0,
             callLogsIncludeBlocked = prefs[Keys.CALL_INCLUDE_BLOCKED] ?: true,
             callLogsEncrypt = prefs[Keys.CALL_ENCRYPT] ?: false,
             foldersIncludeHidden = prefs[Keys.FOLDER_INCLUDE_HIDDEN] ?: false,
@@ -335,17 +341,22 @@ class AppPreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun deleteCustomLabel(labelId: String) {
+    suspend fun deleteCustomLabel(labelId: String, fallbackName: String? = null) {
         context.revBackupDataStore.edit { prefs ->
             val current = prefs[Keys.CUSTOM_APP_LABELS_JSON]?.let(::decodeCustomLabels) ?: emptyList()
             val target = current.firstOrNull { it.id == labelId }
-            val next = current.filterNot { it.id == labelId }
+                ?: fallbackName?.let { fn -> current.firstOrNull { it.name.equals(fn, ignoreCase = true) } }
+            val targetName = target?.name ?: fallbackName?.trim()?.takeIf { it.isNotBlank() }
+                ?: labelId.removePrefix("tag_").takeIf { labelId.startsWith("tag_") }
+            val next = current.filterNot {
+                it.id == labelId || (targetName != null && it.name.equals(targetName, ignoreCase = true))
+            }
             prefs[Keys.CUSTOM_APP_LABELS_JSON] = encodeCustomLabels(next)
-            if (target != null) {
+            if (!targetName.isNullOrBlank()) {
                 val tags = prefs[Keys.APP_TAGS_JSON]?.let(::decodeAppTags)?.toMutableMap() ?: mutableMapOf()
                 var changed = false
                 tags.keys.toList().forEach { pkg ->
-                    val filtered = tags[pkg].orEmpty().filterNot { it.equals(target.name, ignoreCase = true) }
+                    val filtered = tags[pkg].orEmpty().filterNot { it.equals(targetName, ignoreCase = true) }
                     if (filtered.size != tags[pkg].orEmpty().size) {
                         if (filtered.isEmpty()) tags.remove(pkg) else tags[pkg] = filtered
                         changed = true
@@ -353,6 +364,30 @@ class AppPreferencesRepository(private val context: Context) {
                 }
                 if (changed) prefs[Keys.APP_TAGS_JSON] = encodeAppTags(tags)
             }
+        }
+    }
+
+    suspend fun assignAppsToLabel(labelName: String, selectedPackages: Set<String>) {
+        val clean = labelName.trim()
+        if (clean.isBlank()) return
+        context.revBackupDataStore.edit { prefs ->
+            val tags = prefs[Keys.APP_TAGS_JSON]?.let(::decodeAppTags)?.toMutableMap() ?: mutableMapOf()
+            // Remove label from previously tagged apps not in selectedPackages
+            tags.keys.toList().forEach { pkg ->
+                if (pkg !in selectedPackages) {
+                    val filtered = tags[pkg].orEmpty().filterNot { it.equals(clean, ignoreCase = true) }
+                    if (filtered.isEmpty()) tags.remove(pkg) else tags[pkg] = filtered
+                }
+            }
+            // Ensure label exists on all selectedPackages
+            selectedPackages.forEach { pkg ->
+                val list = tags[pkg].orEmpty().toMutableList()
+                if (list.none { it.equals(clean, ignoreCase = true) }) {
+                    list.add(clean)
+                    tags[pkg] = list
+                }
+            }
+            prefs[Keys.APP_TAGS_JSON] = encodeAppTags(tags)
         }
     }
 
@@ -383,25 +418,25 @@ class AppPreferencesRepository(private val context: Context) {
         includeMms: Boolean,
         includeRcs: Boolean,
         portableJson: Boolean,
-        maxCount: Int,
+        maxBackups: Int,
         encrypt: Boolean
     ) {
         context.revBackupDataStore.edit {
             it[Keys.MSG_INCLUDE_MMS] = includeMms
             it[Keys.MSG_INCLUDE_RCS] = includeRcs
             it[Keys.MSG_PORTABLE_JSON] = portableJson
-            it[Keys.MSG_MAX_COUNT] = maxCount
+            it[Keys.MSG_MAX_BACKUPS] = maxBackups
             it[Keys.MSG_ENCRYPT] = encrypt
         }
     }
 
     suspend fun updateCallLogsBackupSettings(
-        maxCount: Int,
+        maxBackups: Int,
         includeBlocked: Boolean,
         encrypt: Boolean
     ) {
         context.revBackupDataStore.edit {
-            it[Keys.CALL_MAX_COUNT] = maxCount
+            it[Keys.CALL_MAX_BACKUPS] = maxBackups
             it[Keys.CALL_INCLUDE_BLOCKED] = includeBlocked
             it[Keys.CALL_ENCRYPT] = encrypt
         }

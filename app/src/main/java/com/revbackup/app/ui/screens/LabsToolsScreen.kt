@@ -111,31 +111,23 @@ fun LabsToolsScreen(
                     )
                     ConnectedGroupItem(
                         title = "Test PDRAs",
-                        subtitle = "Use only when support asks",
+                        subtitle = "Emit PDRA restore diagnostics to RevLogger (use only when support asks)",
                         icon = Icons.Rounded.Science,
                         iconBg = cs.primaryContainer,
                         iconTint = cs.onPrimaryContainer,
                         position = ConnectedGroupPosition.TOP,
-                        trailing = {
-                            RevBackupSwitch(
-                                checked = config.testPdras,
-                                onCheckedChange = { v -> onUpdateConfig { it.copy(testPdras = v) } }
-                            )
-                        }
+                        toggleChecked = config.testPdras,
+                        onToggleChange = { v -> onUpdateConfig { it.copy(testPdras = v) } }
                     )
                     ConnectedGroupItem(
                         title = "Extra logging",
-                        subtitle = "More SLog details",
+                        subtitle = "Record verbose DEBUG step-by-step entries in SLog",
                         icon = Icons.Rounded.BugReport,
                         iconBg = cs.secondaryContainer,
                         iconTint = cs.onSecondaryContainer,
                         position = ConnectedGroupPosition.MIDDLE,
-                        trailing = {
-                            RevBackupSwitch(
-                                checked = config.extraLogging,
-                                onCheckedChange = { v -> onUpdateConfig { it.copy(extraLogging = v) } }
-                            )
-                        }
+                        toggleChecked = config.extraLogging,
+                        onToggleChange = { v -> onUpdateConfig { it.copy(extraLogging = v) } }
                     )
                     ConnectedGroupItem(
                         title = "Skip space checks",
@@ -144,13 +136,9 @@ fun LabsToolsScreen(
                         iconBg = vault.warningContainer,
                         iconTint = vault.onWarningContainer,
                         position = ConnectedGroupPosition.MIDDLE,
-                        trailing = {
-                            RevBackupSwitch(
-                                checked = config.skipSpaceChecks,
-                                onCheckedChange = { v ->
-                                    onUpdateConfig { it.copy(skipSpaceChecks = v, spacePreflight = !v) }
-                                }
-                            )
+                        toggleChecked = config.skipSpaceChecks,
+                        onToggleChange = { v ->
+                            onUpdateConfig { it.copy(skipSpaceChecks = v, spacePreflight = !v) }
                         }
                     )
                     ConnectedGroupItem(
@@ -160,20 +148,17 @@ fun LabsToolsScreen(
                         iconBg = cs.tertiaryContainer,
                         iconTint = cs.onTertiaryContainer,
                         position = ConnectedGroupPosition.MIDDLE,
-                        trailing = {
-                            RevBackupSwitch(
-                                checked = config.extendScheduleDataSyncTimeout,
-                                onCheckedChange = { v -> onUpdateConfig { it.copy(extendScheduleDataSyncTimeout = v) } }
-                            )
-                        }
+                        toggleChecked = config.extendScheduleDataSyncTimeout,
+                        onToggleChange = { v -> onUpdateConfig { it.copy(extendScheduleDataSyncTimeout = v) } }
                     )
                     ConnectedGroupItem(
                         title = "Delete GMS files of apps",
-                        subtitle = if (isRooted) "Fix restored app notifications" else "Fix restored app notifications (requires Root)",
+                        subtitle = if (isRooted) "Fix restored app notifications by clearing stale GMS push tokens" else "Requires Root · Fix restored app notifications",
                         icon = Icons.Rounded.NotificationsOff,
                         iconBg = vault.dangerContainer,
                         iconTint = vault.onDangerContainer,
                         position = ConnectedGroupPosition.MIDDLE,
+                        enabled = isRooted,
                         onClick = { showGmsPickerSheet = true },
                         modifier = Modifier.testTag("labs_delete_gms")
                     )
@@ -294,15 +279,15 @@ fun LabsToolsScreen(
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Text(
-                        text = "Portable settings",
+                        text = "Unencrypted JSON transfer",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                         color = cs.primary,
                         modifier = Modifier.padding(start = 6.dp, bottom = 4.dp)
                     )
                     ConnectedGroupItem(
-                        title = "Export settings as JSON",
-                        subtitle = "Share a portable backup of RevBackup settings, labels & schedules",
+                        title = "Export settings as plain JSON",
+                        subtitle = "Unencrypted JSON for inspection or migration (use Settings → Back up & restore settings for encrypted backups)",
                         icon = Icons.Rounded.UploadFile,
                         iconBg = cs.primaryContainer,
                         iconTint = cs.onPrimaryContainer,

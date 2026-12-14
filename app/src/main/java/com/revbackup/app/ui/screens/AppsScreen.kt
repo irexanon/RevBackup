@@ -125,6 +125,82 @@ fun AppsScreen(
     var overflowExpanded by remember { mutableStateOf(false) }
     var showFilterSheet by remember { mutableStateOf(false) }
     var editingTagsForApp by remember { mutableStateOf<AppEntry?>(null) }
+    var pendingSwipeChoice by remember { mutableStateOf<Pair<AppEntry, List<AppSwipeAction>>?>(null) }
+    val activeLeftSwipes = remember(leftSwipeActions) {
+        leftSwipeActions.filter { it != AppSwipeAction.NONE }.distinct()
+    }
+    val activeRightSwipes = remember(rightSwipeActions) {
+        rightSwipeActions.filter { it != AppSwipeAction.NONE }.distinct()
+    }
+    fun executeSwipeAction(target: AppEntry, action: AppSwipeAction) {
+        when (action) {
+            AppSwipeAction.BACKUP -> onQuickSwipeBackup(target)
+            AppSwipeAction.RESTORE -> onInspectApp(target)
+            AppSwipeAction.LABELS -> editingTagsForApp = target
+            AppSwipeAction.FAVORITE -> {
+                val cur = appTags[target.packageName].orEmpty().toMutableList()
+                if (cur.any { it.equals("Favorites", true) }) {
+                    cur.removeAll { it.equals("Favorites", true) }
+                } else {
+                    cur.add("Favorites")
+                }
+                onSetAppTags(target.packageName, cur.joinToString(", "))
+            }
+            AppSwipeAction.LAUNCH -> {
+                val launchIntent = runCatching {
+                    appContext.packageManager.getLaunchIntentForPackage(target.packageName)
+                }.getOrNull()
+                if (launchIntent != null) {
+                    runCatching { appContext.startActivity(launchIntent) }
+                } else {
+                    onInspectApp(target)
+                }
+            }
+            AppSwipeAction.ENABLE_DISABLE -> {
+                onManageAppProcess(target.packageName, if (target.isEnabled) "freeze" else "unfreeze")
+            }
+            AppSwipeAction.FORCE_STOP -> onManageAppProcess(target.packageName, "force_stop")
+            AppSwipeAction.CLEAR_DATA -> onManageAppProcess(target.packageName, "clear_data")
+            AppSwipeAction.UNINSTALL -> {
+                runCatching {
+                    val i = android.content.Intent(
+                        android.content.Intent.ACTION_DELETE,
+                        android.net.Uri.parse("package:${target.packageName}")
+                    ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    appContext.startActivity(i)
+                }
+            }
+            AppSwipeAction.PLAY_STORE -> {
+                runCatching {
+                    val i = android.content.Intent(
+                        android.content.Intent.ACTION_VIEW,
+                        android.net.Uri.parse("market://details?id=${target.packageName}")
+                    ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    appContext.startActivity(i)
+                }.onFailure {
+                    runCatching {
+                        val web = android.content.Intent(
+                            android.content.Intent.ACTION_VIEW,
+                            android.net.Uri.parse("https://play.google.com/store/apps/details?id=${target.packageName}")
+                        ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        appContext.startActivity(web)
+                    }
+                }
+            }
+            AppSwipeAction.APP_INFO -> {
+                runCatching {
+                    val i = android.content.Intent(
+                        android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.parse("package:${target.packageName}")
+                    ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    appContext.startActivity(i)
+                }
+            }
+            AppSwipeAction.SHARE_APK -> onShareAppApk(target.packageName)
+            AppSwipeAction.DETAILS -> onInspectApp(target)
+            AppSwipeAction.NONE -> Unit
+        }
+    }
     var explicitSelectMode by remember(state.screenMode) { mutableStateOf(false) }
 
     val apkBundlePicker = rememberLauncherForActivityResult(
@@ -694,86 +770,23 @@ fun AppsScreen(
                                 key = { _, it -> "${it.userId}:${it.packageName}" },
                                 contentType = { _, _ -> "stitch_app_row" }
                             ) { index, app ->
-                                val primaryLeftSwipe = leftSwipeActions.firstOrNull { it != AppSwipeAction.NONE } ?: AppSwipeAction.NONE
-                                val primaryRightSwipe = rightSwipeActions.firstOrNull { it != AppSwipeAction.NONE } ?: AppSwipeAction.NONE
-                                fun runSwipeAction(action: AppSwipeAction) {
-                                    when (action) {
-                                        AppSwipeAction.BACKUP -> onQuickSwipeBackup(app)
-                                        AppSwipeAction.RESTORE -> onInspectApp(app)
-                                        AppSwipeAction.LABELS -> editingTagsForApp = app
-                                        AppSwipeAction.FAVORITE -> {
-                                            val cur = appTags[app.packageName].orEmpty().toMutableList()
-                                            if (cur.any { it.equals("Favorites", true) }) {
-                                                cur.removeAll { it.equals("Favorites", true) }
-                                            } else {
-                                                cur.add("Favorites")
-                                            }
-                                            onSetAppTags(app.packageName, cur.joinToString(", "))
-                                        }
-                                        AppSwipeAction.LAUNCH -> {
-                                            val launchIntent = runCatching {
-                                                appContext.packageManager.getLaunchIntentForPackage(app.packageName)
-                                            }.getOrNull()
-                                            if (launchIntent != null) {
-                                                runCatching { appContext.startActivity(launchIntent) }
-                                            } else {
-                                                onInspectApp(app)
-                                            }
-                                        }
-                                        AppSwipeAction.ENABLE_DISABLE -> {
-                                            onManageAppProcess(app.packageName, if (app.isEnabled) "freeze" else "unfreeze")
-                                        }
-                                        AppSwipeAction.FORCE_STOP -> onManageAppProcess(app.packageName, "force_stop")
-                                        AppSwipeAction.CLEAR_DATA -> onManageAppProcess(app.packageName, "clear_data")
-                                        AppSwipeAction.UNINSTALL -> {
-                                            runCatching {
-                                                val i = android.content.Intent(
-                                                    android.content.Intent.ACTION_DELETE,
-                                                    android.net.Uri.parse("package:${app.packageName}")
-                                                ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                appContext.startActivity(i)
-                                            }
-                                        }
-                                        AppSwipeAction.PLAY_STORE -> {
-                                            runCatching {
-                                                val i = android.content.Intent(
-                                                    android.content.Intent.ACTION_VIEW,
-                                                    android.net.Uri.parse("market://details?id=${app.packageName}")
-                                                ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                appContext.startActivity(i)
-                                            }.onFailure {
-                                                runCatching {
-                                                    val web = android.content.Intent(
-                                                        android.content.Intent.ACTION_VIEW,
-                                                        android.net.Uri.parse("https://play.google.com/store/apps/details?id=${app.packageName}")
-                                                    ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                    appContext.startActivity(web)
-                                                }
-                                            }
-                                        }
-                                        AppSwipeAction.APP_INFO -> {
-                                            runCatching {
-                                                val i = android.content.Intent(
-                                                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                                    android.net.Uri.parse("package:${app.packageName}")
-                                                ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                appContext.startActivity(i)
-                                            }
-                                        }
-                                        AppSwipeAction.SHARE_APK -> onShareAppApk(app.packageName)
-                                        AppSwipeAction.DETAILS -> onInspectApp(app)
-                                        AppSwipeAction.NONE -> Unit
-                                    }
-                                }
                                 val swipeState = rememberSwipeToDismissBoxState(
                                     confirmValueChange = { value ->
                                         when (value) {
                                             SwipeToDismissBoxValue.StartToEnd -> {
-                                                if (primaryRightSwipe != AppSwipeAction.NONE) runSwipeAction(primaryRightSwipe)
+                                                if (activeRightSwipes.size == 1) {
+                                                    executeSwipeAction(app, activeRightSwipes.first())
+                                                } else if (activeRightSwipes.size > 1) {
+                                                    pendingSwipeChoice = app to activeRightSwipes
+                                                }
                                                 false
                                             }
                                             SwipeToDismissBoxValue.EndToStart -> {
-                                                if (primaryLeftSwipe != AppSwipeAction.NONE) runSwipeAction(primaryLeftSwipe)
+                                                if (activeLeftSwipes.size == 1) {
+                                                    executeSwipeAction(app, activeLeftSwipes.first())
+                                                } else if (activeLeftSwipes.size > 1) {
+                                                    pendingSwipeChoice = app to activeLeftSwipes
+                                                }
                                                 false
                                             }
                                             SwipeToDismissBoxValue.Settled -> false
@@ -800,25 +813,47 @@ fun AppsScreen(
 
                                 SwipeToDismissBox(
                                     state = swipeState,
-                                    enableDismissFromStartToEnd = !inSelectionMode && primaryRightSwipe != AppSwipeAction.NONE,
-                                    enableDismissFromEndToStart = !inSelectionMode && primaryLeftSwipe != AppSwipeAction.NONE,
+                                    enableDismissFromStartToEnd = !inSelectionMode && activeRightSwipes.isNotEmpty(),
+                                    enableDismissFromEndToStart = !inSelectionMode && activeLeftSwipes.isNotEmpty(),
                                     backgroundContent = {
                                         val isStart = swipeState.dismissDirection == SwipeToDismissBoxValue.StartToEnd
-                                        val activeAct = if (isStart) primaryRightSwipe else primaryLeftSwipe
+                                        val acts = if (isStart) activeRightSwipes else activeLeftSwipes
+                                        val fg = if (isStart) cs.onPrimaryContainer else cs.onSecondaryContainer
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxSize()
                                                 .clip(segShape)
                                                 .background(if (isStart) cs.primaryContainer else cs.secondaryContainer)
-                                                .padding(horizontal = 20.dp),
+                                                .padding(horizontal = 18.dp),
                                             contentAlignment = if (isStart) Alignment.CenterStart else Alignment.CenterEnd
                                         ) {
-                                            Text(
-                                                text = activeAct.label,
-                                                style = MaterialTheme.typography.labelLarge,
-                                                fontWeight = FontWeight.Bold,
-                                                color = if (isStart) cs.onPrimaryContainer else cs.onSecondaryContainer
-                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                acts.forEachIndexed { actIdx, act ->
+                                                    if (actIdx > 0) {
+                                                        Text("·", color = fg.copy(alpha = 0.6f), fontWeight = FontWeight.Bold)
+                                                    }
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = swipeActionIcon(act),
+                                                            contentDescription = null,
+                                                            tint = fg,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                        Text(
+                                                            text = act.label,
+                                                            style = MaterialTheme.typography.labelLarge,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = fg
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 ) {
@@ -1373,6 +1408,62 @@ fun AppsScreen(
                 onStartBatchBackup(template)
             },
             onDismiss = { showBatchBackupSheet = false }
+        )
+    }
+
+    pendingSwipeChoice?.let { (targetApp, actions) ->
+        AlertDialog(
+            onDismissRequest = { pendingSwipeChoice = null },
+            title = {
+                Text(
+                    text = targetApp.label,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    actions.forEachIndexed { idx, act ->
+                        val isPrimary = idx == 0
+                        if (isPrimary) {
+                            Button(
+                                onClick = {
+                                    pendingSwipeChoice = null
+                                    executeSwipeAction(targetApp, act)
+                                },
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("swipe_choice_primary_${act.name}")
+                            ) {
+                                Icon(swipeActionIcon(act), contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(act.label, fontWeight = FontWeight.SemiBold)
+                            }
+                        } else {
+                            FilledTonalButton(
+                                onClick = {
+                                    pendingSwipeChoice = null
+                                    executeSwipeAction(targetApp, act)
+                                },
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("swipe_choice_secondary_${act.name}")
+                            ) {
+                                Icon(swipeActionIcon(act), contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(act.label, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { pendingSwipeChoice = null }) { Text("Cancel") }
+            }
         )
     }
 

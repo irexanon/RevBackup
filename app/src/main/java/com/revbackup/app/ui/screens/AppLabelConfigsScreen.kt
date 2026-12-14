@@ -57,7 +57,7 @@ fun AppLabelConfigsScreen(
     }
 
     Scaffold(
-        containerColor = cs.surface,
+        containerColor = cs.background,
         topBar = {
             SubScreenTopBar(
                 title = "Label backup rules",

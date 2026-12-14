@@ -23,6 +23,7 @@ import java.util.concurrent.ConcurrentHashMap
  */
 internal class RevOperationTracker(
     private val env: EngineEnvironment,
+    private val isExtraLoggingEnabled: () -> Boolean = { false },
     private val onDiagnosticLog: (suspend (level: String, category: String, tag: String, message: String, detail: String) -> Unit)? = null
 ) {
     val scope = CoroutineScope(
@@ -110,10 +111,12 @@ internal class RevOperationTracker(
             (listOf(progress) + filtered).take(20)
         }
 
-        if (isTerminalOrInitial && onDiagnosticLog != null) {
+        val verboseLog = !isTerminalOrInitial && isExtraLoggingEnabled()
+        if ((isTerminalOrInitial || verboseLog) && onDiagnosticLog != null) {
             val level = when {
                 progress.done && !progress.ok -> "ERROR"
                 progress.done && progress.errorMessage.isNotBlank() -> "WARN"
+                verboseLog -> "DEBUG"
                 else -> "INFO"
             }
             val msg = buildString {

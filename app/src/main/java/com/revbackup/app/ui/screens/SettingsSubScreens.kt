@@ -73,7 +73,7 @@ fun StorageLocationScreen(
     val usedFraction = ((effectiveTotal - freeBytes).coerceAtLeast(0L).toFloat() / effectiveTotal.toFloat()).coerceIn(0f, 1f)
 
     Scaffold(
-        containerColor = cs.surface,
+        containerColor = cs.background,
         topBar = {
             SubScreenTopBar(
                 title = "Backup folder",
@@ -714,7 +714,8 @@ fun ActivityLogScreen(
     onBack: () -> Unit,
     onExport: () -> Unit,
     onPrune: () -> Unit,
-    onClearLogs: () -> Unit = {}
+    onClearLogs: () -> Unit = {},
+    onOpenDiagnosticLogs: (() -> Unit)? = null
 ) {
     BackHandler(onBack = onBack)
     val cs = MaterialTheme.colorScheme
@@ -760,10 +761,21 @@ fun ActivityLogScreen(
         containerColor = cs.background,
         topBar = {
             SubScreenTopBar(
-                title = "Activity History",
+                title = "RevLogger",
                 subtitle = "${logs.size} recorded events",
                 onBack = onBack,
                 actions = {
+                    if (onOpenDiagnosticLogs != null) {
+                        IconButton(
+                            onClick = onOpenDiagnosticLogs,
+                            modifier = Modifier.testTag("revlogger_open_slog_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Terminal,
+                                contentDescription = "Open SLog & TaskErrors console"
+                            )
+                        }
+                    }
                     Surface(
                         onClick = onExport,
                         shape = CircleShape,
