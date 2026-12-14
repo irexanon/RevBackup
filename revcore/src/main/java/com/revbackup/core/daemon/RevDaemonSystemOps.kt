@@ -23,11 +23,20 @@ internal object RevDaemonSystemOps {
         "version", "lsd", "lsjson", "lsf", "copy", "copyto", "sync", "mkdir", "deletefile", "purge", "about", "check"
     )
 
-    fun runFixedProcess(argv: List<String>, timeoutSec: Int = 20): Pair<Int, String> {
+    fun runFixedProcess(argv: List<String>, timeoutSec: Int = 20): Pair<Int, String> =
+        runFixedProcessWithEnv(argv, emptyMap(), timeoutSec)
+
+    fun runFixedProcessWithEnv(
+        argv: List<String>,
+        extraEnv: Map<String, String>,
+        timeoutSec: Int = 20
+    ): Pair<Int, String> {
         return runCatching {
-            val proc = ProcessBuilder(argv)
-                .redirectErrorStream(true)
-                .start()
+            val pb = ProcessBuilder(argv).redirectErrorStream(true)
+            if (extraEnv.isNotEmpty()) {
+                pb.environment().putAll(extraEnv)
+            }
+            val proc = pb.start()
             val out = proc.inputStream.bufferedReader().readText()
             val finished = proc.waitFor(timeoutSec.coerceIn(2, 600).toLong(), TimeUnit.SECONDS)
             if (!finished) {
@@ -456,7 +465,12 @@ internal object RevDaemonSystemOps {
         }
         val bin = listOf(
             "/data/adb/revbackup/bin/rclone",
+            "/data/adb/ksu/bin/rclone",
+            "/data/adb/ap/bin/rclone",
+            "/data/adb/magisk/rclone",
             "/data/adb/modules/rclone/system/bin/rclone",
+            "/data/data/com.termux/files/usr/bin/rclone",
+            "/data/local/tmp/revbackup/bin/rclone",
             "/system/bin/rclone",
             "/system/xbin/rclone"
         ).firstOrNull { File(it).canExecute() } ?: "rclone"
@@ -469,7 +483,12 @@ internal object RevDaemonSystemOps {
             }
             addAll(args)
         }
-        val (code, out) = runFixedProcess(argv, timeoutSec.coerceIn(5, 600))
+        val rcloneHome = File("/data/adb/revbackup").apply { runCatching { mkdirs() } }.absolutePath
+        val env = mapOf(
+            "SSL_CERT_DIR" to "/system/etc/security/cacerts",
+            "HOME" to rcloneHome
+        )
+        val (code, out) = runFixedProcessWithEnv(argv, env, timeoutSec.coerceIn(5, 600))
         return JSONObject().put("exitCode", code).put("output", out)
     }
 

@@ -7,6 +7,7 @@ import android.net.Uri
 import com.revbackup.core.api.RevCloudFacade
 import com.revbackup.core.api.RevError
 import com.revbackup.core.api.RevResult
+import com.revbackup.core.cloud.RevRcloneInstaller
 import com.revbackup.core.cloud.SwiftBackupImporter
 import com.revbackup.core.cloud.TelegramCloudClient
 import com.revbackup.core.cloud.WebDavCloudClient
@@ -105,7 +106,7 @@ internal class RevCloudCoordinator(
             "rclone" -> {
                 val hasRclone = systemManager.rootPhoneAndRclone.findRcloneBinary(isRooted) != null
                 if (!hasRclone) {
-                    "Saved '${dest.name}' — install rclone binary in /data/adb/ksu/bin or Termux to test live sync."
+                    "Saved '${dest.name}' — tap Install rclone in Cloud settings to sync."
                 } else {
                     systemManager.rootPhoneAndRclone.testRcloneRemote(dest.pathOrRemote, isRooted).fold(
                         onSuccess = { it },
@@ -163,23 +164,93 @@ internal class RevCloudCoordinator(
     }
 
     override suspend fun startRcloneOAuth(backend: String): RevResult<String> =
-        RevResult.Err(RevError.OperationFailed("Interactive rclone OAuth requires external rclone CLI; use WebDAV or Cloud Folder (SAF) for built-in sync."))
+        systemManager.rootPhoneAndRclone.startOAuth(backend, isRooted).fold(
+            onSuccess = { RevResult.Ok(it) },
+            onFailure = { RevResult.Err(RevError.OperationFailed(it.message ?: "rclone sign-in failed")) }
+        )
 
-    override suspend fun pollRcloneOAuth(): RevResult<Pair<Boolean, String>> = RevResult.Ok(false to "")
+    override suspend fun pollRcloneOAuth(): RevResult<Pair<Boolean, String>> =
+        systemManager.rootPhoneAndRclone.pollOAuth().fold(
+            onSuccess = { RevResult.Ok(it) },
+            onFailure = { RevResult.Err(RevError.OperationFailed(it.message ?: "rclone OAuth failed")) }
+        )
 
-    override suspend fun cancelRcloneOAuth(): RevResult<Boolean> = RevResult.Ok(true)
+    override suspend fun cancelRcloneOAuth(): RevResult<Boolean> {
+        systemManager.rootPhoneAndRclone.cancelOAuth()
+        return RevResult.Ok(true)
+    }
 
     override fun fetchCloudBinaries() {
-        tracker.emitMessage("RevBackup uses built-in WebDAV, SAF Cloud & Telegram Bot API directly—no external binaries needed.")
+        tracker.scope.launch {
+            installRcloneBinary()
+        }
+    }
+
+    override suspend fun installRcloneBinary(): RevResult<String> {
+        val opid = "rclone-install-${UUID.randomUUID().toString().take(8)}"
+        val title = "Install rclone Cloud Engine"
+        tracker.upsertOp(
+            OperationProgress(opid = opid, title = title, type = "cloud-install", percent = 5, phase = "starting")
+        )
+        tracker.notifyForegroundStart(title)
+        val res = RevRcloneInstaller.install(store.context, isRooted) { pct, msg ->
+            tracker.upsertOp(
+                OperationProgress(opid = opid, title = title, type = "cloud-install", percent = pct, phase = msg)
+            )
+        }
+        val out = res.fold(
+            onSuccess = { outcome ->
+                val summary = if (outcome.executableVerified) {
+                    "${outcome.versionLine} ready!"
+                } else {
+                    "rclone binary installed (${outcome.archLabel}). Note: direct execution requires Root or Termux on strict SELinux devices."
+                }
+                tracker.upsertOp(
+                    OperationProgress(
+                        opid = opid,
+                        title = title,
+                        type = "cloud-install",
+                        percent = 100,
+                        phase = "installed",
+                        done = true,
+                        ok = true,
+                        summaryDetail = summary
+                    )
+                )
+                tracker.emitMessage(summary)
+                onRefreshVault()
+                RevResult.Ok(summary)
+            },
+            onFailure = { err ->
+                val msg = "rclone install failed: ${err.message ?: "Network or extraction error"}"
+                tracker.upsertOp(
+                    OperationProgress(
+                        opid = opid,
+                        title = title,
+                        type = "cloud-install",
+                        percent = 100,
+                        phase = "failed",
+                        done = true,
+                        ok = false,
+                        errorMessage = msg
+                    )
+                )
+                tracker.emitMessage(msg)
+                RevResult.Err(RevError.OperationFailed(msg))
+            }
+        )
+        tracker.notifyForegroundStopIfIdle()
+        return out
     }
 
     override suspend fun installGdriveCompanion(): RevResult<String> =
-        RevResult.Ok("Use Cloud Folder (SAF) with the Google Drive document provider for direct Drive folder sync.")
+        RevResult.Ok("Use Google Drive (rclone OAuth) or Synced Folder (SAF) to connect Google Drive.")
 
     override suspend fun loadCloudBinaryStatus(): RevResult<CloudBinaryStatus> = RevResult.catching {
         val tools = RootShell.discoverTools(isRooted)
+        val rcloneFound = systemManager.rootPhoneAndRclone.findRcloneBinary(isRooted) != null
         CloudBinaryStatus(
-            rcloneAvailable = tools.any { it.name == "rclone" && it.available },
+            rcloneAvailable = rcloneFound,
             resticAvailable = tools.any { it.name == "restic" && it.available },
             companionInstalled = false,
             companionBundled = false,

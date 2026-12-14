@@ -47,7 +47,7 @@ fun CloudScreen(
     onCreateDirectory: (String) -> Unit = {},
     onTestDestination: (String) -> Unit,
     onDeleteDestination: (String) -> Unit,
-    onAddRcloneRemote: (String, String, Map<String, String>) -> Unit,
+    onAddRcloneRemote: (String, String, Map<String, String>, String) -> Unit,
     onDeleteRcloneRemote: (String) -> Unit,
     onStartOAuth: (String) -> Unit,
     onPollOAuth: () -> Unit,

@@ -262,7 +262,7 @@ internal fun CloudScreenDialogs(
     onOpenTelegram: () -> Unit,
     onAddDestination: (DestinationConfig, String) -> Unit,
     onDeleteDestination: (String) -> Unit,
-    onAddRcloneRemote: (String, String, Map<String, String>) -> Unit,
+    onAddRcloneRemote: (String, String, Map<String, String>, String) -> Unit,
     onDeleteRcloneRemote: (String) -> Unit,
     onStartOAuth: (String) -> Unit,
     onPollOAuth: () -> Unit,
@@ -276,6 +276,7 @@ internal fun CloudScreenDialogs(
         CloudProviderGallerySheet(
             isRooted = isRooted,
             binaryStatus = state.binaryStatus,
+            isInstallingRclone = state.isInstallingRclone,
             onFetchCloudBinaries = onFetchCloudBinaries,
             onSelectProvider = { option ->
                 onDismissProviderGallery()
@@ -294,6 +295,8 @@ internal fun CloudScreenDialogs(
             CloudProviderFlow.GDRIVE -> GoogleDriveSetupSheet(
                 isRooted = isRooted,
                 binaryStatus = state.binaryStatus,
+                isInstallingRclone = state.isInstallingRclone,
+                onFetchCloudBinaries = onFetchCloudBinaries,
                 onInstallCompanion = onInstallGdriveCompanion,
                 onAddCompanionDest = { folderName ->
                     onAddDestination(
@@ -324,14 +327,15 @@ internal fun CloudScreenDialogs(
                 option = option,
                 isRooted = isRooted,
                 rcloneAvailable = state.binaryStatus.rcloneAvailable,
+                isInstallingRclone = state.isInstallingRclone,
                 oauthPendingUrl = state.oauthPendingUrl,
                 oauthToken = state.oauthTokenResult,
                 onFetchCloudBinaries = onFetchCloudBinaries,
                 onStartOAuth = onStartOAuth,
                 onPollOAuth = onPollOAuth,
                 onCancelOAuth = onCancelOAuth,
-                onConnect = { remoteName, backend, params ->
-                    onAddRcloneRemote(remoteName, backend, params)
+                onConnect = { remoteName, backend, params, folderPath ->
+                    onAddRcloneRemote(remoteName, backend, params, folderPath)
                     onSetActiveProviderSetup(null)
                 },
                 onDismiss = { onSetActiveProviderSetup(null) }

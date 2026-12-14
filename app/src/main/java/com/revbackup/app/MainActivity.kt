@@ -960,6 +960,7 @@ private fun RevBackupAppShell(
                             config = automateState.config,
                             mountsCount = systemState.sysMounts.size,
                             binaryStatus = cloudState.binaryStatus,
+                            isInstallingRclone = cloudState.isInstallingRclone,
                             verifierHealth = automateState.verifierHealth,
                             onBack = { popSub() },
                             onOpenSysMount = { navigate(ActiveSubScreen.SYS_MOUNT) },

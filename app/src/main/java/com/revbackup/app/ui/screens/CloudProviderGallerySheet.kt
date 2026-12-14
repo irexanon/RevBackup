@@ -1,6 +1,5 @@
 package com.revbackup.app.ui.screens
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
@@ -12,9 +11,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.revbackup.core.model.*
 import com.revbackup.app.ui.components.*
@@ -25,6 +23,7 @@ import com.revbackup.app.ui.theme.LocalVaultColors
 internal fun CloudProviderGallerySheet(
     isRooted: Boolean,
     binaryStatus: CloudBinaryStatus,
+    isInstallingRclone: Boolean = false,
     onFetchCloudBinaries: () -> Unit,
     onSelectProvider: (CloudProviderOption) -> Unit,
     onDismiss: () -> Unit
@@ -32,7 +31,6 @@ internal fun CloudProviderGallerySheet(
     val cs = MaterialTheme.colorScheme
     val vault = LocalVaultColors.current
     var search by remember { mutableStateOf("") }
-    var showRcloneOptions by remember { mutableStateOf(binaryStatus.rcloneAvailable) }
 
     fun filterList(list: List<CloudProviderOption>): List<CloudProviderOption> {
         if (search.isBlank()) return list
@@ -43,13 +41,9 @@ internal fun CloudProviderGallerySheet(
         }
     }
 
-    val builtIn = remember(search) { filterList(privateCloudProviders) }
-    val servers = remember(search) {
-        filterList(proNasProviders.filter { it.flow == CloudProviderFlow.SERVER_NAS })
-    }
-    val cliProviders = remember(search) {
-        filterList(popularCloudProviders + proNasProviders.filter { it.flow != CloudProviderFlow.SERVER_NAS })
-    }
+    val popular = remember(search) { filterList(popularCloudProviders) }
+    val priv = remember(search) { filterList(privateCloudProviders) }
+    val pro = remember(search) { filterList(proNasProviders) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -62,17 +56,17 @@ internal fun CloudProviderGallerySheet(
                 .heightIn(max = 680.dp)
                 .padding(horizontal = 16.dp),
             contentPadding = PaddingValues(top = 4.dp, bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = "Add cloud storage",
+                        text = "Add cloud drive",
                         style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                         color = cs.onSurface
                     )
                     Text(
-                        text = "Choose a cloud service or folder to sync your backups",
+                        text = "Connect Google Drive, Dropbox, OneDrive, Nextcloud, NAS, or Telegram",
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant
                     )
@@ -83,7 +77,7 @@ internal fun CloudProviderGallerySheet(
                 OutlinedTextField(
                     value = search,
                     onValueChange = { search = it },
-                    placeholder = { Text("Search services…", maxLines = 1) },
+                    placeholder = { Text("Search cloud drives…", maxLines = 1) },
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                     trailingIcon = {
                         if (search.isNotBlank()) {
@@ -98,88 +92,104 @@ internal fun CloudProviderGallerySheet(
                 )
             }
 
-            if (builtIn.isNotEmpty()) {
+            if (!binaryStatus.rcloneAvailable) {
                 item {
-                    ProviderGallerySection(
-                        title = "Ready to connect (Built-in)",
-                        items = builtIn,
-                        onSelectProvider = onSelectProvider
-                    )
-                }
-            }
-
-            if (servers.isNotEmpty()) {
-                item {
-                    ProviderGallerySection(
-                        title = "Self-hosted & NAS",
-                        items = servers,
-                        onSelectProvider = onSelectProvider
-                    )
-                }
-            }
-
-            if (cliProviders.isNotEmpty()) {
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Surface(
-                            onClick = { showRcloneOptions = !showRcloneOptions },
-                            shape = RoundedCornerShape(18.dp),
-                            color = cs.surfaceContainer,
-                            modifier = Modifier.fillMaxWidth()
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = vault.warningContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Hub,
-                                    contentDescription = null,
-                                    tint = cs.onSurfaceVariant
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "rclone engine not installed",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = vault.onWarningContainer
                                 )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Advanced rclone remotes",
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = cs.onSurface
-                                    )
-                                    Text(
-                                        text = if (binaryStatus.rcloneAvailable) {
-                                            "rclone CLI detected — Dropbox, OneDrive, S3 & more available"
-                                        } else {
-                                            "Optional: requires rclone installed on your device (e.g. Termux)"
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = cs.onSurfaceVariant
-                                    )
-                                }
-                                Icon(
-                                    imageVector = if (showRcloneOptions) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                    contentDescription = null,
-                                    tint = cs.onSurfaceVariant
+                                Text(
+                                    text = "Install official rclone once for Dropbox, OneDrive, MEGA, Google Drive OAuth & S3.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = vault.onWarningContainer.copy(alpha = 0.85f)
                                 )
                             }
-                        }
-
-                        if (showRcloneOptions) {
-                            ProviderGallerySection(
-                                title = "rclone CLI providers",
-                                items = cliProviders,
-                                onSelectProvider = onSelectProvider
-                            )
+                            Spacer(Modifier.width(10.dp))
+                            Button(
+                                onClick = onFetchCloudBinaries,
+                                enabled = !isInstallingRclone,
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = vault.onWarningContainer,
+                                    contentColor = vault.warningContainer
+                                ),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                                modifier = Modifier.testTag("gallery_install_rclone_button")
+                            ) {
+                                if (isInstallingRclone) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = vault.warningContainer
+                                    )
+                                } else {
+                                    Text("Install", fontWeight = FontWeight.SemiBold)
+                                }
+                            }
                         }
                     }
                 }
+            } else {
+                item {
+                    StatusPill(
+                        text = "rclone engine ready — OAuth & S3 drives active",
+                        icon = Icons.Rounded.CheckCircle,
+                        color = vault.onVerifiedContainer,
+                        containerColor = vault.verifiedContainer
+                    )
+                }
             }
 
-            if (builtIn.isEmpty() && servers.isEmpty() && cliProviders.isEmpty()) {
+            if (popular.isNotEmpty()) {
+                item {
+                    ProviderGallerySection(
+                        title = "Popular cloud drives",
+                        items = popular,
+                        onSelectProvider = onSelectProvider
+                    )
+                }
+            }
+
+            if (priv.isNotEmpty()) {
+                item {
+                    ProviderGallerySection(
+                        title = "Private & built-in",
+                        items = priv,
+                        onSelectProvider = onSelectProvider
+                    )
+                }
+            }
+
+            if (pro.isNotEmpty()) {
+                item {
+                    ProviderGallerySection(
+                        title = "Home NAS, S3 buckets & custom",
+                        items = pro,
+                        onSelectProvider = onSelectProvider
+                    )
+                }
+            }
+
+            if (popular.isEmpty() && priv.isEmpty() && pro.isEmpty()) {
                 item {
                     EmptyVaultState(
                         icon = Icons.Rounded.SearchOff,
                         title = "No matching provider",
-                        subtitle = "Try WebDAV, Nextcloud, Telegram, Google Drive, or SFTP."
+                        subtitle = "Try Google Drive, Dropbox, OneDrive, WebDAV, Nextcloud, Telegram, or SFTP."
                     )
                 }
             }

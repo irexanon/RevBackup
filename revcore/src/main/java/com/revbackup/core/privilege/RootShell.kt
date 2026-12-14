@@ -29,10 +29,12 @@ object RootShell {
     }
     private val candidateBinDirs: List<String>
         get() = listOf(
+            "/data/adb/revbackup/bin",
             "/data/data/com.termux/files/usr/bin",
             "/data/adb/ksu/bin",
             "/data/adb/ap/bin",
             "/data/adb/magisk",
+            "/data/local/tmp/revbackup/bin",
             "/system/bin",
             "/system/xbin",
             "/vendor/bin",

@@ -1013,6 +1013,7 @@ fun AdvancedSettingsScreen(
     config: AppEngineConfig,
     mountsCount: Int,
     binaryStatus: CloudBinaryStatus,
+    isInstallingRclone: Boolean = false,
     verifierHealth: VerifierHealth?,
     onBack: () -> Unit,
     onOpenSysMount: () -> Unit,
@@ -1131,6 +1132,7 @@ fun AdvancedSettingsScreen(
                     )
                     CloudEnginesCard(
                         status = binaryStatus,
+                        isInstallingRclone = isInstallingRclone,
                         onFetchCloudBinaries = onFetchCloudBinaries,
                         onInstallGdriveCompanion = onInstallGdriveCompanion
                     )

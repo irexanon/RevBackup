@@ -1,5 +1,7 @@
 package com.revbackup.app.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
@@ -11,6 +13,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -23,6 +26,8 @@ import com.revbackup.app.ui.theme.LocalVaultColors
 internal fun GoogleDriveSetupSheet(
     isRooted: Boolean,
     binaryStatus: CloudBinaryStatus,
+    isInstallingRclone: Boolean = false,
+    onFetchCloudBinaries: () -> Unit = {},
     onInstallCompanion: () -> Unit,
     onAddCompanionDest: (String) -> Unit,
     onUseRcloneOAuth: () -> Unit,
@@ -41,7 +46,7 @@ internal fun GoogleDriveSetupSheet(
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -61,7 +66,7 @@ internal fun GoogleDriveSetupSheet(
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                     )
                     Text(
-                        text = "Sync backups using a synced folder on your phone",
+                        text = "Sign in with Google Drive OAuth or pick a synced Drive folder",
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant
                     )
@@ -73,54 +78,79 @@ internal fun GoogleDriveSetupSheet(
                 shape = RoundedCornerShape(22.dp),
                 contentPadding = PaddingValues(18.dp)
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Synced Folder (Recommended)",
+                            text = "Google Drive Sign-In (rclone)",
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                         )
                         StatusPill(
-                            text = "Built-in",
-                            color = vault.onVerifiedContainer,
-                            containerColor = vault.verifiedContainer
+                            text = if (binaryStatus.rcloneAvailable) "Ready" else "Install needed",
+                            color = if (binaryStatus.rcloneAvailable) vault.onVerifiedContainer else vault.onWarningContainer,
+                            containerColor = if (binaryStatus.rcloneAvailable) vault.verifiedContainer else vault.warningContainer
                         )
                     }
                     Text(
-                        text = "Pick your Google Drive, DriveSync, FolderSync, or Syncthing folder directly. Works smoothly on every phone with zero extra logins.",
+                        text = "Direct cloud upload & restore with your Google account using rclone OAuth.",
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant
                     )
-                    Button(
-                        onClick = onUseSafFolder,
-                        shape = CircleShape,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .testTag("gdrive_pick_folder_button")
-                    ) {
-                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Choose synced folder", fontWeight = FontWeight.SemiBold)
+                    if (binaryStatus.rcloneAvailable) {
+                        Button(
+                            onClick = onUseRcloneOAuth,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("gdrive_rclone_oauth_button")
+                        ) {
+                            Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Continue with Google Drive", fontWeight = FontWeight.SemiBold)
+                        }
+                    } else {
+                        Button(
+                            onClick = onFetchCloudBinaries,
+                            enabled = !isInstallingRclone,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("gdrive_install_rclone_button")
+                        ) {
+                            if (isInstallingRclone) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = cs.onPrimary
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("Installing rclone…", fontWeight = FontWeight.SemiBold)
+                            } else {
+                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Install rclone to sign in", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
                     }
                 }
             }
 
-            if (binaryStatus.rcloneAvailable) {
-                ConnectedGroupItem(
-                    title = "Advanced: Connect with rclone CLI",
-                    subtitle = "Use your device's installed rclone binary with an OAuth token",
-                    icon = Icons.Rounded.Terminal,
-                    iconBg = cs.secondaryContainer,
-                    iconTint = cs.onSecondaryContainer,
-                    position = ConnectedGroupPosition.SINGLE,
-                    trailing = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null) },
-                    onClick = onUseRcloneOAuth
-                )
-            }
+            ConnectedGroupItem(
+                title = "Synced Folder (Built-in)",
+                subtitle = "Pick a local DriveSync, FolderSync, or Syncthing folder with zero login",
+                icon = Icons.Rounded.FolderOpen,
+                iconBg = cs.secondaryContainer,
+                iconTint = cs.onSecondaryContainer,
+                position = ConnectedGroupPosition.SINGLE,
+                trailing = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null) },
+                onClick = onUseSafFolder,
+                modifier = Modifier.testTag("gdrive_pick_folder_button")
+            )
         }
     }
 }
@@ -131,17 +161,20 @@ internal fun RcloneProviderSetupSheet(
     option: CloudProviderOption,
     isRooted: Boolean,
     rcloneAvailable: Boolean,
+    isInstallingRclone: Boolean = false,
     oauthPendingUrl: String,
     oauthToken: String,
     onFetchCloudBinaries: () -> Unit,
     onStartOAuth: (String) -> Unit,
     onPollOAuth: () -> Unit,
     onCancelOAuth: () -> Unit,
-    onConnect: (String, String, Map<String, String>) -> Unit,
+    onConnect: (String, String, Map<String, String>, String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
     val vault = LocalVaultColors.current
+    val context = LocalContext.current
+
     var accountName by remember(option) { mutableStateOf(option.title) }
     var backend by remember(option) { mutableStateOf(option.backendKey) }
     var emailOrKey by remember { mutableStateOf("") }
@@ -152,6 +185,17 @@ internal fun RcloneProviderSetupSheet(
     var bucketOrFolder by remember { mutableStateOf("RevBackup") }
     var tokenInput by remember(oauthToken) { mutableStateOf(oauthToken) }
 
+    LaunchedEffect(oauthPendingUrl) {
+        if (oauthPendingUrl.isNotBlank()) {
+            runCatching {
+                context.startActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse(oauthPendingUrl))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+        }
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = cs.surfaceContainerLow,
@@ -160,7 +204,7 @@ internal fun RcloneProviderSetupSheet(
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 620.dp)
+                .heightIn(max = 640.dp)
                 .padding(horizontal = 16.dp),
             contentPadding = PaddingValues(bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -179,7 +223,10 @@ internal fun RcloneProviderSetupSheet(
                         iconSize = 22.dp
                     )
                     Column {
-                        Text("Connect ${option.title}", style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold))
+                        Text(
+                            text = "Connect ${option.title}",
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                        )
                         Text(option.subtitle, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                     }
                 }
@@ -187,12 +234,49 @@ internal fun RcloneProviderSetupSheet(
 
             if (!rcloneAvailable) {
                 item {
-                    FriendlyInfoBanner(
-                        icon = Icons.Rounded.Info,
-                        title = "rclone CLI not detected on this device",
-                        subtitle = "To sync with ${option.title}, install rclone via Termux or use a built-in provider like WebDAV, Nextcloud, Telegram Cloud, or a Synced Folder instead.",
-                        tint = vault.warning
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = vault.warningContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Install rclone engine first",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = vault.onWarningContainer
+                            )
+                            Text(
+                                text = "RevBackup downloads the official rclone binary for your device so you can sign in and sync with ${option.title}.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = vault.onWarningContainer.copy(alpha = 0.85f)
+                            )
+                            Button(
+                                onClick = onFetchCloudBinaries,
+                                enabled = !isInstallingRclone,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("rclone_sheet_install_button")
+                            ) {
+                                if (isInstallingRclone) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = cs.onPrimary
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Downloading & installing…")
+                                } else {
+                                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Download & install rclone now")
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -200,7 +284,7 @@ internal fun RcloneProviderSetupSheet(
                 OutlinedTextField(
                     value = accountName,
                     onValueChange = { accountName = it },
-                    label = { Text("Display name") },
+                    label = { Text("Account label") },
                     placeholder = { Text("My ${option.title}") },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
@@ -213,8 +297,22 @@ internal fun RcloneProviderSetupSheet(
                     OutlinedTextField(
                         value = backend,
                         onValueChange = { backend = it },
-                        label = { Text("rclone backend name") },
+                        label = { Text("rclone backend type") },
                         placeholder = { Text("e.g. drive, dropbox, koofr, jottacloud") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
+            if (option.flow != CloudProviderFlow.S3_COMPAT) {
+                item {
+                    OutlinedTextField(
+                        value = bucketOrFolder,
+                        onValueChange = { bucketOrFolder = it },
+                        label = { Text("Remote folder path") },
+                        placeholder = { Text("RevBackup") },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
@@ -225,11 +323,74 @@ internal fun RcloneProviderSetupSheet(
             when (option.flow) {
                 CloudProviderFlow.RCLONE_OAUTH, CloudProviderFlow.CUSTOM_RCLONE -> {
                     item {
+                        VaultCard(containerColor = cs.surfaceContainer, contentPadding = PaddingValues(14.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    text = "Browser Sign-In",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                                )
+                                Text(
+                                    text = if (tokenInput.isNotBlank()) {
+                                        "Signed in! Tap Connect below to save."
+                                    } else if (oauthPendingUrl.isNotBlank()) {
+                                        "Finish signing in inside your browser, then return here."
+                                    } else {
+                                        "Sign in securely via your browser using rclone OAuth."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (tokenInput.isNotBlank()) vault.verified else cs.onSurfaceVariant
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = { onStartOAuth(backend.trim()) },
+                                        enabled = rcloneAvailable && !isInstallingRclone,
+                                        shape = CircleShape,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("rclone_oauth_signin_button")
+                                    ) {
+                                        Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(if (oauthPendingUrl.isNotBlank()) "Restart sign-in" else "Sign in")
+                                    }
+                                    if (oauthPendingUrl.isNotBlank()) {
+                                        FilledTonalButton(
+                                            onClick = onPollOAuth,
+                                            shape = CircleShape,
+                                            modifier = Modifier.weight(1f)
+                                        ) { Text("Verify sign-in") }
+                                    }
+                                }
+                                if (oauthPendingUrl.isNotBlank()) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        TextButton(
+                                            onClick = {
+                                                runCatching {
+                                                    context.startActivity(
+                                                        Intent(Intent.ACTION_VIEW, Uri.parse(oauthPendingUrl))
+                                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    )
+                                                }
+                                            },
+                                            modifier = Modifier.weight(1f)
+                                        ) { Text("Open browser again") }
+                                        TextButton(
+                                            onClick = onCancelOAuth,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("cancel_oauth_button")
+                                        ) { Text("Cancel") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    item {
                         SecretTextField(
                             value = tokenInput,
                             onValueChange = { tokenInput = it },
-                            label = "rclone OAuth token JSON",
-                            supportingText = "Generate with 'rclone authorize ${backend.ifBlank { option.backendKey }}' on a PC or Termux"
+                            label = "OAuth token JSON (auto-filled after sign-in)",
+                            supportingText = "Filled automatically after Browser Sign-In, or paste from rclone authorize"
                         )
                     }
                 }
@@ -327,7 +488,12 @@ internal fun RcloneProviderSetupSheet(
                                 else -> {}
                             }
                         }
-                        onConnect(accountName.trim().ifBlank { option.title }, backend.trim(), params)
+                        onConnect(
+                            accountName.trim().ifBlank { option.title },
+                            backend.trim(),
+                            params,
+                            bucketOrFolder.trim().ifBlank { "RevBackup" }
+                        )
                     },
                     shape = CircleShape,
                     modifier = Modifier
@@ -336,7 +502,7 @@ internal fun RcloneProviderSetupSheet(
                 ) {
                     Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Save ${option.title}", fontWeight = FontWeight.SemiBold)
+                    Text("Connect ${option.title}", fontWeight = FontWeight.SemiBold)
                 }
             }
         }

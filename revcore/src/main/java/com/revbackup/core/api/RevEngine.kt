@@ -137,6 +137,7 @@ interface RevCloudFacade {
     suspend fun pollRcloneOAuth(): RevResult<Pair<Boolean, String>>
     suspend fun cancelRcloneOAuth(): RevResult<Boolean>
     fun fetchCloudBinaries()
+    suspend fun installRcloneBinary(): RevResult<String>
     suspend fun installGdriveCompanion(): RevResult<String>
     suspend fun loadCloudBinaryStatus(): RevResult<CloudBinaryStatus>
 

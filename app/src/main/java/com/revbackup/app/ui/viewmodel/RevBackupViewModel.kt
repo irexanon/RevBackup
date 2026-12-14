@@ -27,7 +27,10 @@ import com.revbackup.app.ui.screens.QuickRestoreScope
 import com.revbackup.app.ui.theme.AppThemeStyle
 import com.revbackup.app.ui.theme.ThemePreference
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -172,6 +175,7 @@ data class CloudUiState(
     val restoringCloudRrefs: Set<String> = emptySet(),
     val destinationTestStatus: Map<String, Pair<Boolean, String>> = emptyMap(),
     val cloudBusy: Boolean = false,
+    val isInstallingRclone: Boolean = false,
     val cloudStatusMessage: String? = null,
     val cloudStatusIsError: Boolean = false
 )
@@ -254,6 +258,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _cloudState = MutableStateFlow(CloudUiState())
     val cloudState: StateFlow<CloudUiState> = _cloudState.asStateFlow()
+    private var oauthPollJob: Job? = null
 
     private val _automateState = MutableStateFlow(AutomateUiState())
     val automateState: StateFlow<AutomateUiState> = _automateState.asStateFlow()
@@ -1383,17 +1388,78 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun addRcloneRemote(name: String, backend: String, params: Map<String, String>) {
+    fun addRcloneRemote(
+        name: String,
+        backend: String,
+        params: Map<String, String>,
+        folderPath: String = "RevBackup"
+    ) {
         safeLaunch {
-            engine.cloud.addRcloneRemote(name, backend, params, autoCreateDestination = true).onOk { engine.emitMessage(it) }.onErr { engine.emitMessage(it.message) }
-            _cloudState.update { it.copy(oauthTokenResult = "", oauthPendingUrl = "") }
+            engine.cloud.addRcloneRemote(
+                name = name,
+                backend = backend,
+                params = params,
+                autoCreateDestination = true,
+                folderPath = folderPath
+            ).onOk { msg ->
+                engine.emitMessage(msg)
+                _cloudState.update {
+                    it.copy(
+                        oauthTokenResult = "",
+                        oauthPendingUrl = "",
+                        cloudStatusMessage = msg,
+                        cloudStatusIsError = false
+                    )
+                }
+            }.onErr { err ->
+                engine.emitMessage(err.message)
+                _cloudState.update {
+                    it.copy(
+                        oauthTokenResult = "",
+                        oauthPendingUrl = "",
+                        cloudStatusMessage = err.message,
+                        cloudStatusIsError = true
+                    )
+                }
+            }
             refreshCloud()
         }
     }
 
     fun fetchCloudBinaries() {
-        engine.cloud.fetchCloudBinaries()
-        if (activeOps.value.any { !it.done }) _showOpProgressOverlay.value = true
+        if (_cloudState.value.isInstallingRclone) return
+        safeLaunch {
+            _cloudState.update {
+                it.copy(
+                    isInstallingRclone = true,
+                    cloudBusy = true,
+                    cloudStatusMessage = "Downloading official rclone engine…",
+                    cloudStatusIsError = false
+                )
+            }
+            engine.cloud.installRcloneBinary()
+                .onOk { summary ->
+                    _cloudState.update {
+                        it.copy(
+                            isInstallingRclone = false,
+                            cloudBusy = false,
+                            cloudStatusMessage = summary,
+                            cloudStatusIsError = false
+                        )
+                    }
+                }
+                .onErr { err ->
+                    _cloudState.update {
+                        it.copy(
+                            isInstallingRclone = false,
+                            cloudBusy = false,
+                            cloudStatusMessage = err.message,
+                            cloudStatusIsError = true
+                        )
+                    }
+                }
+            refreshCloud()
+        }
     }
 
     fun installGdriveCompanion() {
@@ -1413,32 +1479,99 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun startRcloneOAuth(backend: String) {
+        oauthPollJob?.cancel()
         safeLaunch {
+            _cloudState.update {
+                it.copy(
+                    cloudBusy = true,
+                    cloudStatusMessage = "Starting $backend browser sign-in…",
+                    cloudStatusIsError = false
+                )
+            }
             engine.cloud.startRcloneOAuth(backend).onOk { url ->
-                _cloudState.update { it.copy(oauthPendingUrl = url) }
+                _cloudState.update {
+                    it.copy(
+                        oauthPendingUrl = url,
+                        cloudBusy = false,
+                        cloudStatusMessage = "Complete sign-in in browser, then return to RevBackup",
+                        cloudStatusIsError = false
+                    )
+                }
                 engine.emitMessage("Browser opened for $backend sign-in")
-            }.onErr {
-                engine.emitMessage(it.message ?: "Sign-in failed")
+                oauthPollJob = safeLaunch {
+                    repeat(120) {
+                        if (!isActive || _cloudState.value.oauthPendingUrl.isBlank()) return@safeLaunch
+                        delay(1000L)
+                        val poll = engine.cloud.pollRcloneOAuth()
+                        poll.onOk { (done, token) ->
+                            if (done && token.isNotBlank()) {
+                                _cloudState.update {
+                                    it.copy(
+                                        oauthTokenResult = token,
+                                        oauthPendingUrl = "",
+                                        cloudStatusMessage = "Signed in! Tap Connect to save.",
+                                        cloudStatusIsError = false
+                                    )
+                                }
+                                engine.emitMessage("Account signed in — tap Connect to finish!")
+                                return@safeLaunch
+                            }
+                        }.onErr { err ->
+                            _cloudState.update {
+                                it.copy(
+                                    oauthPendingUrl = "",
+                                    cloudStatusMessage = err.message,
+                                    cloudStatusIsError = true
+                                )
+                            }
+                            engine.emitMessage(err.message)
+                            return@safeLaunch
+                        }
+                    }
+                }
+            }.onErr { err ->
+                _cloudState.update {
+                    it.copy(
+                        cloudBusy = false,
+                        cloudStatusMessage = err.message,
+                        cloudStatusIsError = true
+                    )
+                }
+                engine.emitMessage(err.message ?: "Sign-in failed")
             }
         }
     }
 
     fun pollRcloneOAuth() {
         safeLaunch {
-            val (done, token) = engine.cloud.pollRcloneOAuth().getOrDefault(false to "")
-            if (done) {
-                _cloudState.update { it.copy(oauthTokenResult = token, oauthPendingUrl = "") }
-                engine.emitMessage("Account signed in — tap Connect to finish!")
-            } else {
-                engine.emitMessage("Waiting for browser sign-in…")
+            engine.cloud.pollRcloneOAuth().onOk { (done, token) ->
+                if (done && token.isNotBlank()) {
+                    oauthPollJob?.cancel()
+                    _cloudState.update {
+                        it.copy(
+                            oauthTokenResult = token,
+                            oauthPendingUrl = "",
+                            cloudStatusMessage = "Account signed in — tap Connect to finish!",
+                            cloudStatusIsError = false
+                        )
+                    }
+                    engine.emitMessage("Account signed in — tap Connect to finish!")
+                } else {
+                    engine.emitMessage("Waiting for browser sign-in…")
+                }
+            }.onErr { err ->
+                oauthPollJob?.cancel()
+                _cloudState.update { it.copy(oauthPendingUrl = "") }
+                engine.emitMessage(err.message)
             }
         }
     }
 
     fun cancelRcloneOAuth() {
+        oauthPollJob?.cancel()
         safeLaunch {
             engine.cloud.cancelRcloneOAuth()
-            _cloudState.update { it.copy(oauthPendingUrl = "") }
+            _cloudState.update { it.copy(oauthPendingUrl = "", cloudBusy = false) }
             engine.emitMessage("Cancelled browser sign-in")
         }
     }

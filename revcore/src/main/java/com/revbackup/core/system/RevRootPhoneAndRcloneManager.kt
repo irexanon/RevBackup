@@ -11,6 +11,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Root phone-data categories (Wi-Fi, Bluetooth, RCS/Messaging, Private DNS, System Settings)
@@ -21,6 +22,10 @@ class RevRootPhoneAndRcloneManager(
     private val localEngine: RevVaultStore
 ) {
     private val rcloneConfFile: File get() = File(localEngine.stateDir, "rclone.conf")
+    private val localRcloneBin: File get() = File(context.filesDir, "bin/rclone")
+    private val activeOAuthProc = AtomicReference<Process?>(null)
+    private val oauthCapturedToken = AtomicReference<String>("")
+    private val oauthErrorMessage = AtomicReference<String>("")
 
     suspend fun backupRootSpecialCategories(
         categories: List<String>,
@@ -282,8 +287,134 @@ class RevRootPhoneAndRcloneManager(
         rcloneConfFile.writeText(stripped)
     }
 
-    suspend fun findRcloneBinary(rooted: Boolean): String? =
-        RootShell.discoverTools(rooted).firstOrNull { it.name == "rclone" && it.available }?.resolvedPath
+    suspend fun findRcloneBinary(rooted: Boolean): String? {
+        if (rooted) {
+            val rootBin = "/data/adb/revbackup/bin/rclone"
+            val check = RootShell.execRoot("test -x $rootBin && echo OK || true", 4)
+            if (check.stdout.trim() == "OK") return rootBin
+        }
+        val discovered = RootShell.discoverTools(rooted)
+            .firstOrNull { it.name == "rclone" && it.available }
+            ?.resolvedPath
+        if (!discovered.isNullOrBlank()) return discovered
+        if (localRcloneBin.exists() && localRcloneBin.canExecute()) {
+            return localRcloneBin.absolutePath
+        }
+        return null
+    }
+
+    suspend fun startOAuth(backend: String, rooted: Boolean): Result<String> = withContext(Dispatchers.IO) {
+        val cleanBackend = backend.trim().lowercase()
+        if (!cleanBackend.matches(Regex("^[a-z0-9_-]{2,32}$"))) {
+            return@withContext Result.failure(IllegalArgumentException("Invalid rclone backend name"))
+        }
+        cancelOAuth()
+        val bin = findRcloneBinary(rooted)
+            ?: return@withContext Result.failure(IllegalStateException("Install rclone first using the Install button above."))
+
+        val argv = if (rooted) {
+            val suBin = RootShell.resolvedSuPath.ifBlank { "su" }
+            val cmd = "HOME=/data/adb/revbackup SSL_CERT_DIR=/system/etc/security/cacerts " +
+                "${RootShell.shellSingleQuote(bin)} authorize ${RootShell.shellSingleQuote(cleanBackend)} --auth-no-open-browser"
+            listOf(suBin, "-c", cmd)
+        } else {
+            listOf(bin, "authorize", cleanBackend, "--auth-no-open-browser")
+        }
+
+        val pb = ProcessBuilder(argv).redirectErrorStream(true)
+        pb.environment()["SSL_CERT_DIR"] = "/system/etc/security/cacerts"
+        pb.environment()["HOME"] = context.filesDir.absolutePath
+
+        val proc = runCatching { pb.start() }.getOrElse { err ->
+            return@withContext Result.failure(Exception("Cannot run rclone authorize: ${err.message}"))
+        }
+        activeOAuthProc.set(proc)
+        oauthCapturedToken.set("")
+        oauthErrorMessage.set("")
+
+        val urlHolder = AtomicReference<String>("")
+        val urlRegex = Regex("""https?://(?:127\.0\.0\.1|localhost):\d+/[^\s"']+""")
+        val linesBuffer = mutableListOf<String>()
+
+        Thread({
+            runCatching {
+                proc.inputStream.bufferedReader().useLines { lines ->
+                    var insidePaste = false
+                    val tokenBuf = StringBuilder()
+                    lines.forEach { rawLine ->
+                        val line = rawLine.trim()
+                        synchronized(linesBuffer) {
+                            if (linesBuffer.size < 40) linesBuffer.add(line)
+                        }
+                        if (urlHolder.get().isEmpty()) {
+                            urlRegex.find(line)?.value?.let { urlHolder.compareAndSet("", it) }
+                        }
+                        if (line.contains("Paste the following", ignoreCase = true) || line.endsWith("--->")) {
+                            insidePaste = true
+                            tokenBuf.clear()
+                        } else if (line.startsWith("<---") || line.contains("End paste", ignoreCase = true)) {
+                            insidePaste = false
+                            val candidate = tokenBuf.toString().trim()
+                            if (candidate.startsWith("{") && candidate.endsWith("}")) {
+                                oauthCapturedToken.set(candidate)
+                            }
+                        } else if (insidePaste) {
+                            tokenBuf.append(line)
+                        } else if (line.startsWith("{") && line.endsWith("}") && line.contains("\"access_token\"")) {
+                            oauthCapturedToken.set(line)
+                        }
+                    }
+                }
+                val code = proc.waitFor()
+                if (code != 0 && oauthCapturedToken.get().isBlank()) {
+                    val lastLines = synchronized(linesBuffer) { linesBuffer.takeLast(4).joinToString(" | ") }
+                    oauthErrorMessage.set(lastLines.ifBlank { "rclone authorize exited ($code)" })
+                }
+            }
+        }, "RevRcloneOAuthReader").apply { isDaemon = true }.start()
+
+        val deadline = System.currentTimeMillis() + 12_000L
+        while (System.currentTimeMillis() < deadline) {
+            val found = urlHolder.get()
+            if (found.isNotBlank()) return@withContext Result.success(found)
+            val err = oauthErrorMessage.get()
+            if (err.isNotBlank()) {
+                cancelOAuth()
+                return@withContext Result.failure(Exception(err))
+            }
+            if (!proc.isAlive) break
+            Thread.sleep(120L)
+        }
+        val err = oauthErrorMessage.get()
+        cancelOAuth()
+        Result.failure(
+            Exception(
+                err.ifBlank {
+                    "Timed out waiting for rclone OAuth link. You can paste an rclone token JSON manually below."
+                }
+            )
+        )
+    }
+
+    fun pollOAuth(): Result<Pair<Boolean, String>> {
+        val token = oauthCapturedToken.get()
+        if (token.isNotBlank()) {
+            cancelOAuth()
+            return Result.success(true to token)
+        }
+        val err = oauthErrorMessage.get()
+        if (err.isNotBlank()) {
+            cancelOAuth()
+            return Result.failure(Exception(err))
+        }
+        return Result.success(false to "")
+    }
+
+    fun cancelOAuth() {
+        activeOAuthProc.getAndSet(null)?.let { proc ->
+            runCatching { proc.destroyForcibly() }
+        }
+    }
 
     private suspend fun runRcloneCommand(args: List<String>, rooted: Boolean, timeoutSec: Int = 60): Pair<Int, String> {
         if (rooted) {
@@ -295,7 +426,10 @@ class RevRootPhoneAndRcloneManager(
         val bin = findRcloneBinary(false) ?: return -1 to "rclone binary not installed on device"
         val fullArgs = listOf(bin, "--config", rcloneConfFile.absolutePath) + args
         return runCatching {
-            val p = ProcessBuilder(fullArgs).redirectErrorStream(true).start()
+            val pb = ProcessBuilder(fullArgs).redirectErrorStream(true)
+            pb.environment()["SSL_CERT_DIR"] = "/system/etc/security/cacerts"
+            pb.environment()["HOME"] = context.filesDir.absolutePath
+            val p = pb.start()
             if (!p.waitFor(timeoutSec.toLong(), TimeUnit.SECONDS)) {
                 p.destroyForcibly()
                 return -1 to "rclone timed out"
