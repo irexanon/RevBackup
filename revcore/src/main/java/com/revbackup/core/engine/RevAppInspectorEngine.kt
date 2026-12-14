@@ -43,9 +43,7 @@ class RevAppInspectorEngine(
     suspend fun listInstalledApps(
         excludedPackages: Set<String>,
         backupCounts: Map<String, Pair<Int, String?>>,
-        cachedAppsByPkg: Map<String, AppEntry> = emptyMap(),
-        userId: Int = 0,
-        isRooted: Boolean = false
+        cachedAppsByPkg: Map<String, AppEntry> = emptyMap()
     ): List<AppEntry> = withContext(Dispatchers.IO) {
         val pm = store.env.packageManager
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -54,16 +52,11 @@ class RevAppInspectorEngine(
             @Suppress("DEPRECATION")
             PackageManager.GET_META_DATA
         }
-        val pmPackagesByName = runCatching { pm.getInstalledPackages(flags) }
-            .getOrDefault(emptyList())
-            .associateBy { it.packageName }
-
-        fun buildEntryFromPkgInfo(pkgInfo: PackageInfo, resolvedUserId: Int, overrideSystem: Boolean? = null): AppEntry? {
-            val appInfo = pkgInfo.applicationInfo ?: return null
-            val isSystem = overrideSystem ?: (
-                (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0 ||
-                    (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
-                )
+        val packages = runCatching { pm.getInstalledPackages(flags) }.getOrDefault(emptyList())
+        packages.mapNotNull { pkgInfo ->
+            val appInfo = pkgInfo.applicationInfo ?: return@mapNotNull null
+            val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0 ||
+                (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
             val label = runCatching { pm.getApplicationLabel(appInfo).toString() }
                 .getOrDefault(pkgInfo.packageName)
             val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -83,7 +76,7 @@ class RevAppInspectorEngine(
             val cached = cachedAppsByPkg[pkgInfo.packageName]
             val keepCachedSizes = cached != null && cached.lastUpdateTimeMs == lastUpdateMs && lastUpdateMs > 0L
 
-            return AppEntry(
+            AppEntry(
                 packageName = pkgInfo.packageName,
                 label = label,
                 versionName = pkgInfo.versionName ?: "1.0",
@@ -92,7 +85,7 @@ class RevAppInspectorEngine(
                 isSplitApk = splitDirs.isNotEmpty(),
                 splitCount = splitDirs.size,
                 apkSizeBytes = totalApkSize,
-                userId = resolvedUserId,
+                userId = 0,
                 excluded = excludedPackages.contains(pkgInfo.packageName),
                 installerPackage = installer,
                 isSystemMounted = false,
@@ -106,82 +99,6 @@ class RevAppInspectorEngine(
                 obbSizeBytes = if (keepCachedSizes) cached.obbSizeBytes else 0L,
                 lastUpdateTimeMs = lastUpdateMs
             )
-        }
-
-        if (userId != 0 && isRooted) {
-            val allRes = RootShell.execRootArgs("pm list packages -f --user \"\$1\"", listOf(userId.toString()), timeoutSec = 15)
-            val sysRes = RootShell.execRootArgs("pm list packages -s --user \"\$1\"", listOf(userId.toString()), timeoutSec = 12)
-            val sysPkgs = sysRes.stdout.lineSequence()
-                .map { it.trim() }
-                .filter { it.startsWith("package:") }
-                .map { it.removePrefix("package:").trim() }
-                .toSet()
-
-            val userPkgApkMap = LinkedHashMap<String, String>()
-            allRes.stdout.lineSequence().forEach { raw ->
-                val line = raw.trim()
-                if (!line.startsWith("package:")) return@forEach
-                val body = line.removePrefix("package:")
-                val eqIdx = body.lastIndexOf('=')
-                if (eqIdx > 0 && eqIdx < body.length - 1) {
-                    val apkPath = body.substring(0, eqIdx).trim()
-                    val pkg = body.substring(eqIdx + 1).trim()
-                    if (pkg.isNotBlank()) userPkgApkMap[pkg] = apkPath
-                }
-            }
-
-            if (userPkgApkMap.isNotEmpty()) {
-                return@withContext userPkgApkMap.mapNotNull { (pkg, apkPath) ->
-                    val isSys = pkg in sysPkgs
-                    val existingInfo = pmPackagesByName[pkg]
-                    if (existingInfo != null) {
-                        buildEntryFromPkgInfo(existingInfo, userId, overrideSystem = isSys)
-                    } else {
-                        // App installed ONLY inside the secondary user / work profile / dual space
-                        val archiveInfo = runCatching {
-                            @Suppress("DEPRECATION")
-                            pm.getPackageArchiveInfo(apkPath, flags)?.also { pi ->
-                                pi.applicationInfo?.sourceDir = apkPath
-                                pi.applicationInfo?.publicSourceDir = apkPath
-                            }
-                        }.getOrNull()
-                        if (archiveInfo != null) {
-                            buildEntryFromPkgInfo(archiveInfo, userId, overrideSystem = isSys)
-                        } else {
-                            val apkFile = File(apkPath)
-                            val backupMeta = backupCounts[pkg]
-                            val cached = cachedAppsByPkg[pkg]
-                            AppEntry(
-                                packageName = pkg,
-                                label = cached?.label?.ifBlank { pkg } ?: pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() },
-                                versionName = cached?.versionName ?: "1.0",
-                                versionCode = cached?.versionCode ?: 0L,
-                                isSystem = isSys,
-                                isSplitApk = false,
-                                splitCount = 0,
-                                apkSizeBytes = apkFile.takeIf { it.exists() }?.length() ?: 0L,
-                                userId = userId,
-                                excluded = excludedPackages.contains(pkg),
-                                installerPackage = null,
-                                isSystemMounted = false,
-                                backupCount = backupMeta?.first ?: 0,
-                                latestBackupAt = backupMeta?.second,
-                                sourceDir = apkPath,
-                                splitSourceDirs = emptyList(),
-                                sharedLibs = emptyList(),
-                                dataSizeBytes = cached?.dataSizeBytes ?: 0L,
-                                externalSizeBytes = cached?.externalSizeBytes ?: 0L,
-                                obbSizeBytes = cached?.obbSizeBytes ?: 0L,
-                                lastUpdateTimeMs = cached?.lastUpdateTimeMs ?: 0L
-                            )
-                        }
-                    }
-                }.sortedWith(compareBy<AppEntry> { it.isSystem }.thenBy { it.label.lowercase(Locale.US) })
-            }
-        }
-
-        pmPackagesByName.values.mapNotNull { pkgInfo ->
-            buildEntryFromPkgInfo(pkgInfo, userId)
         }.sortedWith(compareBy<AppEntry> { it.isSystem }.thenBy { it.label.lowercase(Locale.US) })
     }
 

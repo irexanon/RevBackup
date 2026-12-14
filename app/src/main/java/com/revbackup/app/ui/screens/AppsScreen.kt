@@ -198,12 +198,10 @@ fun AppsScreen(
                             )
 
                             val isRestoreMode = state.screenMode == AppsScreenMode.RESTORE_ALL_APPS
-                            val activeUser = users.firstOrNull { it.id == state.selectedUserId }
-                            val activeUserSuffix = if (state.selectedUserId != 0) " · ${activeUser?.name ?: "User ${state.selectedUserId}"}" else ""
                             val headerTitle = when (state.screenMode) {
                                 AppsScreenMode.BACKUP_ALL_APPS -> "BACKUP ALL APPS"
                                 AppsScreenMode.RESTORE_ALL_APPS -> "RESTORE ALL APPS"
-                                AppsScreenMode.LOCAL_APPS -> "LOCAL APPS$activeUserSuffix"
+                                AppsScreenMode.LOCAL_APPS -> "LOCAL APPS"
                             }
                             val headerSub = when {
                                 inSelectionMode || state.selectedPackages.isNotEmpty() -> {
@@ -212,7 +210,7 @@ fun AppsScreen(
                                         "$shown/${filtered.size} selected" + if (hidden > 0) " · +$hidden hidden" else ""
                                 }
                                 isRestoreMode -> "${filtered.size} saved backup${if (filtered.size == 1) "" else "s"}"
-                                else -> "${filtered.size} app${if (filtered.size == 1) "" else "s"}" + if (state.selectedUserId != 0) " (${activeUser?.name ?: "User ${state.selectedUserId}"})" else ""
+                                else -> "${filtered.size} app${if (filtered.size == 1) "" else "s"}"
                             }
                             Column(
                                 modifier = Modifier

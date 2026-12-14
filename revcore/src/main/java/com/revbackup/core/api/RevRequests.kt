@@ -92,8 +92,7 @@ sealed interface EngineRestoreRequest {
     data class LocalPath(
         val ref: String,
         val password: String = "",
-        val customTargetPath: String = "",
-        val restoreStrategy: String = "overwrite"
+        val customTargetPath: String = ""
     ) : EngineRestoreRequest
 
     data class SafTree(

@@ -948,13 +948,8 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         _showOpProgressOverlay.value = true
     }
 
-    fun startPathRestore(
-        ref: String,
-        customTargetPath: String = "",
-        password: String = "",
-        restoreStrategy: String = "overwrite"
-    ) {
-        safeLaunch { engine.startRestore(EngineRestoreRequest.LocalPath(ref, password, customTargetPath, restoreStrategy)) }
+    fun startPathRestore(ref: String, password: String, customTargetPath: String = "") {
+        safeLaunch { engine.startRestore(EngineRestoreRequest.LocalPath(ref, password, customTargetPath)) }
         _showOpProgressOverlay.value = true
     }
 
@@ -1064,7 +1059,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
     fun loadMessagePreviews() {
         safeLaunch {
             _systemState.update { it.copy(isLoadingPreviews = true) }
-            val items = engine.vault.loadMessagePreviews(0).getOrDefault(emptyList())
+            val items = engine.vault.loadMessagePreviews(60).getOrDefault(emptyList())
             _systemState.update { it.copy(messagePreviews = items, isLoadingPreviews = false) }
         }
     }
@@ -1072,31 +1067,8 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
     fun loadCallLogPreviews() {
         safeLaunch {
             _systemState.update { it.copy(isLoadingPreviews = true) }
-            val items = engine.vault.loadCallLogPreviews(0).getOrDefault(emptyList())
+            val items = engine.vault.loadCallLogPreviews(60).getOrDefault(emptyList())
             _systemState.update { it.copy(callLogPreviews = items, isLoadingPreviews = false) }
-        }
-    }
-
-    fun loadBackupMessagePreviews(ref: String, password: String = "") {
-        safeLaunch {
-            _systemState.update { it.copy(isLoadingPreviews = true) }
-            val items = engine.vault.loadBackupMessagePreviews(ref, password).getOrDefault(emptyList())
-            _systemState.update { it.copy(messagePreviews = items, isLoadingPreviews = false) }
-        }
-    }
-
-    fun loadBackupCallLogPreviews(ref: String, password: String = "") {
-        safeLaunch {
-            _systemState.update { it.copy(isLoadingPreviews = true) }
-            val items = engine.vault.loadBackupCallLogPreviews(ref, password).getOrDefault(emptyList())
-            _systemState.update { it.copy(callLogPreviews = items, isLoadingPreviews = false) }
-        }
-    }
-
-    fun ensureSelfPermissionsViaPrivilege(permissions: List<String>, onComplete: () -> Unit = {}) {
-        viewModelScope.launch {
-            engine.vault.ensureSelfPermissionsViaPrivilege(permissions)
-            onComplete()
         }
     }
 

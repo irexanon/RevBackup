@@ -34,14 +34,10 @@ import java.util.TimeZone
 class UnifiedBackupStore(val vault: RevVaultStore) {
 
     private val indexMutex = Mutex()
-    private val phoneDataCategoryDirs = listOf(
-        "messages", "call_logs", "wallpapers", "wifi", "settings",
-        "contacts", "calendar", "bluetooth", "dns", "rcs"
-    )
     private val reservedDirs = setOf(
         ".paths", ".special", ".special_backups", ".adb_backups",
         ".config_exports", ".snapshot_repos", "apps", "phone_data", "folders", "adb"
-    ) + phoneDataCategoryDirs
+    )
 
     private fun utcStampNow(): String =
         SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).apply {
@@ -57,51 +53,6 @@ class UnifiedBackupStore(val vault: RevVaultStore) {
             BackupKind.ADB -> kindRoot(kind, baseRoot)
             else -> File(kindRoot(kind, baseRoot), safeScope).also { vault.ensureNoMedia(it) }
         }
-    }
-
-    fun phoneDataCategoryFolderName(categories: Collection<String>): String {
-        val clean = categories.map { it.trim().lowercase(Locale.US) }.filter { it.isNotBlank() }.distinct()
-        if (clean.size == 1) {
-            return when (clean.first()) {
-                "messages", "sms" -> "messages"
-                "call_logs", "calls" -> "call_logs"
-                "wallpaper", "wallpapers" -> "wallpapers"
-                "wifi" -> "wifi"
-                "system_settings", "settings" -> "settings"
-                "contacts" -> "contacts"
-                "calendar" -> "calendar"
-                "bluetooth" -> "bluetooth"
-                "dns" -> "dns"
-                "rcs" -> "rcs"
-                else -> "phone_data"
-            }
-        }
-        val settingsGroup = setOf("system_settings", "dns", "bluetooth", "rcs")
-        if (clean.isNotEmpty() && clean.all { it in settingsGroup }) {
-            return "settings"
-        }
-        return "phone_data"
-    }
-
-    fun allocatePhoneDataDir(
-        categories: Collection<String>,
-        baseRoot: File = vault.backupsRoot
-    ): File {
-        val folder = phoneDataCategoryFolderName(categories)
-        val parent = if (folder == "phone_data") {
-            File(File(baseRoot, "phone_data").also { vault.ensureNoMedia(it) }, "bundle")
-        } else {
-            File(baseRoot, folder)
-        }.also { vault.ensureNoMedia(it) }
-        val stamp = utcStampNow()
-        var candidate = File(parent, stamp)
-        var n = 1
-        while (candidate.exists()) {
-            candidate = File(parent, "${stamp}_$n")
-            n++
-        }
-        candidate.mkdirs()
-        return candidate
     }
 
     fun allocateBackupDir(
@@ -440,18 +391,8 @@ class UnifiedBackupStore(val vault: RevVaultStore) {
                 }
             }
 
-            // 2. Dedicated top-level phone-data folders (messages/, call_logs/, wallpapers/, wifi/, settings/, etc.)
-            //    + canonical phone_data/<scope>/<backupId> + legacy .special_backups & .special
+            // 2. Canonical phone_data/<scope>/<backupId> + legacy .special_backups & .special
             if (kind == null || kind == BackupKind.PHONE_DATA) {
-                phoneDataCategoryDirs.forEach { catFolder ->
-                    File(root, catFolder).listFiles()?.filter { it.isDirectory }?.forEach { childDir ->
-                        if (File(childDir, "manifest.json").exists()) {
-                            tryAdd(childDir, BackupKind.PHONE_DATA)
-                        } else {
-                            childDir.listFiles()?.forEach { snapDir -> tryAdd(snapDir, BackupKind.PHONE_DATA) }
-                        }
-                    }
-                }
                 File(root, BackupKind.PHONE_DATA.rootSubdir).listFiles()?.filter { it.isDirectory }?.forEach { scopeDir ->
                     if (File(scopeDir, "manifest.json").exists()) {
                         tryAdd(scopeDir, BackupKind.PHONE_DATA)

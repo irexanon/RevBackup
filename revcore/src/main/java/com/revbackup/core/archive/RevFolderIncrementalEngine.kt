@@ -452,7 +452,6 @@ object RevFolderIncrementalEngine {
         ref: String,
         targetDir: File,
         passphrase: String = "",
-        restoreStrategy: String = "overwrite",
         onProgress: (percent: Int, currentItem: String) -> Unit = { _, _ -> }
     ): Int {
         val validation = validateChain(File(ref))
@@ -461,9 +460,6 @@ object RevFolderIncrementalEngine {
         }
         val chain = validation.chain
         targetDir.mkdirs()
-        if (restoreStrategy.equals("clean", ignoreCase = true)) {
-            targetDir.listFiles()?.forEach { child -> runCatching { RevPosixFs.deleteRecursivelyNoFollow(child) } }
-        }
         var totalEntries = 0
         chain.forEachIndexed { idx, stepDir ->
             val mf = readManifest(File(stepDir, MANIFEST_FILE)) ?: return@forEachIndexed
@@ -490,13 +486,11 @@ object RevFolderIncrementalEngine {
                     totalEntries += stats.entriesProcessed
                 }
             }
-            if (!restoreStrategy.equals("merge", ignoreCase = true)) {
-                mf.deletedPaths.forEach { rel ->
-                    if (rel.isNotBlank()) {
-                        runCatching {
-                            val dead = RevSecurityGuards.requirePathUnderTarget(targetDir, rel)
-                            if (dead.exists()) RevPosixFs.deleteRecursivelyNoFollow(dead)
-                        }
+            mf.deletedPaths.forEach { rel ->
+                if (rel.isNotBlank()) {
+                    runCatching {
+                        val dead = RevSecurityGuards.requirePathUnderTarget(targetDir, rel)
+                        if (dead.exists()) RevPosixFs.deleteRecursivelyNoFollow(dead)
                     }
                 }
             }

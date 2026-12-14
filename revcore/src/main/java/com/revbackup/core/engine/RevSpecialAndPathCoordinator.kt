@@ -586,7 +586,7 @@ internal class RevSpecialAndPathCoordinator(
         return opid
     }
 
-    fun startPathRestore(ref: String, password: String, customTargetPath: String = "", restoreStrategy: String = "overwrite"): String {
+    fun startPathRestore(ref: String, password: String, customTargetPath: String = ""): String {
         val opid = "prest-${UUID.randomUUID().toString().take(8)}"
         val title = "Folder Restore"
         tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-restore", percent = 10))
@@ -616,26 +616,8 @@ internal class RevSpecialAndPathCoordinator(
                     if (!validation.valid) {
                         error("ERR_CHAIN_INVALID: ${validation.message}")
                     }
-                    val dstDir = File(srcPath)
-                    val passForChain = if (unifiedMf?.encrypted == true) effectivePass else ""
-                    val count = if (dstDir.canWrite() || dstDir.parentFile?.canWrite() == true || !isRooted) {
-                        RevFolderIncrementalEngine.restoreIncrementalChain(ref, dstDir, passForChain, restoreStrategy) { pct, item ->
-                            tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-restore", percent = pct, phase = "restoring", item = item))
-                        }
-                    } else {
-                        var total = 0
-                        val resolvedTarget = RevPathResolver.resolvePrivilegedPath(srcPath, userId = 0, isRooted = true)
-                        validation.chain.forEach { stepDir ->
-                            val stepMf = store.unifiedStore.inspectBackup(stepDir.absolutePath, passForChain)
-                            val arcName = stepMf?.parts?.firstOrNull { it.archiveFile.isNotBlank() }?.archiveFile.orEmpty()
-                            if (arcName.isNotBlank()) {
-                                val resolvedArc = RevPathResolver.resolvePrivilegedPath(File(stepDir, arcName).absolutePath, userId = 0, isRooted = true)
-                                val d = RevDaemonClient.unpackDirectory(env.appContext, RevDaemonClient.Backend.ROOT, resolvedArc, resolvedTarget, passForChain)
-                                if (!d.optBoolean("ok", false)) error(d.optString("message", "Root folder restore failed"))
-                                total += d.optInt("entries", 0)
-                            }
-                        }
-                        total
+                    val count = RevFolderIncrementalEngine.restoreIncrementalChain(ref, File(srcPath), effectivePass) { pct, item ->
+                        tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-restore", percent = pct, phase = "restoring", item = item))
                     }
                     "Restored incremental folder chain (${validation.chain.size} steps, $count entries) to $srcPath"
                 }
@@ -686,7 +668,7 @@ internal class RevSpecialAndPathCoordinator(
                     if (!d.optBoolean("ok", false)) error(d.optString("message", "RevCore folder restore failed"))
                     "Restored folder to $srcPath"
                 }
-                else -> browser.restorePathBackup(ref, effectivePass, customTargetPath, restoreStrategy) { pct, phase, item ->
+                else -> browser.restorePathBackup(ref, effectivePass, customTargetPath) { pct, phase, item ->
                     tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-restore", percent = pct, phase = phase, item = item))
                 }
             }

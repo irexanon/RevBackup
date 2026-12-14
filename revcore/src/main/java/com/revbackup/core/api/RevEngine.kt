@@ -71,11 +71,8 @@ interface RevVaultFacade {
     suspend fun loadSpecialCategories(): RevResult<List<SpecialCategoryInfo>>
     suspend fun loadSpecialBackups(): RevResult<List<SpecialBackupRecord>>
     suspend fun loadWallpaperPreview(): RevResult<Bitmap?>
-    suspend fun loadMessagePreviews(limit: Int = 0): RevResult<List<MessagePreviewItem>>
-    suspend fun loadCallLogPreviews(limit: Int = 0): RevResult<List<CallLogPreviewItem>>
-    suspend fun loadBackupMessagePreviews(ref: String, passphrase: String = ""): RevResult<List<MessagePreviewItem>>
-    suspend fun loadBackupCallLogPreviews(ref: String, passphrase: String = ""): RevResult<List<CallLogPreviewItem>>
-    suspend fun ensureSelfPermissionsViaPrivilege(permissions: List<String>): RevResult<Boolean>
+    suspend fun loadMessagePreviews(limit: Int = 50): RevResult<List<MessagePreviewItem>>
+    suspend fun loadCallLogPreviews(limit: Int = 50): RevResult<List<CallLogPreviewItem>>
     suspend fun loadRootWifiNetworks(): RevResult<List<WifiNetworkEntry>>
     fun isDefaultSmsApp(): Boolean
 

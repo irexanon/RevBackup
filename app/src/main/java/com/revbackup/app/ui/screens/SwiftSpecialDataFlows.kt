@@ -124,7 +124,6 @@ private enum class CallLogsSubMode { DASHBOARD, SELECT_BACKUP, SELECT_RESTORE }
 
 private data class ConversationThread(
     val address: String,
-    val displayName: String = "",
     val count: Int,
     val latestBody: String,
     val latestDateMs: Long
@@ -440,12 +439,10 @@ internal fun SwiftMessagesFlowScreen(
     backups: List<SpecialBackupRecord>,
     messagePreviews: List<MessagePreviewItem>,
     isLoadingPreviews: Boolean,
-    isRooted: Boolean = false,
     hasCloudConnected: Boolean,
     onOpenCloudSetup: () -> Unit,
     onBack: () -> Unit,
     onLoadMessagePreviews: () -> Unit,
-    onLoadBackupMessagePreviews: ((String) -> Unit)? = null,
     isDefaultSmsApp: () -> Boolean,
     runWithPermissions: (Collection<String>, () -> Unit) -> Unit,
     onStartBackup: (List<String>, String, String, Boolean, Uri?) -> Unit,
@@ -477,12 +474,9 @@ internal fun SwiftMessagesFlowScreen(
             .groupBy { it.address.ifBlank { "Unknown" } }
             .map { (addr, msgs) ->
                 val latest = msgs.maxByOrNull { it.dateMs }
-                val resolvedName = msgs.firstOrNull { it.displayName.isNotBlank() }?.displayName.orEmpty()
-                val totalCount = msgs.sumOf { if (it.messageCount > 0) it.messageCount else 1 }
                 ConversationThread(
                     address = addr,
-                    displayName = resolvedName,
-                    count = totalCount,
+                    count = msgs.size,
                     latestBody = latest?.body.orEmpty().trim(),
                     latestDateMs = latest?.dateMs ?: 0L
                 )
@@ -581,7 +575,7 @@ internal fun SwiftMessagesFlowScreen(
                                             onClick = {
                                                 selectedBackupForRestore = rec
                                                 runWithPermissions(listOf("messages")) {
-                                                    onLoadBackupMessagePreviews?.invoke(rec.ref) ?: onLoadMessagePreviews()
+                                                    if (messagePreviews.isEmpty()) onLoadMessagePreviews()
                                                 }
                                                 mode = MessagesSubMode.SELECT_RESTORE
                                             },
@@ -636,9 +630,6 @@ internal fun SwiftMessagesFlowScreen(
                                                             onClick = {
                                                                 menuOpen = false
                                                                 selectedBackupForRestore = rec
-                                                                runWithPermissions(listOf("messages")) {
-                                                                    onLoadBackupMessagePreviews?.invoke(rec.ref) ?: onLoadMessagePreviews()
-                                                                }
                                                                 mode = MessagesSubMode.SELECT_RESTORE
                                                             }
                                                         )
@@ -742,7 +733,7 @@ internal fun SwiftMessagesFlowScreen(
                             if (isRestore) {
                                 val rec = selectedBackupForRestore
                                 if (rec != null) {
-                                    if (!isRooted && !isDefaultSmsApp()) {
+                                    if (!isDefaultSmsApp()) {
                                         showDefaultSmsNote = true
                                     } else {
                                         mode = MessagesSubMode.DASHBOARD
@@ -856,23 +847,13 @@ internal fun SwiftMessagesFlowScreen(
                                         modifier = Modifier.weight(1f),
                                         verticalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
-                                        val titleText = if (thread.displayName.isNotBlank()) thread.displayName else thread.address
                                         Text(
-                                            text = "$titleText (${thread.count})",
+                                            text = "${thread.address} (${thread.count})",
                                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                             color = if (checked) cs.onSecondaryContainer else cs.onSurface,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        if (thread.displayName.isNotBlank() && thread.address.isNotBlank() && thread.displayName != thread.address) {
-                                            Text(
-                                                text = thread.address,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (checked) cs.onSecondaryContainer.copy(alpha = 0.8f) else cs.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
                                         if (thread.latestBody.isNotBlank()) {
                                             Text(
                                                 text = thread.latestBody,
@@ -1002,12 +983,10 @@ internal fun SwiftCallLogsFlowScreen(
     backups: List<SpecialBackupRecord>,
     callLogPreviews: List<CallLogPreviewItem>,
     isLoadingPreviews: Boolean,
-    isRooted: Boolean = false,
     hasCloudConnected: Boolean,
     onOpenCloudSetup: () -> Unit,
     onBack: () -> Unit,
     onLoadCallLogPreviews: () -> Unit,
-    onLoadBackupCallLogPreviews: ((String) -> Unit)? = null,
     runWithPermissions: (Collection<String>, () -> Unit) -> Unit,
     onStartBackup: (List<String>, String, String, Boolean, Uri?) -> Unit,
     onStartRestore: (String, List<String>, String) -> Unit,
@@ -1113,7 +1092,7 @@ internal fun SwiftCallLogsFlowScreen(
                                             onClick = {
                                                 selectedBackupForRestore = rec
                                                 runWithPermissions(listOf("call_logs")) {
-                                                    onLoadBackupCallLogPreviews?.invoke(rec.ref) ?: onLoadCallLogPreviews()
+                                                    if (callLogPreviews.isEmpty()) onLoadCallLogPreviews()
                                                 }
                                                 mode = CallLogsSubMode.SELECT_RESTORE
                                             },
@@ -1164,9 +1143,6 @@ internal fun SwiftCallLogsFlowScreen(
                                                             onClick = {
                                                                 menuOpen = false
                                                                 selectedBackupForRestore = rec
-                                                                runWithPermissions(listOf("call_logs")) {
-                                                                    onLoadBackupCallLogPreviews?.invoke(rec.ref) ?: onLoadCallLogPreviews()
-                                                                }
                                                                 mode = CallLogsSubMode.SELECT_RESTORE
                                                             }
                                                         )
