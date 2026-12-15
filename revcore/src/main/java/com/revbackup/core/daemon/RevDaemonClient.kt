@@ -139,6 +139,26 @@ object RevDaemonClient {
         JSONObject().put("ok", false).put("code", fallbackCode)
     }
 
+    private suspend fun callDaemonBoolean(
+        context: Context,
+        backend: Backend,
+        block: (IRevDaemon) -> Boolean
+    ): Boolean = withContext(Dispatchers.IO) {
+        for (attempt in 0..1) {
+            val daemon = getOrBind(context, backend) ?: return@withContext false
+            try {
+                return@withContext block(daemon)
+            } catch (e: DeadObjectException) {
+                unbind(context)
+                if (attempt == 1) return@withContext false
+            } catch (e: RemoteException) {
+                unbind(context)
+                if (attempt == 1) return@withContext false
+            }
+        }
+        false
+    }
+
     suspend fun ping(context: Context, backend: Backend): JSONObject? = withContext(Dispatchers.IO) {
         val res = callDaemonJson(context, backend) { it.ping() }
         if (res.optBoolean("ok", false)) res else null
@@ -546,6 +566,18 @@ object RevDaemonClient {
             )
         }
     }
+
+    suspend fun getAppLocales(context: Context, backend: Backend, packageName: String, userId: Int): JSONObject =
+        callDaemonJson(context, backend) { it.getAppLocales(packageName, userId) }
+
+    suspend fun setAppLocales(context: Context, backend: Backend, packageName: String, userId: Int, localesCsv: String): Boolean =
+        callDaemonBoolean(context, backend) { it.setAppLocales(packageName, userId, localesCsv) }
+
+    suspend fun getNotificationChannelState(context: Context, backend: Backend, packageName: String, userId: Int): JSONObject =
+        callDaemonJson(context, backend) { it.getNotificationChannelState(packageName, userId) }
+
+    suspend fun setNotificationBubblePreference(context: Context, backend: Backend, packageName: String, userId: Int, bubblePref: Int): Boolean =
+        callDaemonBoolean(context, backend) { it.setNotificationBubblePreference(packageName, userId, bubblePref) }
 
     suspend fun unbind(context: Context) = bindMutex.withLock {
         unbindLocked(context.applicationContext)

@@ -1,5 +1,6 @@
 package com.revbackup.app.ui.screens
 
+import com.revbackup.app.RevFeatureFlags
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -585,7 +586,7 @@ fun UpdatesAboutScreen(
                         ) {
                             Text("RevBackup", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                             Text(
-                                text = "RevCore ${overview.engineVersion.ifBlank { "2.5.1" }}",
+                                text = "${RevFeatureFlags.channelDisplayLabel} · RevCore ${overview.engineVersion.ifBlank { "2.5.1" }}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -843,9 +844,10 @@ fun ActivityLogScreen(
                             "all" to "All",
                             "backups" to "Backups",
                             "restores" to "Restores",
-                            "cloud" to "Cloud",
                             "error" to "Failed"
-                        )
+                        ).let { base ->
+                            if (RevFeatureFlags.isCloudEnabled) base.toMutableList().apply { add(base.size - 1, "cloud" to "Cloud") } else base
+                        }
                         items(filters.size) { i ->
                             val (key, label) = filters[i]
                             val selected = logFilter == key
@@ -1131,7 +1133,7 @@ fun AdvancedSettingsScreen(
                 }
             }
 
-            item {
+            if (RevFeatureFlags.isCloudEnabled) item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = "Optional cloud CLI engines",

@@ -1,5 +1,6 @@
 package com.revbackup.app.ui.screens
 
+import com.revbackup.app.RevFeatureFlags
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -196,7 +197,7 @@ fun GlobalSearchScreen(
     }
 
     val matchedCloud = remember(destinations, q, filter) {
-        if (filter != GlobalSearchFilter.ALL) emptyList()
+        if (!RevFeatureFlags.isCloudEnabled || filter != GlobalSearchFilter.ALL) emptyList()
         else destinations.filter { it.id != "local" }.filter { d ->
             q.isNotEmpty() && (
                 d.name.contains(q, ignoreCase = true) ||
@@ -277,7 +278,12 @@ fun GlobalSearchScreen(
                             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                                 if (query.isEmpty()) {
                                     Text(
-                                        text = if (isRooted) "Search apps, backups, Wi-Fi, cloud…" else "Search apps, backups, messages, cloud…",
+                                        text = when {
+                                            RevFeatureFlags.isCloudEnabled && isRooted -> "Search apps, backups, Wi-Fi, cloud…"
+                                            RevFeatureFlags.isCloudEnabled -> "Search apps, backups, messages, cloud…"
+                                            isRooted -> "Search apps, backups, Wi-Fi, folders…"
+                                            else -> "Search apps, backups, messages, folders…"
+                                        },
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
@@ -352,7 +358,7 @@ fun GlobalSearchScreen(
                                 EmptyVaultState(
                                     icon = Icons.Rounded.SearchOff,
                                     title = "No matching items",
-                                    subtitle = "Try searching by app name, package ID, tag, backup note, Wi-Fi, or cloud destination."
+                                    subtitle = if (RevFeatureFlags.isCloudEnabled) "Try searching by app name, package ID, tag, backup note, Wi-Fi, or cloud destination." else "Try searching by app name, package ID, tag, backup note, or Wi-Fi."
                                 )
                             }
                         }

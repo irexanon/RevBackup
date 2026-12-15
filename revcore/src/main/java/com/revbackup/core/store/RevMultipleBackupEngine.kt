@@ -166,10 +166,15 @@ object RevMultipleBackupEngine {
         var keptLatest = 0
         var freedBytes = 0L
 
+        val effectiveKeepCount = when {
+            options.keepMaxPerApp > 0 -> options.keepMaxPerApp
+            options.keepLatest -> 1
+            else -> 0
+        }
         filtered.groupBy { it.scopeId }.forEach { (_, list) ->
             val sorted = list.sortedByDescending { it.createdAtMs }
             sorted.forEachIndexed { idx, mf ->
-                if (options.keepLatest && idx == 0) {
+                if (effectiveKeepCount > 0 && idx < effectiveKeepCount) {
                     keptLatest++
                     return@forEachIndexed
                 }

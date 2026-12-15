@@ -226,6 +226,18 @@ class RevShizukuService : IRevDaemon.Stub {
         sourceDir, mirrorDir, excludeCache, includeGlobs, excludeGlobs, deleteExtraneous, dryRun, targetUid, targetGid, restoreSelinux
     )
 
+    override fun getAppLocales(packageName: String, userId: Int): String =
+        delegate.getAppLocales(packageName, userId)
+
+    override fun setAppLocales(packageName: String, userId: Int, localesCsv: String): Boolean =
+        delegate.setAppLocales(packageName, userId, localesCsv)
+
+    override fun getNotificationChannelState(packageName: String, userId: Int): String =
+        delegate.getNotificationChannelState(packageName, userId)
+
+    override fun setNotificationBubblePreference(packageName: String, userId: Int, bubblePref: Int): Boolean =
+        delegate.setNotificationBubblePreference(packageName, userId, bubblePref)
+
     @Suppress("unused")
     fun destroy() {}
 }

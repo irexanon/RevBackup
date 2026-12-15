@@ -1,5 +1,6 @@
 package com.revbackup.app.ui.screens
 
+import com.revbackup.app.RevFeatureFlags
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -798,23 +799,44 @@ fun HomeScreen(
                                     }
                                 }
 
-                                ConnectedSplitButtons(
-                                    leftText = "From device",
-                                    leftIcon = null,
-                                    onLeftClick = { onNavigate(HomeDestination.RESTORE_ALL_DEVICE) },
-                                    rightText = "From cloud",
-                                    rightIcon = null,
-                                    onRightClick = { onNavigate(HomeDestination.RESTORE_ALL_CLOUD) },
-                                    leftContainer = cs.secondaryContainer,
-                                    leftContent = cs.onSecondaryContainer,
-                                    rightContainer = cs.secondaryContainer,
-                                    rightContent = cs.onSecondaryContainer,
-                                    leftWeight = 1f,
-                                    rightWeight = 1f,
-                                    buttonHeight = 42.dp,
-                                    leftTag = "home_restore_button",
-                                    rightTag = "home_restore_cloud_button"
-                                )
+                                if (RevFeatureFlags.isCloudEnabled) {
+                                    ConnectedSplitButtons(
+                                        leftText = "From device",
+                                        leftIcon = null,
+                                        onLeftClick = { onNavigate(HomeDestination.RESTORE_ALL_DEVICE) },
+                                        rightText = "From cloud",
+                                        rightIcon = null,
+                                        onRightClick = { onNavigate(HomeDestination.RESTORE_ALL_CLOUD) },
+                                        leftContainer = cs.secondaryContainer,
+                                        leftContent = cs.onSecondaryContainer,
+                                        rightContainer = cs.secondaryContainer,
+                                        rightContent = cs.onSecondaryContainer,
+                                        leftWeight = 1f,
+                                        rightWeight = 1f,
+                                        buttonHeight = 42.dp,
+                                        leftTag = "home_restore_button",
+                                        rightTag = "home_restore_cloud_button"
+                                    )
+                                } else {
+                                    Surface(
+                                        onClick = { onNavigate(HomeDestination.RESTORE_ALL_DEVICE) },
+                                        shape = CircleShape,
+                                        color = cs.secondaryContainer,
+                                        contentColor = cs.onSecondaryContainer,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(42.dp)
+                                            .testTag("home_restore_button")
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = "From device",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
 
@@ -829,7 +851,7 @@ fun HomeScreen(
                                 Triple("restore_new", "Restore newer backup versions", Icons.Rounded.NewReleases),
                                 Triple("delete_missing", "Clean uninstalled app backups", Icons.Rounded.DeleteSweep),
                                 Triple("toggle_apps", "Enable / Disable apps", Icons.Rounded.ToggleOn)
-                            ).filter { it.first in pinnedQuickActions }
+                            ).filter { it.first in pinnedQuickActions && (RevFeatureFlags.isCloudEnabled || it.first != "sync_cloud") }
                         }
                         extraPinned.forEach { (pinKey, pinTitle, pinIcon) ->
                             Surface(
@@ -1125,7 +1147,7 @@ fun HomeScreen(
                         else showModeGuideSheet = true
                     }
                     "open_storage_location" -> onNavigate(HomeDestination.STORAGE_LOCATION)
-                    "open_cloud" -> onNavigate(HomeDestination.CLOUD)
+                    "open_cloud" -> if (RevFeatureFlags.isCloudEnabled) onNavigate(HomeDestination.CLOUD)
                     else -> Unit
                 }
             },
@@ -1247,21 +1269,41 @@ private fun HomeQuickCategorySection(
                         )
                     }
 
-                    ConnectedSplitButtons(
-                        leftText = "From device",
-                        leftIcon = null,
-                        onLeftClick = onRestoreDeviceClick,
-                        rightText = "From cloud",
-                        rightIcon = null,
-                        onRightClick = onRestoreCloudClick,
-                        leftContainer = cs.secondaryContainer,
-                        leftContent = cs.onSecondaryContainer,
-                        rightContainer = cs.secondaryContainer,
-                        rightContent = cs.onSecondaryContainer,
-                        leftWeight = 1f,
-                        rightWeight = 1f,
-                        buttonHeight = 42.dp
-                    )
+                    if (RevFeatureFlags.isCloudEnabled) {
+                        ConnectedSplitButtons(
+                            leftText = "From device",
+                            leftIcon = null,
+                            onLeftClick = onRestoreDeviceClick,
+                            rightText = "From cloud",
+                            rightIcon = null,
+                            onRightClick = onRestoreCloudClick,
+                            leftContainer = cs.secondaryContainer,
+                            leftContent = cs.onSecondaryContainer,
+                            rightContainer = cs.secondaryContainer,
+                            rightContent = cs.onSecondaryContainer,
+                            leftWeight = 1f,
+                            rightWeight = 1f,
+                            buttonHeight = 42.dp
+                        )
+                    } else {
+                        Surface(
+                            onClick = onRestoreDeviceClick,
+                            shape = CircleShape,
+                            color = cs.secondaryContainer,
+                            contentColor = cs.onSecondaryContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(42.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "From device",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -1,5 +1,6 @@
 package com.revbackup.app.ui.screens
 
+import com.revbackup.app.RevFeatureFlags
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -308,25 +309,27 @@ internal fun PathsExplorerScreen(
                                 )
                             }
                         }
-                        val tab1Selected = selectedTab == 1
-                        Surface(
-                            onClick = { selectedTab = 1 },
-                            shape = CircleShape,
-                            color = if (tab1Selected) cs.primary else cs.surfaceContainer,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(42.dp)
-                                .testTag("paths_tab_saved")
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = if (backups.isNotEmpty()) "Cloud backups (${backups.size})" else "Cloud backups",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (tab1Selected) cs.onPrimary else cs.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                        if (RevFeatureFlags.isCloudEnabled) {
+                            val tab1Selected = selectedTab == 1
+                            Surface(
+                                onClick = { selectedTab = 1 },
+                                shape = CircleShape,
+                                color = if (tab1Selected) cs.primary else cs.surfaceContainer,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(42.dp)
+                                    .testTag("paths_tab_saved")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = if (backups.isNotEmpty()) "Cloud backups (${backups.size})" else "Cloud backups",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (tab1Selected) cs.onPrimary else cs.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
@@ -385,27 +388,29 @@ internal fun PathsExplorerScreen(
                                 ) {
                                     Text("New folder setup", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                                 }
-                                Button(
-                                    onClick = {
-                                        if (hasCloudConnected) selectedTab = 1 else onOpenCloudSetup()
-                                    },
-                                    shape = CircleShape,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = cs.secondaryContainer,
-                                        contentColor = cs.onSecondaryContainer
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(48.dp)
-                                        .testTag("folder_copy_cloud_setup_button")
-                                ) {
-                                    Text(
-                                        text = "Copy folder setups from cloud",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                if (RevFeatureFlags.isCloudEnabled) {
+                                    Button(
+                                        onClick = {
+                                            if (hasCloudConnected) selectedTab = 1 else onOpenCloudSetup()
+                                        },
+                                        shape = CircleShape,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = cs.secondaryContainer,
+                                            contentColor = cs.onSecondaryContainer
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("folder_copy_cloud_setup_button")
+                                    ) {
+                                        Text(
+                                            text = "Copy folder setups from cloud",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                                 TextButton(
                                     onClick = { activePickerPurpose = FolderPickerPurpose.ONE_TIME_BACKUP },

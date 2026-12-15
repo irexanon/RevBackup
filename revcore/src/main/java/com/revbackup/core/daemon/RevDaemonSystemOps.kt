@@ -5,6 +5,7 @@ import com.revbackup.core.archive.RevMirrorEngine
 import com.revbackup.core.archive.RevPosixFs
 import com.revbackup.core.archive.RevSnapshotEngine
 import com.revbackup.core.ipc.IRevProgressCallback
+import com.revbackup.core.phonedata.RevContactsCalendarWallpaperStore
 import com.revbackup.core.security.RevSecurityGuards
 import org.json.JSONArray
 import org.json.JSONObject
@@ -19,6 +20,7 @@ internal object RevDaemonSystemOps {
     private const val SYSMOUNT_MODULE_DIR = "/data/adb/modules/revbackup_sysmount"
     private val ALLOWED_PHONE_CATEGORIES = setOf("wifi", "bluetooth", "rcs")
     private val HEX_16_REGEX = Regex("^[0-9a-fA-F]{8,64}$")
+    private val LOCALES_CSV_REGEX = Regex("^[A-Za-z0-9,_-]{1,128}$")
     private val RCLONE_SUBCOMMANDS = setOf(
         "version", "lsd", "lsjson", "lsf", "copy", "copyto", "sync", "mkdir", "deletefile", "purge", "about", "check"
     )
@@ -319,6 +321,91 @@ internal object RevDaemonSystemOps {
         }
     }
 
+    fun getAppLocales(packageName: String, userId: Int): JSONObject {
+        if (!RevSecurityGuards.isValidPackageName(packageName) || userId < 0 || userId > 9999) {
+            return JSONObject().put("ok", false).put("locales", "")
+        }
+        val (code, out) = runFixedProcess(
+            listOf("cmd", "locale", "get-app-locales", packageName, "--user", userId.toString()),
+            8
+        )
+        if (code != 0) {
+            return JSONObject().put("ok", false).put("locales", "")
+        }
+        val bracket = Regex("\\[([^\\]]*)\\]").find(out)?.groupValues?.get(1).orEmpty()
+        val cleaned = bracket.split(',').map { it.trim() }.filter { it.isNotBlank() }.joinToString(",")
+        return JSONObject().put("ok", true).put("locales", cleaned)
+    }
+
+    fun setAppLocales(packageName: String, userId: Int, localesCsv: String): Boolean {
+        if (!RevSecurityGuards.isValidPackageName(packageName) || userId < 0 || userId > 9999) return false
+        val clean = localesCsv.split(',').map { it.trim() }.filter { it.isNotBlank() }.joinToString(",")
+        if (clean.isBlank() || !LOCALES_CSV_REGEX.matches(clean)) return false
+        val (code, _) = runFixedProcess(
+            listOf("cmd", "locale", "set-app-locales", packageName, "--user", userId.toString(), "--locales", clean),
+            8
+        )
+        return code == 0
+    }
+
+    fun getNotificationChannelState(packageName: String, userId: Int): JSONObject {
+        if (!RevSecurityGuards.isValidPackageName(packageName) || userId < 0 || userId > 9999) {
+            return JSONObject().put("ok", false)
+        }
+        var (code, out) = runFixedProcess(listOf("dumpsys", "notification", "--noredact"), 12)
+        if (code != 0 || out.isBlank()) {
+            val fb = runFixedProcess(listOf("dumpsys", "notification"), 12)
+            code = fb.first
+            out = fb.second
+        }
+        if (code != 0 || out.isBlank()) {
+            return JSONObject().put("ok", false)
+        }
+        val channels = JSONArray()
+        val muted = JSONArray()
+        var bubbles = -1
+        var inPkg = false
+        val pkgMarker = "AppSettings: $packageName "
+        out.lineSequence().forEach { raw ->
+            val line = raw.trim()
+            if (line.startsWith("AppSettings: ")) {
+                inPkg = line.startsWith(pkgMarker)
+                if (inPkg) {
+                    Regex("(?:bubblePreference|bubbles)=(\\d+)").find(line)?.groupValues?.get(1)?.toIntOrNull()?.let {
+                        bubbles = it
+                    }
+                }
+            } else if (inPkg) {
+                if (line.startsWith("NotificationChannel{")) {
+                    val id = Regex("mId='([^']*)'").find(line)?.groupValues?.get(1).orEmpty()
+                    val name = Regex("mName=([^,}]*)").find(line)?.groupValues?.get(1).orEmpty().trim()
+                    val imp = Regex("mImportance=(\\d+)").find(line)?.groupValues?.get(1)?.toIntOrNull() ?: -1
+                    if (id.isNotBlank()) {
+                        channels.put(JSONObject().put("id", id).put("name", name).put("importance", imp))
+                        if (imp == 0) muted.put(id)
+                    }
+                } else if (line.startsWith("NotificationChannelGroup{") || line.startsWith("AggregatedStats") || line.startsWith("Notification History")) {
+                    inPkg = false
+                }
+            }
+        }
+        return JSONObject()
+            .put("ok", true)
+            .put("bubbles", bubbles)
+            .put("channels", channels)
+            .put("muted_channels", muted)
+    }
+
+    fun setNotificationBubblePreference(packageName: String, userId: Int, bubblePref: Int): Boolean {
+        if (!RevSecurityGuards.isValidPackageName(packageName) || userId < 0 || userId > 9999) return false
+        if (bubblePref !in 0..2) return false
+        val (code, _) = runFixedProcess(
+            listOf("cmd", "notification", "set_bubbles", packageName, bubblePref.toString(), userId.toString()),
+            8
+        )
+        return code == 0
+    }
+
     fun restoreSystemPhoneData(
         category: String,
         archivePath: String,
@@ -334,12 +421,20 @@ internal object RevDaemonSystemOps {
         val targetDir = resolvePhoneCategoryDir(category, forRestore = true)
             ?: return JSONObject().put("ok", false).put("code", "ERR_NOT_FOUND").put("message", "Target directory not found for $category")
         return runCatching {
+            val rcsUid = if (category == "rcs") {
+                queryPackageState("com.google.android.apps.messaging", 0).optInt("uid", -1)
+            } else -1
+            if (category == "rcs" && !targetDir.exists()) {
+                targetDir.mkdirs()
+            }
             val stats = RevArchiveEngine.unpackArchiveToTargets(
                 archiveFile = File(archivePath),
                 targets = listOf(
                     RevArchiveEngine.RestoreTarget(
                         archivePrefix = category,
                         targetDir = targetDir,
+                        targetUid = rcsUid,
+                        targetGid = rcsUid,
                         restoreSelinux = true,
                         requireExplicitOwnership = false
                     )
@@ -351,17 +446,48 @@ internal object RevDaemonSystemOps {
                 }
             )
             RevPosixFs.restoreconRecursive(targetDir)
+            var wifiFallbackAdded = 0
+            var wifiEnterpriseCount = 0
             if (category == "wifi") {
                 runCatching {
                     runFixedProcess(listOf("cmd", "wifi", "set-wifi-enabled", "disabled"), 5)
                     Thread.sleep(600L)
                     runFixedProcess(listOf("cmd", "wifi", "set-wifi-enabled", "enabled"), 5)
+                    Thread.sleep(800L)
+                }
+                val configFile = File(targetDir, "WifiConfigStore.xml")
+                if (configFile.exists()) {
+                    val parsed = RevContactsCalendarWallpaperStore.parseWifiConfigStoreXml(
+                        runCatching { configFile.readText() }.getOrDefault("")
+                    )
+                    wifiEnterpriseCount = parsed.count { it.isEnterprise }
+                    val existingOut = runFixedProcess(listOf("cmd", "wifi", "list-networks"), 6).second
+                    parsed.filter { !it.isEnterprise }.forEach { net ->
+                        if (net.ssid.isNotBlank() && !existingOut.contains(net.ssid)) {
+                            val args = mutableListOf("cmd", "wifi", "add-network", net.ssid)
+                            when {
+                                net.security.contains("SAE", ignoreCase = true) && net.preSharedKey.isNotBlank() -> {
+                                    args += listOf("wpa3", net.preSharedKey)
+                                }
+                                net.preSharedKey.isNotBlank() -> {
+                                    args += listOf("wpa2", net.preSharedKey)
+                                }
+                                else -> args += "open"
+                            }
+                            if (net.hidden) args += "-h"
+                            if (runFixedProcess(args, 5).first == 0) {
+                                wifiFallbackAdded++
+                            }
+                        }
+                    }
                 }
             }
             JSONObject()
                 .put("ok", true)
                 .put("entries", stats.entriesProcessed)
                 .put("bytes", stats.bytesProcessed)
+                .put("wifiFallbackAdded", wifiFallbackAdded)
+                .put("wifiEnterpriseCount", wifiEnterpriseCount)
         }.getOrElse { err ->
             JSONObject().put("ok", false).put("code", "ERR_UNPACK").put("message", err.message ?: "Restore failed")
         }

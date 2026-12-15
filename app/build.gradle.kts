@@ -16,8 +16,16 @@ android {
     applicationId = "com.revbackup.app"
     minSdk = 24
     targetSdk = 36
-    versionCode = 281
-    versionName = "2.7.11"
+    versionCode = 282
+    versionName = "2.7.12"
+
+    val rawChannel = (project.findProperty("REVBACKUP_CHANNEL") as? String)
+      ?: System.getenv("REVBACKUP_CHANNEL")
+      ?: "beta"
+    val channelValue = if (rawChannel.equals("stable", ignoreCase = true)) "stable" else "beta"
+    val enableCloud = channelValue != "stable"
+    buildConfigField("boolean", "ENABLE_CLOUD", enableCloud.toString())
+    buildConfigField("String", "RELEASE_CHANNEL", "\"$channelValue\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

@@ -1,5 +1,6 @@
 package com.revbackup.app.ui.screens
 
+import com.revbackup.app.RevFeatureFlags
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -156,14 +157,16 @@ fun AppsQuickActionsScreen(
                                 onOpenAppsList()
                             }
                         )
-                        DropdownMenuItem(
-                            text = { Text(if (remoteDest == null) "Connect cloud account" else "Cloud sync (${remoteDest.name})") },
-                            leadingIcon = { Icon(Icons.Rounded.Cloud, contentDescription = null) },
-                            onClick = {
-                                menuExpanded = false
-                                onOpenCloudSetup()
-                            }
-                        )
+                        if (RevFeatureFlags.isCloudEnabled) {
+                            DropdownMenuItem(
+                                text = { Text(if (remoteDest == null) "Connect cloud account" else "Cloud sync (${remoteDest.name})") },
+                                leadingIcon = { Icon(Icons.Rounded.Cloud, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onOpenCloudSetup()
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -271,20 +274,22 @@ fun AppsQuickActionsScreen(
                             }
                         )
 
-                        QuickActionSegmentedCard(
-                            title = "Sync latest device backups to cloud",
-                            subtitle = if (remoteDest != null) "Sync latest snapshots to ${remoteDest.name}" else "Sync all latest app backups from device to cloud",
-                            icon = Icons.Rounded.CloudSync,
-                            position = ConnectedGroupPosition.BOTTOM,
-                            pinned = activePinnedKeys.contains("sync_cloud"),
-                            highlighted = false,
-                            onTogglePin = { togglePin("sync_cloud") },
-                            onClick = {
-                                if (remoteDest != null) pendingQuickBackup = QuickAppsActionScope.REDO_EXISTING to remoteDest.id
-                                else onOpenCloudSetup()
-                            },
-                            modifier = Modifier.testTag("qa_sync_cloud")
-                        )
+                        if (RevFeatureFlags.isCloudEnabled) {
+                            QuickActionSegmentedCard(
+                                title = "Sync latest device backups to cloud",
+                                subtitle = if (remoteDest != null) "Sync latest snapshots to ${remoteDest.name}" else "Sync all latest app backups from device to cloud",
+                                icon = Icons.Rounded.CloudSync,
+                                position = ConnectedGroupPosition.BOTTOM,
+                                pinned = activePinnedKeys.contains("sync_cloud"),
+                                highlighted = false,
+                                onTogglePin = { togglePin("sync_cloud") },
+                                onClick = {
+                                    if (remoteDest != null) pendingQuickBackup = QuickAppsActionScope.REDO_EXISTING to remoteDest.id
+                                    else onOpenCloudSetup()
+                                },
+                                modifier = Modifier.testTag("qa_sync_cloud")
+                            )
+                        }
                     }
                 }
             }
@@ -685,23 +690,44 @@ private fun QuickActionSplitRowCard(
                 }
             }
 
-            ConnectedSplitButtons(
-                leftText = leftLabel,
-                leftIcon = null,
-                onLeftClick = onLeftClick,
-                rightText = rightLabel,
-                rightIcon = null,
-                onRightClick = onRightClick,
-                leftContainer = leftContainer,
-                leftContent = leftContent,
-                rightContainer = rightContainer,
-                rightContent = rightContent,
-                leftWeight = 1f,
-                rightWeight = 1f,
-                buttonHeight = 42.dp,
-                leftTag = leftTag,
-                rightTag = rightTag
-            )
+            if (RevFeatureFlags.isCloudEnabled) {
+                ConnectedSplitButtons(
+                    leftText = leftLabel,
+                    leftIcon = null,
+                    onLeftClick = onLeftClick,
+                    rightText = rightLabel,
+                    rightIcon = null,
+                    onRightClick = onRightClick,
+                    leftContainer = leftContainer,
+                    leftContent = leftContent,
+                    rightContainer = rightContainer,
+                    rightContent = rightContent,
+                    leftWeight = 1f,
+                    rightWeight = 1f,
+                    buttonHeight = 42.dp,
+                    leftTag = leftTag,
+                    rightTag = rightTag
+                )
+            } else {
+                Surface(
+                    onClick = onLeftClick,
+                    shape = CircleShape,
+                    color = leftContainer,
+                    contentColor = leftContent,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                        .let { m -> if (leftTag != null) m.testTag(leftTag) else m }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = leftLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
         }
     }
 }

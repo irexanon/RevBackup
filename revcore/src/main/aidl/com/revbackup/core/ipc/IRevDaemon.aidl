@@ -191,4 +191,9 @@ interface IRevDaemon {
         int targetGid,
         boolean restoreSelinux
     );
+
+    String getAppLocales(String packageName, int userId);
+    boolean setAppLocales(String packageName, int userId, String localesCsv);
+    String getNotificationChannelState(String packageName, int userId);
+    boolean setNotificationBubblePreference(String packageName, int userId, int bubblePref);
 }

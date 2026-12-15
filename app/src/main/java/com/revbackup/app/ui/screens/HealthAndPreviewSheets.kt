@@ -852,6 +852,8 @@ fun WifiNetworksModalSheet(
                                             )
                                         }
                                         val passText = when {
+                                            net.isEnterprise && net.preSharedKey.isBlank() ->
+                                                "Enterprise EAP${if (net.identity.isNotBlank()) " · ${net.identity}" else ""}"
                                             net.preSharedKey.isBlank() -> "Open network / no PSK"
                                             revealed -> net.preSharedKey
                                             else -> "•".repeat(net.preSharedKey.length.coerceIn(6, 14))
@@ -867,6 +869,22 @@ fun WifiNetworksModalSheet(
                                                 revealedSsids = if (revealed) revealedSsids - net.ssid else revealedSsids + net.ssid
                                             }
                                         )
+                                        if (net.isEnterprise) {
+                                            val meta = buildList {
+                                                if (net.phase2Method.isNotBlank()) add("Phase2: ${net.phase2Method}")
+                                                if (net.domainSuffixMatch.isNotBlank()) add("Domain: ${net.domainSuffixMatch}")
+                                                if (net.caCertAlias.isNotBlank()) add("CA: ${net.caCertAlias}")
+                                            }
+                                            if (meta.isNotEmpty()) {
+                                                Text(
+                                                    text = meta.joinToString(" · "),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = cs.onSurfaceVariant,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
                                     }
                                     if (net.preSharedKey.isNotBlank()) {
                                         IconButton(

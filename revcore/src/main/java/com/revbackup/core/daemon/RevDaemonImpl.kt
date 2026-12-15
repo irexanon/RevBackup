@@ -756,6 +756,26 @@ class RevDaemonImpl(
         ).toString()
     }
 
+    override fun getAppLocales(packageName: String, userId: Int): String {
+        enforceCallerAuthorized()
+        return RevDaemonSystemOps.getAppLocales(packageName, userId).toString()
+    }
+
+    override fun setAppLocales(packageName: String, userId: Int, localesCsv: String): Boolean {
+        enforceCallerAuthorized()
+        return RevDaemonSystemOps.setAppLocales(packageName, userId, localesCsv)
+    }
+
+    override fun getNotificationChannelState(packageName: String, userId: Int): String {
+        enforceCallerAuthorized()
+        return RevDaemonSystemOps.getNotificationChannelState(packageName, userId).toString()
+    }
+
+    override fun setNotificationBubblePreference(packageName: String, userId: Int, bubblePref: Int): Boolean {
+        enforceCallerAuthorized()
+        return RevDaemonSystemOps.setNotificationBubblePreference(packageName, userId, bubblePref)
+    }
+
     private fun errorJson(code: String, message: String): String =
         JSONObject().put("ok", false).put("code", code).put("message", message).toString()
 

@@ -83,7 +83,7 @@ fun AppBackupSettingsScreen(
     val encryptionSummary = when {
         !config.encryptDataDefault && !config.encryptApkDefault -> "Encryption off"
         config.encryptionPasswordStrategy.equals("standard", ignoreCase = true) ->
-            "Standard · Device-managed AEGIS-256"
+            "Standard · Device-managed Argon2id + AES-256-GCM"
         else -> "Advanced · User password"
     }
 
@@ -500,7 +500,7 @@ fun EncryptionSettingsScreen(
             item {
                 StrategyRadioCard(
                     title = "Standard",
-                    description = "RevBackup automatically encrypts app data and sensitive backups with AEGIS-256 / AES-256-GCM using a managed key stored securely on your device.",
+                    description = "RevBackup encrypts app data and sensitive backups with Argon2id key derivation and AES-256-GCM authenticated encryption using a managed key stored on your device.",
                     selected = !isAdvanced,
                     onClick = {
                         onUpdateConfig {
@@ -560,7 +560,7 @@ fun EncryptionSettingsScreen(
                     SettingsSubSectionTitle("Vault encryption options")
                     ConnectedGroupItem(
                         title = "Encrypt new backups by default",
-                        subtitle = if (config.encryptDataDefault) "AEGIS-256 / AES-256-GCM active for new archives" else "Archives written unencrypted unless overridden",
+                        subtitle = if (config.encryptDataDefault) "Argon2id + AES-256-GCM active for new archives" else "Archives written unencrypted unless overridden",
                         icon = Icons.Rounded.EnhancedEncryption,
                         iconBg = vault.verifiedContainer,
                         iconTint = vault.onVerifiedContainer,
@@ -735,7 +735,12 @@ fun ManageSpaceScreen(
     var confirmClearCache by remember { mutableStateOf(false) }
     var confirmDeleteBackups by remember { mutableStateOf(false) }
     var confirmDeleteAll by remember { mutableStateOf(false) }
+    var confirmCleanOrphans by remember { mutableStateOf(false) }
+    var confirmKeepLast2 by remember { mutableStateOf(false) }
     var confirmCleanCat by remember { mutableStateOf<com.revbackup.app.ui.viewmodel.VaultSpaceCategory?>(null) }
+    val orphanAppsCount = breakdown?.orphanedAppsCount ?: 0
+    val orphanSnapshotsCount = breakdown?.orphanedSnapshotsCount ?: 0
+    val orphanBytes = breakdown?.orphanedBytes ?: 0L
 
     Scaffold(
         containerColor = cs.background,
@@ -874,6 +879,61 @@ fun ManageSpaceScreen(
                 }
             }
 
+            // 3b. Smart backup retention & orphaned apps cleaner
+            item {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = cs.surfaceContainerLow,
+                    border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Smart backup retention",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = cs.onSurface
+                        )
+                        Text(
+                            text = if (orphanAppsCount > 0) {
+                                "$orphanAppsCount uninstalled app(s) have $orphanSnapshotsCount leftover backup(s) (${RevFormatters.formatBytes(orphanBytes)}). Protected/locked snapshots are always preserved."
+                            } else {
+                                "No leftover backups for uninstalled apps. Trim older snapshots per app while keeping protected ones safe."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            FilledTonalButton(
+                                onClick = { confirmCleanOrphans = true },
+                                enabled = orphanSnapshotsCount > 0,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("manage_space_clean_orphans")
+                            ) {
+                                Text("Clean uninstalled", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(
+                                onClick = { confirmKeepLast2 = true },
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("manage_space_keep_last_2")
+                            ) {
+                                Text("Keep last 2 / app", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+
             // 4. Delete backup files card (Material 3 errorContainer + per-category clean)
             item {
                 Surface(
@@ -1003,6 +1063,32 @@ fun ManageSpaceScreen(
         )
     }
 
+    if (confirmCleanOrphans) {
+        DestructiveConfirmDialog(
+            title = "Clean uninstalled app backups?",
+            message = "Deletes $orphanSnapshotsCount unprotected backup(s) across $orphanAppsCount uninstalled app(s) (${RevFormatters.formatBytes(orphanBytes)}). Locked or pinned snapshots remain safe.",
+            confirmLabel = "Clean uninstalled",
+            onConfirm = {
+                onCleanCategory("orphans")
+                confirmCleanOrphans = false
+            },
+            onDismiss = { confirmCleanOrphans = false }
+        )
+    }
+
+    if (confirmKeepLast2) {
+        DestructiveConfirmDialog(
+            title = "Keep only last 2 backups per app?",
+            message = "Deletes older unprotected app snapshots beyond the newest 2 per app. Locked or pinned snapshots are never deleted.",
+            confirmLabel = "Trim older backups",
+            onConfirm = {
+                onCleanCategory("apps_keep_2")
+                confirmKeepLast2 = false
+            },
+            onDismiss = { confirmKeepLast2 = false }
+        )
+    }
+
     if (confirmClearCache) {
         DestructiveConfirmDialog(
             title = "Clear temporary cache?",
@@ -1113,7 +1199,7 @@ fun MessagesBackupSettingsScreen(
             item {
                 ConnectedGroupItem(
                     title = "Encrypt backups",
-                    subtitle = if (enc) "Encrypted with AEGIS-256 by default" else "Unencrypted (tap to enable AEGIS-256 encryption)",
+                    subtitle = if (enc) "Encrypted with AES-256-GCM (Argon2id) by default" else "Unencrypted (tap to enable AES-256-GCM encryption)",
                     icon = Icons.Rounded.Lock,
                     iconBg = vault.warningContainer,
                     iconTint = vault.onWarningContainer,
@@ -1206,7 +1292,7 @@ fun CallLogsBackupSettingsScreen(
             item {
                 ConnectedGroupItem(
                     title = "Encrypt backups",
-                    subtitle = if (enc) "Encrypted with AEGIS-256 by default" else "Unencrypted (tap to enable AEGIS-256 encryption)",
+                    subtitle = if (enc) "Encrypted with AES-256-GCM (Argon2id) by default" else "Unencrypted (tap to enable AES-256-GCM encryption)",
                     icon = Icons.Rounded.Lock,
                     iconBg = vault.warningContainer,
                     iconTint = vault.onWarningContainer,

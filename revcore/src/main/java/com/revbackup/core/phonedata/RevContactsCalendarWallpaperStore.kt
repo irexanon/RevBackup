@@ -56,78 +56,216 @@ class RevContactsCalendarWallpaperStore(private val context: Context) {
         var ssid = ""
         var psk = ""
         var keyMgmt = "OPEN"
+        var eap = ""
+        var phase2 = ""
+        var identity = ""
+        var domainSuffix = ""
+        var caCert = ""
         var inNet = false
         text.lines().forEach { raw ->
             val line = raw.trim()
             when {
                 line.startsWith("network={") -> {
                     inNet = true; ssid = ""; psk = ""; keyMgmt = "WPA/WPA2"
+                    eap = ""; phase2 = ""; identity = ""; domainSuffix = ""; caCert = ""
                 }
                 line == "}" && inNet -> {
                     inNet = false
-                    if (ssid.isNotBlank()) entries.add(WifiNetworkEntry(ssid = ssid, security = keyMgmt, preSharedKey = psk))
+                    if (ssid.isNotBlank()) {
+                        val isEnt = eap.isNotBlank() || keyMgmt.contains("EAP", ignoreCase = true)
+                        val sec = if (isEnt && eap.isNotBlank()) "Enterprise ($eap)" else keyMgmt
+                        entries.add(
+                            WifiNetworkEntry(
+                                ssid = ssid,
+                                security = sec,
+                                preSharedKey = psk,
+                                isEnterprise = isEnt,
+                                eapMethod = eap,
+                                phase2Method = phase2,
+                                identity = identity,
+                                domainSuffixMatch = domainSuffix,
+                                caCertAlias = caCert
+                            )
+                        )
+                    }
                 }
                 inNet && line.startsWith("ssid=") -> ssid = line.removePrefix("ssid=").trim('"')
                 inNet && line.startsWith("psk=") -> psk = line.removePrefix("psk=").trim('"')
+                inNet && line.startsWith("password=") -> if (psk.isBlank()) psk = line.removePrefix("password=").trim('"')
                 inNet && line.startsWith("key_mgmt=") -> keyMgmt = line.removePrefix("key_mgmt=")
+                inNet && line.startsWith("eap=") -> eap = line.removePrefix("eap=").trim('"')
+                inNet && line.startsWith("phase2=") -> phase2 = line.removePrefix("phase2=").trim('"').removePrefix("auth=")
+                inNet && line.startsWith("identity=") -> identity = line.removePrefix("identity=").trim('"')
+                inNet && line.startsWith("domain_suffix_match=") -> domainSuffix = line.removePrefix("domain_suffix_match=").trim('"')
+                inNet && line.startsWith("ca_cert=") -> caCert = line.removePrefix("ca_cert=").trim('"')
             }
         }
         entries.distinctBy { it.ssid }.sortedBy { it.ssid.lowercase(Locale.US) }
     }
 
-    private fun parseWifiConfigStoreXml(xmlText: String): List<WifiNetworkEntry> {
-        val list = mutableListOf<WifiNetworkEntry>()
-        runCatching {
-            val parser = XmlPullParserFactory.newInstance().newPullParser()
-            parser.setInput(xmlText.reader())
-            var inWifiConfig = false
-            var currentAttr = ""
-            var ssid = ""
-            var psk = ""
-            var hidden = false
-            var security = "WPA/WPA2"
-            var event = parser.eventType
-            while (event != XmlPullParser.END_DOCUMENT) {
-                when (event) {
-                    XmlPullParser.START_TAG -> {
-                        if (parser.name == "WifiConfiguration") {
-                            inWifiConfig = true
-                            ssid = ""; psk = ""; hidden = false; security = "Open"
-                        } else if (inWifiConfig) {
-                            currentAttr = parser.getAttributeValue(null, "name").orEmpty()
-                            if (parser.name == "boolean" && currentAttr == "HiddenSSID") {
-                                hidden = parser.getAttributeValue(null, "value") == "true"
-                            }
-                        }
-                    }
-                    XmlPullParser.TEXT -> {
-                        if (inWifiConfig) {
-                            val txt = parser.text?.trim().orEmpty()
-                            when (currentAttr) {
-                                "SSID" -> if (txt.isNotBlank()) ssid = txt.trim('"')
-                                "PreSharedKey" -> if (txt.isNotBlank()) {
-                                    psk = txt.trim('"')
-                                    security = "WPA2/WPA3 PSK"
-                                }
-                                "SAE" -> if (txt.isNotBlank()) security = "WPA3 SAE"
-                            }
-                        }
-                    }
-                    XmlPullParser.END_TAG -> {
-                        if (parser.name == "WifiConfiguration" && inWifiConfig) {
-                            inWifiConfig = false
-                            if (ssid.isNotBlank()) {
-                                list.add(WifiNetworkEntry(ssid = ssid, security = security, preSharedKey = psk, hidden = hidden))
-                            }
-                        } else if (parser.name in setOf("string", "boolean", "byte-array", "int")) {
-                            currentAttr = ""
-                        }
-                    }
-                }
-                event = parser.next()
-            }
+    companion object {
+        private fun eapMethodLabel(raw: String): String = when (raw.trim()) {
+            "0" -> "PEAP"
+            "1" -> "TLS"
+            "2" -> "TTLS"
+            "3" -> "PWD"
+            "4" -> "SIM"
+            "5" -> "AKA"
+            "6" -> "AKA'"
+            "7" -> "UNAUTH_TLS"
+            else -> raw.trim()
         }
-        return list.distinctBy { it.ssid }.sortedBy { it.ssid.lowercase(Locale.US) }
+
+        private fun phase2MethodLabel(raw: String): String = when (raw.trim()) {
+            "0", "NONE" -> ""
+            "1" -> "PAP"
+            "2" -> "MSCHAP"
+            "3" -> "MSCHAPV2"
+            "4" -> "GTC"
+            "5" -> "SIM"
+            "6" -> "AKA"
+            "7" -> "AKA'"
+            else -> raw.trim()
+        }
+
+        fun parseWifiConfigStoreXml(xmlText: String): List<WifiNetworkEntry> {
+            val list = mutableListOf<WifiNetworkEntry>()
+            runCatching {
+                val parser = XmlPullParserFactory.newInstance().newPullParser()
+                parser.setInput(xmlText.reader())
+                var inWifiConfig = false
+                var inEnterpriseConfig = false
+                var currentAttr = ""
+                var ssid = ""
+                var psk = ""
+                var hidden = false
+                var security = "Open"
+                var isEnterprise = false
+                var eapMethod = ""
+                var phase2Method = ""
+                var identity = ""
+                var domainSuffixMatch = ""
+                var caCertAlias = ""
+
+                fun resetFields() {
+                    currentAttr = ""
+                    ssid = ""; psk = ""; hidden = false; security = "Open"
+                    isEnterprise = false; eapMethod = ""; phase2Method = ""
+                    identity = ""; domainSuffixMatch = ""; caCertAlias = ""
+                }
+
+                fun flushEntry() {
+                    if (ssid.isNotBlank()) {
+                        val finalSec = if (isEnterprise) {
+                            if (eapMethod.isNotBlank()) "Enterprise ($eapMethod)" else "WPA2/WPA3 Enterprise"
+                        } else {
+                            security
+                        }
+                        list.add(
+                            WifiNetworkEntry(
+                                ssid = ssid,
+                                security = finalSec,
+                                preSharedKey = psk,
+                                hidden = hidden,
+                                isEnterprise = isEnterprise,
+                                eapMethod = eapMethod,
+                                phase2Method = phase2Method,
+                                identity = identity,
+                                domainSuffixMatch = domainSuffixMatch,
+                                caCertAlias = caCertAlias
+                            )
+                        )
+                    }
+                    resetFields()
+                }
+
+                var event = parser.eventType
+                while (event != XmlPullParser.END_DOCUMENT) {
+                    when (event) {
+                        XmlPullParser.START_TAG -> {
+                            when (parser.name) {
+                                "Network" -> {
+                                    flushEntry()
+                                    inWifiConfig = false
+                                    inEnterpriseConfig = false
+                                }
+                                "WifiConfiguration" -> {
+                                    if (ssid.isNotBlank()) flushEntry()
+                                    inWifiConfig = true
+                                    inEnterpriseConfig = false
+                                }
+                                "WifiEnterpriseConfiguration" -> {
+                                    inEnterpriseConfig = true
+                                    isEnterprise = true
+                                }
+                                else -> if (inWifiConfig || inEnterpriseConfig) {
+                                    currentAttr = parser.getAttributeValue(null, "name").orEmpty()
+                                    val attrVal = parser.getAttributeValue(null, "value").orEmpty()
+                                    when {
+                                        parser.name == "boolean" && currentAttr == "HiddenSSID" -> {
+                                            hidden = attrVal == "true"
+                                        }
+                                        inEnterpriseConfig && parser.name == "int" && currentAttr == "EapMethod" -> {
+                                            val lbl = eapMethodLabel(attrVal)
+                                            if (lbl.isNotBlank()) eapMethod = lbl
+                                        }
+                                        inEnterpriseConfig && parser.name == "int" && currentAttr == "Phase2Method" -> {
+                                            val lbl = phase2MethodLabel(attrVal)
+                                            if (lbl.isNotBlank()) phase2Method = lbl
+                                        }
+                                        parser.name == "string" && currentAttr == "KeyMgmt" && attrVal.contains("EAP", ignoreCase = true) -> {
+                                            isEnterprise = true
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        XmlPullParser.TEXT -> {
+                            if (inWifiConfig || inEnterpriseConfig) {
+                                val txt = parser.text?.trim().orEmpty()
+                                if (txt.isNotBlank()) {
+                                    when (currentAttr) {
+                                        "SSID" -> ssid = txt.trim('"')
+                                        "PreSharedKey" -> {
+                                            psk = txt.trim('"')
+                                            if (!isEnterprise) security = "WPA2/WPA3 PSK"
+                                        }
+                                        "SAE" -> if (!isEnterprise) security = "WPA3 SAE"
+                                        "AllowedKeyMgmt" -> {
+                                            val lower = txt.lowercase(Locale.US)
+                                            if (lower.contains("eap") || lower.contains("802")) {
+                                                isEnterprise = true
+                                            }
+                                        }
+                                        "EapMethod" -> if (inEnterpriseConfig) eapMethod = eapMethodLabel(txt)
+                                        "Phase2Method" -> if (inEnterpriseConfig) phase2Method = phase2MethodLabel(txt)
+                                        "Identity" -> if (inEnterpriseConfig) identity = txt.trim('"')
+                                        "Password" -> if (inEnterpriseConfig && psk.isBlank()) psk = txt.trim('"')
+                                        "DomainSuffixMatch", "DomSuffixMatch" -> if (inEnterpriseConfig) domainSuffixMatch = txt.trim('"')
+                                        "CaCertificateAlias", "CaCertificateAliases" -> if (inEnterpriseConfig) caCertAlias = txt.trim('"')
+                                    }
+                                }
+                            }
+                        }
+                        XmlPullParser.END_TAG -> {
+                            when (parser.name) {
+                                "WifiEnterpriseConfiguration" -> inEnterpriseConfig = false
+                                "WifiConfiguration" -> inWifiConfig = false
+                                "Network" -> {
+                                    inWifiConfig = false
+                                    inEnterpriseConfig = false
+                                    flushEntry()
+                                }
+                                "string", "boolean", "byte-array", "int" -> currentAttr = ""
+                            }
+                        }
+                    }
+                    event = parser.next()
+                }
+                flushEntry()
+            }
+            return list.distinctBy { it.ssid }.sortedBy { it.ssid.lowercase(Locale.US) }
+        }
     }
 
     @SuppressLint("MissingPermission")

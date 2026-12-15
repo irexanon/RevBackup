@@ -290,10 +290,14 @@ private fun RevBackupAppShell(
     var showSplash by rememberSaveable { mutableStateOf(true) }
     var onboardingStep by rememberSaveable { mutableIntStateOf(0) }
     var currentTab by rememberSaveable { mutableIntStateOf(0) }
+    if (!RevFeatureFlags.isCloudEnabled && currentTab == 1) {
+        currentTab = 0
+    }
     // Back stack of sub screens, so Back returns to where the user actually came from.
     var subStack by rememberSaveable { mutableStateOf(ArrayList<ActiveSubScreen>()) }
     val activeSubScreen = subStack.lastOrNull()
     fun navigate(sub: ActiveSubScreen) {
+        if (!RevFeatureFlags.isCloudEnabled && sub == ActiveSubScreen.TELEGRAM) return
         val at = subStack.indexOf(sub)
         subStack = ArrayList(if (at >= 0) subStack.take(at + 1) else subStack + sub)
     }
@@ -351,9 +355,20 @@ private fun RevBackupAppShell(
                 vm.enterAppsMode(AppsScreenMode.RESTORE_ALL_APPS)
                 navigate(ActiveSubScreen.APPS)
             }
-            HomeDestination.RESTORE_ALL_CLOUD, HomeDestination.CLOUD -> {
-                clearSubs()
-                currentTab = 1
+            HomeDestination.RESTORE_ALL_CLOUD -> {
+                if (RevFeatureFlags.isCloudEnabled) {
+                    clearSubs()
+                    currentTab = 1
+                } else {
+                    vm.enterAppsMode(AppsScreenMode.RESTORE_ALL_APPS)
+                    navigate(ActiveSubScreen.APPS)
+                }
+            }
+            HomeDestination.CLOUD -> {
+                if (RevFeatureFlags.isCloudEnabled) {
+                    clearSubs()
+                    currentTab = 1
+                }
             }
             HomeDestination.SPECIAL_MESSAGES -> {
                 specialFocus = SpecialFocusPreset.MESSAGES
@@ -524,12 +539,14 @@ private fun RevBackupAppShell(
     }
 
     val tabs = remember {
-        listOf(
-            FloatingNavTab(0, "Backups", Icons.Rounded.Home, Icons.Outlined.Home, "nav_home"),
-            FloatingNavTab(1, "Cloud", Icons.Rounded.Cloud, Icons.Outlined.CloudQueue, "nav_cloud"),
-            FloatingNavTab(2, "Schedules", Icons.Rounded.Schedule, Icons.Outlined.Schedule, "nav_schedules"),
-            FloatingNavTab(3, "Settings", Icons.Rounded.Settings, Icons.Outlined.Settings, "nav_settings")
-        )
+        buildList {
+            add(FloatingNavTab(0, "Backups", Icons.Rounded.Home, Icons.Outlined.Home, "nav_home"))
+            if (RevFeatureFlags.isCloudEnabled) {
+                add(FloatingNavTab(1, "Cloud", Icons.Rounded.Cloud, Icons.Outlined.CloudQueue, "nav_cloud"))
+            }
+            add(FloatingNavTab(2, "Schedules", Icons.Rounded.Schedule, Icons.Outlined.Schedule, "nav_schedules"))
+            add(FloatingNavTab(3, "Settings", Icons.Rounded.Settings, Icons.Outlined.Settings, "nav_settings"))
+        }
     }
 
     val licenseText = remember { vm.licenseText() }
@@ -852,7 +869,7 @@ private fun RevBackupAppShell(
                                 vm.startQuickAppActionBackup(scope, destId, template)
                             },
                             onRunQuickRestore = { scope, fromCloud ->
-                                if (fromCloud) {
+                                if (fromCloud && RevFeatureFlags.isCloudEnabled) {
                                     clearSubs()
                                     currentTab = 1
                                 } else {
@@ -864,7 +881,7 @@ private fun RevBackupAppShell(
                                 }
                             },
                             onDeleteMissingBackups = { fromCloud ->
-                                if (fromCloud) {
+                                if (fromCloud && RevFeatureFlags.isCloudEnabled) {
                                     clearSubs()
                                     currentTab = 1
                                 } else {
@@ -1180,8 +1197,10 @@ private fun RevBackupAppShell(
                                     }
                                     "open_storage_location" -> navigate(ActiveSubScreen.STORAGE_LOCATION)
                                     "open_cloud" -> {
-                                        clearSubs()
-                                        currentTab = 1
+                                        if (RevFeatureFlags.isCloudEnabled) {
+                                            clearSubs()
+                                            currentTab = 1
+                                        }
                                     }
                                     else -> Unit
                                 }
@@ -1471,12 +1490,12 @@ when (tab) {
                                                                 "backup_updated" -> handleHomeDestination(HomeDestination.APPS_UPDATED)
                                                                 "restore_missing" -> handleHomeDestination(HomeDestination.APPS_NOT_INSTALLED)
                                                                 "delete_missing" -> vm.deleteMissingAppBackups()
-                                                                "sync_cloud" -> { currentTab = 1 }
+                                                                "sync_cloud" -> { if (RevFeatureFlags.isCloudEnabled) currentTab = 1 }
                                                                 else -> navigate(ActiveSubScreen.APPS_QUICK_ACTIONS)
                                                             }
                                                         }
                                                     )
-                                                    1 -> CloudScreen(
+                                                    1 -> if (RevFeatureFlags.isCloudEnabled) CloudScreen(
                                                         state = cloudState,
                                                         isRooted = overview.isRooted,
                                                         onAddDestination = vm::addDestination,

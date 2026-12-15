@@ -190,7 +190,8 @@ object SpecialDataCatalog {
 data class BulkDeleteOptions(
     val keepProtected: Boolean = true,
     val keepLatest: Boolean = true,
-    val packageFilter: Set<String> = emptySet()
+    val packageFilter: Set<String> = emptySet(),
+    val keepMaxPerApp: Int = 0
 )
 
 data class BulkDeleteResult(

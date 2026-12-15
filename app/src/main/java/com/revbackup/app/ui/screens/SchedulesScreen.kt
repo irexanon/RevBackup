@@ -1,5 +1,6 @@
 package com.revbackup.app.ui.screens
 
+import com.revbackup.app.RevFeatureFlags
 import android.content.Context
 import android.content.Intent
 import android.os.Build
@@ -1715,8 +1716,9 @@ private fun CreateScheduleSheet(
                         color = cs.onSurface
                     )
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val allDests = if (destinations.any { it.id == "local" }) destinations
-                        else listOf(DestinationConfig(id = "local", name = "This phone", type = "local", pathOrRemote = "")) + destinations
+                        val visibleDests = if (RevFeatureFlags.isCloudEnabled) destinations else destinations.filter { it.id == "local" }
+                        val allDests = if (visibleDests.any { it.id == "local" }) visibleDests
+                        else listOf(DestinationConfig(id = "local", name = "This phone", type = "local", pathOrRemote = "")) + visibleDests
                         items(allDests, key = { it.id }) { d ->
                             val isLocal = d.id == "local"
                             FilterChip(
@@ -1732,12 +1734,14 @@ private fun CreateScheduleSheet(
                                 label = { Text(if (isLocal) "This phone" else d.name) }
                             )
                         }
-                        item {
-                            AssistChip(
-                                onClick = onOpenCloud,
-                                leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                label = { Text("Add cloud") }
-                            )
+                        if (RevFeatureFlags.isCloudEnabled) {
+                            item {
+                                AssistChip(
+                                    onClick = onOpenCloud,
+                                    leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                    label = { Text("Add cloud") }
+                                )
+                            }
                         }
                     }
                 }

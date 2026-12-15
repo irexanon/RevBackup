@@ -1,5 +1,6 @@
 package com.revbackup.app.ui.screens
 
+import com.revbackup.app.RevFeatureFlags
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -159,12 +160,14 @@ fun MigrateScreen(
                             label = { Text("This phone") }
                         )
                     }
-                    item {
-                        FilterChip(
-                            selected = false,
-                            onClick = onOpenCloud,
-                            label = { Text("From cloud") }
-                        )
+                    if (RevFeatureFlags.isCloudEnabled) {
+                        item {
+                            FilterChip(
+                                selected = false,
+                                onClick = onOpenCloud,
+                                label = { Text("From cloud") }
+                            )
+                        }
                     }
                     item {
                         FilterChip(
@@ -236,25 +239,43 @@ fun MigrateScreen(
                                     color = cs.onSecondaryContainer
                                 )
                                 Text(
-                                    text = "Back up your apps first, or download an existing backup from your connected cloud storage.",
+                                    text = if (RevFeatureFlags.isCloudEnabled) {
+                                        "Back up your apps first, or download an existing backup from your connected cloud storage."
+                                    } else {
+                                        "Back up your apps first to create local device snapshots you can restore anytime."
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = cs.onSecondaryContainer.copy(alpha = 0.82f),
                                     textAlign = androidx.compose.ui.text.style.TextAlign.Center
                                 )
                                 Spacer(Modifier.height(4.dp))
-                                ConnectedSplitButtons(
-                                    leftText = "Back up now",
-                                    leftIcon = Icons.Rounded.CloudUpload,
-                                    onLeftClick = onBack,
-                                    rightText = "Open Cloud",
-                                    rightIcon = Icons.Rounded.CloudDownload,
-                                    onRightClick = onOpenCloud,
-                                    leftContainer = cs.secondary,
-                                    leftContent = cs.onSecondary,
-                                    rightContainer = cs.surfaceContainerHigh,
-                                    rightContent = cs.onSecondaryContainer,
-                                    buttonHeight = 48.dp
-                                )
+                                if (RevFeatureFlags.isCloudEnabled) {
+                                    ConnectedSplitButtons(
+                                        leftText = "Back up now",
+                                        leftIcon = Icons.Rounded.CloudUpload,
+                                        onLeftClick = onBack,
+                                        rightText = "Open Cloud",
+                                        rightIcon = Icons.Rounded.CloudDownload,
+                                        onRightClick = onOpenCloud,
+                                        leftContainer = cs.secondary,
+                                        leftContent = cs.onSecondary,
+                                        rightContainer = cs.surfaceContainerHigh,
+                                        rightContent = cs.onSecondaryContainer,
+                                        buttonHeight = 48.dp
+                                    )
+                                } else {
+                                    Button(
+                                        onClick = onBack,
+                                        shape = CircleShape,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = cs.secondary,
+                                            contentColor = cs.onSecondary
+                                        ),
+                                        modifier = Modifier.height(48.dp)
+                                    ) {
+                                        Text("Back up now", fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
                             }
                         }
                     }
@@ -862,11 +883,48 @@ fun MigrateScreen(
     }
 
     if (showBatchRestoreConfirm) {
+        val encryptedCount = uniqueAppBackups.count { it.encrypted }
+        val totalRestoreBytes = uniqueAppBackups.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+        val installedCount = (uniqueAppBackups.size - notInstalledCount).coerceAtLeast(0)
         AlertDialog(
             onDismissRequest = { showBatchRestoreConfirm = false },
             title = { Text("Restore ${uniqueAppBackups.size} ${if (uniqueAppBackups.size == 1) "app" else "apps"}?") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = cs.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Pre-flight summary",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = cs.primary
+                            )
+                            Text(
+                                text = buildList {
+                                    if (notInstalledCount > 0) add("$notInstalledCount fresh install")
+                                    if (installedCount > 0) add("$installedCount update/overwrite")
+                                    if (encryptedCount > 0) add("$encryptedCount encrypted")
+                                    if (totalRestoreBytes > 0L) add(RevFormatters.formatBytes(totalRestoreBytes))
+                                }.joinToString(" · "),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurface
+                            )
+                            if (!isRooted) {
+                                Text(
+                                    text = "Non-root mode restores APKs & accessible media; private /data/data requires Root.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
                     Text(
                         text = if (isRooted) {
                             "This will restore the latest backup (APK and app data) for ${uniqueAppBackups.size} saved app(s)."

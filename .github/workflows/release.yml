@@ -48,39 +48,63 @@ jobs:
             echo "$KEYSTORE_BASE64" | base64 --decode > "${{ runner.temp }}/release.jks"
           fi
 
-      - name: Build signed Release APK
+      - name: Run Unit Tests
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :revcore:testDebugUnitTest :app:testDebugUnitTest --no-daemon --no-configuration-cache
+
+      - name: Build signed Stable (Local-Only) Release APK
         env:
           KEYSTORE_PATH: ${{ runner.temp }}/release.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD || secrets.KEYSTORE_PASSWORD || 'revbackup_ci_pass' }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS || 'upload' }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.STORE_PASSWORD || secrets.KEYSTORE_PASSWORD || 'revbackup_ci_pass' }}
         run: |
-          chmod +x ./gradlew
-          ./gradlew :revcore:testDebugUnitTest assembleRelease --no-daemon --no-configuration-cache
+          TAG="${GITHUB_REF_NAME:-v2.7.12}"
+          ./gradlew assembleRelease -PREVBACKUP_CHANNEL=stable --no-daemon --no-configuration-cache
+          STABLE_APK="RevBackup-${TAG}-stable-local.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$STABLE_APK"
+          sha256sum "$STABLE_APK" > "${STABLE_APK}.sha256"
 
-      - name: Package release artifact & checksum
+      - name: Build signed Beta (Cloud-Enabled) Release APK
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/release.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD || secrets.KEYSTORE_PASSWORD || 'revbackup_ci_pass' }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS || 'upload' }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.STORE_PASSWORD || secrets.KEYSTORE_PASSWORD || 'revbackup_ci_pass' }}
+        run: |
+          TAG="${GITHUB_REF_NAME:-v2.7.12}"
+          ./gradlew assembleRelease -PREVBACKUP_CHANNEL=beta --no-daemon --no-configuration-cache
+          BETA_APK="RevBackup-${TAG}-beta-cloud.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$BETA_APK"
+          sha256sum "$BETA_APK" > "${BETA_APK}.sha256"
+
+      - name: Collect release artifacts
         id: pkg
         run: |
-          TAG="${GITHUB_REF_NAME:-v1.0.0}"
-          OUT_APK="RevBackup-${TAG}-release.apk"
-          cp app/build/outputs/apk/release/app-release.apk "$OUT_APK"
-          sha256sum "$OUT_APK" > "${OUT_APK}.sha256"
-          echo "apk=$OUT_APK" >> "$GITHUB_OUTPUT"
-          echo "sha=${OUT_APK}.sha256" >> "$GITHUB_OUTPUT"
+          TAG="${GITHUB_REF_NAME:-v2.7.12}"
+          echo "stable_apk=RevBackup-${TAG}-stable-local.apk" >> "$GITHUB_OUTPUT"
+          echo "stable_sha=RevBackup-${TAG}-stable-local.apk.sha256" >> "$GITHUB_OUTPUT"
+          echo "beta_apk=RevBackup-${TAG}-beta-cloud.apk" >> "$GITHUB_OUTPUT"
+          echo "beta_sha=RevBackup-${TAG}-beta-cloud.apk.sha256" >> "$GITHUB_OUTPUT"
 
-      - name: Upload workflow artifact
+      - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: RevBackup-release-apk
+          name: RevBackup-release-apks
           path: |
-            ${{ steps.pkg.outputs.apk }}
-            ${{ steps.pkg.outputs.sha }}
+            ${{ steps.pkg.outputs.stable_apk }}
+            ${{ steps.pkg.outputs.stable_sha }}
+            ${{ steps.pkg.outputs.beta_apk }}
+            ${{ steps.pkg.outputs.beta_sha }}
 
-      - name: Upload APK to GitHub Release
+      - name: Upload Stable & Beta APKs to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            ${{ steps.pkg.outputs.apk }}
-            ${{ steps.pkg.outputs.sha }}
+            ${{ steps.pkg.outputs.stable_apk }}
+            ${{ steps.pkg.outputs.stable_sha }}
+            ${{ steps.pkg.outputs.beta_apk }}
+            ${{ steps.pkg.outputs.beta_sha }}
           generate_release_notes: true

@@ -1,5 +1,6 @@
 package com.revbackup.app.ui.screens
 
+import com.revbackup.app.RevFeatureFlags
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -321,20 +322,22 @@ internal fun SwiftFoldersScreen(
                                 selectedContentColor = cs.primary,
                                 unselectedContentColor = cs.onSurfaceVariant
                             )
-                            Tab(
-                                selected = selectedTab == 1,
-                                onClick = { selectedTab = 1 },
-                                text = {
-                                    Text(
-                                        text = "Cloud backups",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = if (selectedTab == 1) FontWeight.SemiBold else FontWeight.Normal,
-                                        maxLines = 1
-                                    )
-                                },
-                                selectedContentColor = cs.primary,
-                                unselectedContentColor = cs.onSurfaceVariant
-                            )
+                            if (RevFeatureFlags.isCloudEnabled) {
+                                Tab(
+                                    selected = selectedTab == 1,
+                                    onClick = { selectedTab = 1 },
+                                    text = {
+                                        Text(
+                                            text = "Cloud backups",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = if (selectedTab == 1) FontWeight.SemiBold else FontWeight.Normal,
+                                            maxLines = 1
+                                        )
+                                    },
+                                    selectedContentColor = cs.primary,
+                                    unselectedContentColor = cs.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }
@@ -382,18 +385,20 @@ internal fun SwiftFoldersScreen(
                                     Spacer(Modifier.width(8.dp))
                                     Text("New folder setup", fontWeight = FontWeight.SemiBold)
                                 }
-                                FilledTonalButton(
-                                    onClick = onOpenCloudSetup,
-                                    shape = CircleShape,
-                                    colors = ButtonDefaults.filledTonalButtonColors(
-                                        containerColor = cs.primaryContainer,
-                                        contentColor = cs.onPrimaryContainer
-                                    ),
-                                    modifier = Modifier.defaultMinSize(minHeight = 44.dp)
-                                ) {
-                                    Icon(Icons.Rounded.CloudDownload, null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Copy folder setups from cloud", fontWeight = FontWeight.Medium)
+                                if (RevFeatureFlags.isCloudEnabled) {
+                                    FilledTonalButton(
+                                        onClick = onOpenCloudSetup,
+                                        shape = CircleShape,
+                                        colors = ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = cs.primaryContainer,
+                                            contentColor = cs.onPrimaryContainer
+                                        ),
+                                        modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.CloudDownload, null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Copy folder setups from cloud", fontWeight = FontWeight.Medium)
+                                    }
                                 }
                             }
                         }
@@ -1257,7 +1262,7 @@ internal fun SwiftFoldersScreen(
                         }
 
                         // Cloud Backups Card
-                        item {
+                        if (RevFeatureFlags.isCloudEnabled) item {
                             VaultCard(
                                 containerColor = cs.surfaceContainer,
                                 contentPadding = PaddingValues(18.dp),
@@ -1403,26 +1408,28 @@ internal fun SwiftFoldersScreen(
                                         Text("Device", fontWeight = FontWeight.SemiBold, color = if (toDevice) cs.onPrimaryContainer else cs.onSurface)
                                     }
                                 }
-                                Surface(
-                                    onClick = {
-                                        if (hasCloudConnected) toCloud = !toCloud else {
-                                            showBackupStrategySheet = false
-                                            onOpenCloudSetup()
-                                        }
-                                    },
-                                    shape = CircleShape,
-                                    color = if (toCloud && hasCloudConnected) cs.primaryContainer else cs.surfaceContainer,
-                                    border = BorderStroke(1.2.dp, if (toCloud && hasCloudConnected) cs.primary else cs.outlineVariant),
-                                    modifier = Modifier.weight(1f).height(46.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxSize(),
-                                        horizontalArrangement = Arrangement.Center,
-                                        verticalAlignment = Alignment.CenterVertically
+                                if (RevFeatureFlags.isCloudEnabled) {
+                                    Surface(
+                                        onClick = {
+                                            if (hasCloudConnected) toCloud = !toCloud else {
+                                                showBackupStrategySheet = false
+                                                onOpenCloudSetup()
+                                            }
+                                        },
+                                        shape = CircleShape,
+                                        color = if (toCloud && hasCloudConnected) cs.primaryContainer else cs.surfaceContainer,
+                                        border = BorderStroke(1.2.dp, if (toCloud && hasCloudConnected) cs.primary else cs.outlineVariant),
+                                        modifier = Modifier.weight(1f).height(46.dp)
                                     ) {
-                                        Icon(if (toCloud && hasCloudConnected) Icons.Rounded.Check else Icons.Rounded.Cloud, null, tint = if (toCloud && hasCloudConnected) cs.onPrimaryContainer else cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(8.dp))
-                                        Text("Cloud", fontWeight = FontWeight.SemiBold, color = if (toCloud && hasCloudConnected) cs.onPrimaryContainer else cs.onSurface)
+                                        Row(
+                                            modifier = Modifier.fillMaxSize(),
+                                            horizontalArrangement = Arrangement.Center,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(if (toCloud && hasCloudConnected) Icons.Rounded.Check else Icons.Rounded.Cloud, null, tint = if (toCloud && hasCloudConnected) cs.onPrimaryContainer else cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(8.dp))
+                                            Text("Cloud", fontWeight = FontWeight.SemiBold, color = if (toCloud && hasCloudConnected) cs.onPrimaryContainer else cs.onSurface)
+                                        }
                                     }
                                 }
                             }

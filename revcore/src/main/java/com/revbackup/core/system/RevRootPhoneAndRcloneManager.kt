@@ -170,7 +170,16 @@ class RevRootPhoneAndRcloneManager(
                     passphrase = usePass
                 )
                 if (res.optBoolean("ok", false)) {
-                    summary.add("Wi-Fi networks (toggle Wi-Fi or reboot to reload)")
+                    val fallbackAdded = res.optInt("wifiFallbackAdded", 0)
+                    val entCount = res.optInt("wifiEnterpriseCount", 0)
+                    val extra = buildList {
+                        if (fallbackAdded > 0) add("+$fallbackAdded cross-ROM via cmd wifi")
+                        if (entCount > 0) add("$entCount Enterprise EAP (re-check CA cert if needed)")
+                    }
+                    summary.add(
+                        if (extra.isEmpty()) "Wi-Fi networks (toggle Wi-Fi or reboot to reload)"
+                        else "Wi-Fi networks (${extra.joinToString("; ")})"
+                    )
                 } else {
                     summary.add("Wi-Fi restore failed: ${res.optString("message", "root service error")}")
                 }
@@ -205,24 +214,17 @@ class RevRootPhoneAndRcloneManager(
                 onProgress(89, "restoring", "rcs")
                 val msgPkg = "com.google.android.apps.messaging"
                 RevDaemonClient.forceStop(context, RevDaemonClient.Backend.ROOT, msgPkg)
-                val uid = runCatching { context.packageManager.getApplicationInfo(msgPkg, 0).uid }.getOrDefault(-1)
-                if (uid > 0) {
-                    val res = RevDaemonClient.restoreAppDataTree(
-                        context = context,
-                        backend = RevDaemonClient.Backend.ROOT,
-                        packageName = msgPkg,
-                        archivePath = arc.absolutePath,
-                        targetDataDir = "/data/user/0/$msgPkg/databases",
-                        targetDeDataDir = "",
-                        targetUid = uid,
-                        targetGid = uid,
-                        restoreSelinux = true,
-                        cleanRestore = false,
-                        passphrase = usePass
-                    )
-                    if (res.optBoolean("ok", false)) {
-                        summary.add("RCS databases")
-                    }
+                val res = RevDaemonClient.restoreSystemPhoneData(
+                    context = context,
+                    backend = RevDaemonClient.Backend.ROOT,
+                    category = "rcs",
+                    archivePath = arc.absolutePath,
+                    passphrase = usePass
+                )
+                if (res.optBoolean("ok", false)) {
+                    summary.add("RCS databases (${res.optInt("entries", 0)} files)")
+                } else {
+                    summary.add("RCS restore failed: ${res.optString("message", "root service error")}")
                 }
             }
         }

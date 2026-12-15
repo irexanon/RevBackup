@@ -1,5 +1,6 @@
 package com.revbackup.app.ui.viewmodel
 
+import com.revbackup.app.RevFeatureFlags
 import android.app.Application
 import android.content.Intent
 import android.content.pm.PackageInstaller
@@ -194,7 +195,10 @@ data class VaultSpaceBreakdown(
     val freeDeviceBytes: Long = 0L,
     val vaultTotalBytes: Long = 0L,
     val cacheBytes: Long = 0L,
-    val categories: List<VaultSpaceCategory> = emptyList()
+    val categories: List<VaultSpaceCategory> = emptyList(),
+    val orphanedAppsCount: Int = 0,
+    val orphanedSnapshotsCount: Int = 0,
+    val orphanedBytes: Long = 0L
 )
 
 data class AutomateUiState(
@@ -451,7 +455,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
             val report = engine.vault.runBackupHealthScan(
                 apps = _appsState.value.apps,
                 backups = _appsState.value.backups,
-                destinations = _cloudState.value.destinations,
+                destinations = if (RevFeatureFlags.isCloudEnabled) _cloudState.value.destinations else emptyList(),
                 shizukuStatus = _shizukuStatus.value
             )
             _healthReport.value = report.getOrNull()
@@ -586,7 +590,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
                 EngineBackupRequest.BatchApps(
                     apps = targets,
                     template = template,
-                    autoCloudUpload = prefs.autoCloudUpload,
+                    autoCloudUpload = RevFeatureFlags.isCloudEnabled && prefs.autoCloudUpload,
                     autoCloudWifiOnly = prefs.autoCloudWifiOnly
                 )
             )
@@ -618,17 +622,18 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
         val rooted = overview.value.isRooted
+        val effectiveDestId = if (RevFeatureFlags.isCloudEnabled) destId else "local"
         val template = (templateOverride ?: BackupRequest(
             packageName = "",
             userId = st.selectedUserId,
             mode = BackupMode.FULL,
             compression = if (rooted) CompressionCodec.ZSTD else CompressionCodec.GZIP,
             items = if (rooted) setOf(BackupItemType.APK, BackupItemType.DATA, BackupItemType.PERMISSIONS) else setOf(BackupItemType.APK, BackupItemType.MEDIA),
-            destId = destId,
+            destId = effectiveDestId,
             verify = true
         )).copy(
             userId = st.selectedUserId,
-            destId = templateOverride?.destId?.ifBlank { destId } ?: destId
+            destId = if (RevFeatureFlags.isCloudEnabled) (templateOverride?.destId?.ifBlank { effectiveDestId } ?: effectiveDestId) else "local"
         )
         val prefs = uiPreferences.value
         safeLaunch {
@@ -636,8 +641,8 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
                 EngineBackupRequest.BatchApps(
                     apps = targets,
                     template = template,
-                    autoCloudUpload = prefs.autoCloudUpload || destId != "local",
-                    autoCloudWifiOnly = if (destId != "local") false else prefs.autoCloudWifiOnly
+                    autoCloudUpload = RevFeatureFlags.isCloudEnabled && (prefs.autoCloudUpload || effectiveDestId != "local"),
+                    autoCloudWifiOnly = if (effectiveDestId != "local") false else prefs.autoCloudWifiOnly
                 )
             )
         }
@@ -734,8 +739,9 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun startSingleBackup(app: AppEntry, request: BackupRequest) {
         val prefs = uiPreferences.value
-        safeLaunch { engine.startBackup(EngineBackupRequest.SingleApp(app, request, prefs.autoCloudUpload, prefs.autoCloudWifiOnly)) }
-        if (!request.dryRun) _showOpProgressOverlay.value = true
+        val safeReq = if (RevFeatureFlags.isCloudEnabled) request else request.copy(destId = "local")
+        safeLaunch { engine.startBackup(EngineBackupRequest.SingleApp(app, safeReq, RevFeatureFlags.isCloudEnabled && prefs.autoCloudUpload, prefs.autoCloudWifiOnly)) }
+        if (!safeReq.dryRun) _showOpProgressOverlay.value = true
     }
 
     fun startBatchBackup(template: BackupRequest) {
@@ -745,7 +751,8 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
         val prefs = uiPreferences.value
-        safeLaunch { engine.startBackup(EngineBackupRequest.BatchApps(selected, template, prefs.autoCloudUpload, prefs.autoCloudWifiOnly)) }
+        val safeTemplate = if (RevFeatureFlags.isCloudEnabled) template else template.copy(destId = "local")
+        safeLaunch { engine.startBackup(EngineBackupRequest.BatchApps(selected, safeTemplate, RevFeatureFlags.isCloudEnabled && prefs.autoCloudUpload, prefs.autoCloudWifiOnly)) }
         clearSelection()
         if (!template.dryRun) _showOpProgressOverlay.value = true
     }
@@ -1208,6 +1215,10 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
     // ---- Cloud, Rclone, Telegram, Migration ----
 
     fun refreshCloud() {
+        if (!RevFeatureFlags.isCloudEnabled) {
+            _cloudState.value = CloudUiState()
+            return
+        }
         safeLaunch {
             val dests = engine.cloud.loadDestinations().getOrDefault(emptyList())
             val remotes = engine.cloud.loadRcloneRemotes().getOrDefault(emptyList())
@@ -2121,8 +2132,11 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setAutoCloudUpload(enabled: Boolean) {
         safeLaunch {
-            prefsRepo.setAutoCloudUpload(enabled)
-            engine.emitMessage(if (enabled) "New backups will auto-upload to cloud" else "Auto-upload paused")
+            val effective = RevFeatureFlags.isCloudEnabled && enabled
+            prefsRepo.setAutoCloudUpload(effective)
+            if (RevFeatureFlags.isCloudEnabled) {
+                engine.emitMessage(if (effective) "New backups will auto-upload to cloud" else "Auto-upload paused")
+            }
         }
     }
 
@@ -2737,13 +2751,20 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
             VaultSpaceCategory("wifi", "WiFi networks", "${wifiList.size + otherSpecial.size} snapshot(s)", wifiBytes + otherSpecialBytes, wifiList.size + otherSpecial.size),
             VaultSpaceCategory("cache", "Temporary cache", "Safe to clear anytime", cacheBytes, if (cacheBytes > 0L) 1 else 0)
         )
+        val installedPkgs = _appsState.value.apps.filter { it.isInstalled }.map { it.packageName }.toSet()
+        val orphanSnapshots = appsBackups.filter { it.packageName !in installedPkgs }
+        val orphanAppsCount = orphanSnapshots.map { it.packageName }.distinct().size
+        val orphanBytes = orphanSnapshots.sumOf { it.sizeBytes.coerceAtLeast(0L) }
         val vaultTotal = (appsBytes + foldersBytes + msgBytes + callBytes + wallBytes + wifiBytes + otherSpecialBytes).coerceAtLeast(ov.backupsSizeBytes)
         return VaultSpaceBreakdown(
             totalDeviceBytes = totalDev,
             freeDeviceBytes = freeDev.coerceAtLeast(ov.freeStorageBytes),
             vaultTotalBytes = vaultTotal,
             cacheBytes = cacheBytes,
-            categories = categories
+            categories = categories,
+            orphanedAppsCount = orphanAppsCount,
+            orphanedSnapshotsCount = orphanSnapshots.size,
+            orphanedBytes = orphanBytes
         )
     }
 
@@ -2777,6 +2798,28 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
                     keepProtected = true
                 )
             )
+            "apps_keep_2" -> bulkDeleteBackups(
+                BulkDeleteOptions(
+                    keepLatest = true,
+                    keepProtected = true,
+                    keepMaxPerApp = 2
+                )
+            )
+            "orphans" -> {
+                val installedPkgs = _appsState.value.apps.filter { it.isInstalled }.map { it.packageName }.toSet()
+                val orphanPkgs = _appsState.value.backups.map { it.packageName }.toSet() - installedPkgs
+                if (orphanPkgs.isEmpty()) {
+                    engine.emitMessage("No backups of uninstalled apps found")
+                } else {
+                    bulkDeleteBackups(
+                        BulkDeleteOptions(
+                            keepLatest = false,
+                            keepProtected = true,
+                            packageFilter = orphanPkgs
+                        )
+                    )
+                }
+            }
             "folders" -> safeLaunch {
                 val items = _systemState.value.pathBackups
                 var removed = 0

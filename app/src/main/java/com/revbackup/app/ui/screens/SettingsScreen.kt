@@ -1,5 +1,6 @@
 package com.revbackup.app.ui.screens
 
+import com.revbackup.app.RevFeatureFlags
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -140,7 +141,7 @@ fun SettingsScreen(
     val encryptionSummary = when {
         !config.encryptDataDefault && !config.encryptApkDefault -> "Encryption off"
         config.encryptionPasswordStrategy.equals("standard", ignoreCase = true) ->
-            "Standard · Device-managed AEGIS-256"
+            "Standard · Device-managed Argon2id + AES-256-GCM"
         globalPassSet -> "Advanced · Password saved"
         else -> "Advanced · Set password"
     }
@@ -587,7 +588,12 @@ fun SettingsScreen(
                 )
                 ConnectedGroupItem(
                     title = "Advanced settings",
-                    subtitle = if (overview.isRooted) "Root tools, snapshot verify, cloud CLI & verifier" else "Snapshot verify, cloud CLI & vault diagnostics",
+                    subtitle = when {
+                        RevFeatureFlags.isCloudEnabled && overview.isRooted -> "Root tools, snapshot verify, cloud CLI & verifier"
+                        RevFeatureFlags.isCloudEnabled -> "Snapshot verify, cloud CLI & vault diagnostics"
+                        overview.isRooted -> "Root tools, snapshot verify & local verifier"
+                        else -> "Snapshot verify & local vault diagnostics"
+                    },
                     icon = Icons.Rounded.Tune,
                     iconBg = MaterialTheme.colorScheme.secondaryContainer,
                     iconTint = MaterialTheme.colorScheme.onSecondaryContainer,

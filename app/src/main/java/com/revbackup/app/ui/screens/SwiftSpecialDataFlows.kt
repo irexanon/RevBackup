@@ -1,5 +1,6 @@
 package com.revbackup.app.ui.screens
 
+import com.revbackup.app.RevFeatureFlags
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
@@ -300,40 +301,42 @@ private fun SwiftBackupLocationSheet(
                     }
                 }
 
-                Surface(
-                    onClick = {
-                        if (hasCloudConnected) toCloud = !toCloud else {
-                            onDismiss()
-                            onOpenCloudSetup()
-                        }
-                    },
-                    shape = CircleShape,
-                    color = if (toCloud && hasCloudConnected) cs.primaryContainer else cs.surfaceContainer,
-                    border = BorderStroke(
-                        1.2.dp,
-                        if (toCloud && hasCloudConnected) cs.primary else cs.outlineVariant
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxSize(),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
+                if (RevFeatureFlags.isCloudEnabled) {
+                    Surface(
+                        onClick = {
+                            if (hasCloudConnected) toCloud = !toCloud else {
+                                onDismiss()
+                                onOpenCloudSetup()
+                            }
+                        },
+                        shape = CircleShape,
+                        color = if (toCloud && hasCloudConnected) cs.primaryContainer else cs.surfaceContainer,
+                        border = BorderStroke(
+                            1.2.dp,
+                            if (toCloud && hasCloudConnected) cs.primary else cs.outlineVariant
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
                     ) {
-                        Icon(
-                            imageVector = if (toCloud && hasCloudConnected) Icons.Rounded.Check else Icons.Rounded.Cloud,
-                            contentDescription = null,
-                            tint = if (toCloud && hasCloudConnected) cs.onPrimaryContainer else cs.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "Cloud",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (toCloud && hasCloudConnected) cs.onPrimaryContainer else cs.onSurface
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxSize(),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (toCloud && hasCloudConnected) Icons.Rounded.Check else Icons.Rounded.Cloud,
+                                contentDescription = null,
+                                tint = if (toCloud && hasCloudConnected) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Cloud",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (toCloud && hasCloudConnected) cs.onPrimaryContainer else cs.onSurface
+                            )
+                        }
                     }
                 }
             }
@@ -390,6 +393,7 @@ private fun SwiftCloudBackupsCard(
     hasCloudConnected: Boolean,
     onOpenCloudSetup: () -> Unit
 ) {
+    if (!RevFeatureFlags.isCloudEnabled) return
     val cs = MaterialTheme.colorScheme
     VaultCard(
         containerColor = cs.surfaceContainer,

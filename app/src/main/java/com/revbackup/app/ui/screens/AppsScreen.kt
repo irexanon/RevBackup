@@ -1,5 +1,6 @@
 package com.revbackup.app.ui.screens
 
+import com.revbackup.app.RevFeatureFlags
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -397,7 +398,7 @@ fun AppsScreen(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f, fill = false)
                                     )
-                                    if (state.screenMode == AppsScreenMode.LOCAL_APPS) {
+                                    if (state.screenMode == AppsScreenMode.LOCAL_APPS && RevFeatureFlags.isCloudEnabled) {
                                         Icon(
                                             imageVector = Icons.Rounded.ArrowDropDown,
                                             contentDescription = "Choose app list",
@@ -1585,23 +1586,74 @@ fun AppsScreen(
         val selectedAppList = remember(state.selectedPackages, state.apps) {
             state.apps.filter { state.selectedPackages.contains(it.packageName) }.sortedBy { it.label.lowercase() }
         }
+        val latestBackupByPkg = remember(state.backups, state.selectedPackages) {
+            state.backups.filter { it.packageName in state.selectedPackages }
+                .groupBy { it.packageName }
+                .mapValues { (_, list) -> list.maxByOrNull { it.createdAt } }
+        }
+        val installedByPkg = remember(state.apps) { state.apps.associateBy { it.packageName } }
+        val preflightFresh = latestBackupByPkg.keys.count { pkg -> installedByPkg[pkg]?.isInstalled != true }
+        val preflightOverwrite = latestBackupByPkg.keys.size - preflightFresh
+        val preflightDowngrade = latestBackupByPkg.entries.count { (pkg, b) ->
+            val inst = installedByPkg[pkg]
+            b != null && inst != null && inst.isInstalled && b.versionCode > 0 && inst.versionCode > b.versionCode
+        }
+        val preflightEncrypted = latestBackupByPkg.values.count { it?.encrypted == true }
+        val preflightHasPrivateData = latestBackupByPkg.values.any { it != null && "data" in it.items }
         AlertDialog(
             onDismissRequest = { showBatchRestoreDialog = false },
             title = {
-                val restorable = state.backups.map { it.packageName }.toSet().count { it in state.selectedPackages }
+                val restorable = latestBackupByPkg.size
                 Text("Restore $restorable app${if (restorable == 1) "" else "s"}")
             },
             text = {
                 LazyColumn(
-                    modifier = Modifier.heightIn(max = 380.dp),
+                    modifier = Modifier.heightIn(max = 400.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     item {
-                        Text(
-                            "Restores the newest saved backup for each selected app.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("batch_restore_preflight_card")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    "Pre-flight check",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    buildList {
+                                        if (preflightFresh > 0) add("$preflightFresh fresh install")
+                                        if (preflightOverwrite > 0) add("$preflightOverwrite update/overwrite")
+                                        if (preflightEncrypted > 0) add("$preflightEncrypted encrypted")
+                                    }.joinToString(" · ").ifBlank { "Ready to restore newest snapshot per app" },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                if (preflightDowngrade > 0) {
+                                    Text(
+                                        "$preflightDowngrade app(s) have a newer version installed than the backup (downgrade risk).",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                                if (!isRooted && preflightHasPrivateData) {
+                                    Text(
+                                        "Private app data will be skipped without Root; APK and accessible media will restore.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
                     }
                     item {
                         SecretTextField(
@@ -1786,7 +1838,7 @@ internal fun BatchBackupOptionsSheet(
     var confirmSsaid by remember { mutableStateOf(false) }
     var includeNetpolicy by remember { mutableStateOf(isRooted && engineConfig.includeNetpolicyDefault) }
     var manualBackup by remember { mutableStateOf(true) }
-    var destId by remember { mutableStateOf(initialDestId.ifBlank { destinations.firstOrNull()?.id ?: "local" }) }
+    var destId by remember { mutableStateOf(if (!RevFeatureFlags.isCloudEnabled) "local" else initialDestId.ifBlank { destinations.firstOrNull()?.id ?: "local" }) }
     var showAdvanced by remember { mutableStateOf(false) }
 
     val availableCodecs = if (isRooted) CompressionCodec.entries else listOf(CompressionCodec.GZIP, CompressionCodec.NONE)
@@ -1978,7 +2030,9 @@ internal fun BatchBackupOptionsSheet(
                         color = cs.onSurface
                     )
 
-                    val remoteDests = remember(destinations) { destinations.filter { it.id != "local" } }
+                    val remoteDests = remember(destinations) {
+                        if (RevFeatureFlags.isCloudEnabled) destinations.filter { it.id != "local" } else emptyList()
+                    }
                     val locationOptions = if (remoteDests.isEmpty()) {
                         listOf(Triple("local", "Device", true))
                     } else {
@@ -1988,10 +2042,10 @@ internal fun BatchBackupOptionsSheet(
                     }
 
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val rows = if (remoteDests.isEmpty()) {
-                            listOf(listOf(Triple("local", "Device", true), Triple("__no_cloud__", "Cloud", false)))
-                        } else {
-                            locationOptions.chunked(2)
+                        val rows = when {
+                            !RevFeatureFlags.isCloudEnabled -> listOf(listOf(Triple("local", "Device", true)))
+                            remoteDests.isEmpty() -> listOf(listOf(Triple("local", "Device", true), Triple("__no_cloud__", "Cloud", false)))
+                            else -> locationOptions.chunked(2)
                         }
                         rows.forEach { rowItems ->
                             Row(

@@ -1,5 +1,6 @@
 package com.revbackup.app.ui.screens
 
+import com.revbackup.app.RevFeatureFlags
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
@@ -995,7 +996,7 @@ fun AppDetailScreen(
             }
 
             // Card 3: Cloud Backups Card (Stitch revbackup_8_ball_pool)
-            item {
+            if (RevFeatureFlags.isCloudEnabled) item {
                 val remoteDests = remember(destinations) { destinations.filter { it.id != "local" } }
                 Surface(
                     shape = RoundedCornerShape(24.dp),
@@ -1264,11 +1265,13 @@ fun AppDetailScreen(
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = cs.onSurface
                         )
-                        val remoteDests = remember(destinations) { destinations.filter { it.id != "local" } }
-                        val rows = if (remoteDests.isEmpty()) {
-                            listOf(listOf(Triple("local", "Device", true), Triple("__link_cloud__", "Cloud", false)))
-                        } else {
-                            (listOf(Triple("local", "Device", true)) + remoteDests.map {
+                        val remoteDests = remember(destinations) {
+                            if (RevFeatureFlags.isCloudEnabled) destinations.filter { it.id != "local" } else emptyList()
+                        }
+                        val rows = when {
+                            !RevFeatureFlags.isCloudEnabled -> listOf(listOf(Triple("local", "Device", true)))
+                            remoteDests.isEmpty() -> listOf(listOf(Triple("local", "Device", true), Triple("__link_cloud__", "Cloud", false)))
+                            else -> (listOf(Triple("local", "Device", true)) + remoteDests.map {
                                 Triple(it.id, if (remoteDests.size == 1) "Cloud" else it.name, true)
                             }).chunked(2)
                         }

@@ -138,6 +138,41 @@ class RevSystemManager(
             RevDaemonClient.writeNotificationPolicyPackage(context, RevDaemonClient.Backend.ROOT, packageName, packageBlockXml)
         }
 
+    suspend fun captureAppLocales(packageName: String, userId: Int, backend: RevDaemonClient.Backend): String? =
+        withContext(Dispatchers.IO) {
+            val res = RevDaemonClient.getAppLocales(context, backend, packageName, userId)
+            res.optString("locales", "").takeIf { res.optBoolean("ok", false) && it.isNotBlank() }
+        }
+
+    suspend fun restoreAppLocales(
+        packageName: String,
+        userId: Int,
+        localesCsv: String,
+        backend: RevDaemonClient.Backend
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (localesCsv.isBlank()) return@withContext false
+        RevDaemonClient.setAppLocales(context, backend, packageName, userId, localesCsv)
+    }
+
+    suspend fun captureNotificationChannelState(
+        packageName: String,
+        userId: Int,
+        backend: RevDaemonClient.Backend
+    ): JSONObject? = withContext(Dispatchers.IO) {
+        val res = RevDaemonClient.getNotificationChannelState(context, backend, packageName, userId)
+        if (res.optBoolean("ok", false)) res else null
+    }
+
+    suspend fun restoreNotificationBubblePreference(
+        packageName: String,
+        userId: Int,
+        bubblePref: Int,
+        backend: RevDaemonClient.Backend
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (bubblePref !in 0..2) return@withContext false
+        RevDaemonClient.setNotificationBubblePreference(context, backend, packageName, userId, bubblePref)
+    }
+
     suspend fun capturePackageComponentSetting(
         packageName: String,
         settingKey: String,

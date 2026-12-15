@@ -666,6 +666,14 @@ class RevPrivilegedAppEngine(
                                 val notifXmlD = async {
                                     if (backend == RevDaemonClient.Backend.ROOT) systemManager.captureNotificationPolicyXml(app.packageName) else null
                                 }
+                                val notifChanD = async {
+                                    if (backend == RevDaemonClient.Backend.SHIZUKU) {
+                                        systemManager.captureNotificationChannelState(app.packageName, request.userId, backend)
+                                    } else null
+                                }
+                                val localesD = async {
+                                    systemManager.captureAppLocales(app.packageName, request.userId, backend)
+                                }
                                 val accD = async {
                                     systemManager.capturePackageComponentSetting(app.packageName, "enabled_accessibility_services", backend)
                                 }
@@ -676,9 +684,12 @@ class RevPrivilegedAppEngine(
                                 val bat = batD.await()
                                 val notif = notifD.await()
                                 val xmlBlock = notifXmlD.await()
+                                val notifChan = notifChanD.await()
+                                val appLocales = localesD.await()
                                 val accServices = accD.await()
                                 val notifListeners = nlD.await()
-                                Triple(Triple(ops, bat, notif), Triple(xmlBlock, accServices, notifListeners), System.currentTimeMillis() - t0)
+                                val extraMeta = Triple(xmlBlock, notifChan, appLocales)
+                                Triple(Triple(ops, bat, notif), Triple(extraMeta, accServices, notifListeners), System.currentTimeMillis() - t0)
                             } else null
                         }
                     }
@@ -702,7 +713,8 @@ class RevPrivilegedAppEngine(
                 permsDeferred?.await()?.onSuccess { bundle ->
                     if (bundle != null) {
                         val (ops, bat, notif) = bundle.first
-                        val (xmlBlock, accServices, notifListeners) = bundle.second
+                        val (extraMeta, accServices, notifListeners) = bundle.second
+                        val (xmlBlock, notifChan, appLocales) = extraMeta
                         if (ops.length() > 0) {
                             extraFields.put("appops", ops)
                             appopsCount = ops.length()
@@ -713,6 +725,15 @@ class RevPrivilegedAppEngine(
                             extraFields.put("notification_policy_xml", it)
                             hasNotifXml = true
                         }
+                        notifChan?.let { ch ->
+                            val bubbles = ch.optInt("bubbles", -1)
+                            if (bubbles in 0..2) extraFields.put("notification_bubbles", bubbles)
+                            val chArr = ch.optJSONArray("channels")
+                            if (chArr != null && chArr.length() > 0) {
+                                extraFields.put("notification_channels_summary", ch)
+                            }
+                        }
+                        appLocales?.let { extraFields.put("app_locales", it) }
                         if (accServices.isNotEmpty()) {
                             extraFields.put("accessibility_services", JSONArray(accServices))
                             hasAcc = true
@@ -1205,6 +1226,17 @@ class RevPrivilegedAppEngine(
                             val xmlBlock = manifest.optString("notification_policy_xml", "")
                             if (xmlBlock.isNotBlank() && systemManager.restoreNotificationPolicyXml(pkg, xmlBlock)) {
                                 extraSummary.add("notification channels")
+                            }
+                        } else if (systemManager != null && backend == RevDaemonClient.Backend.SHIZUKU) {
+                            val bubbles = manifest.optInt("notification_bubbles", -1)
+                            if (bubbles in 0..2 && systemManager.restoreNotificationBubblePreference(pkg, userId, bubbles, backend)) {
+                                extraSummary.add("notification bubbles")
+                            }
+                        }
+                        if (systemManager != null) {
+                            val savedLocales = manifest.optString("app_locales", "")
+                            if (savedLocales.isNotBlank() && systemManager.restoreAppLocales(pkg, userId, savedLocales, backend)) {
+                                extraSummary.add("app language")
                             }
                         }
                         if (systemManager != null) {

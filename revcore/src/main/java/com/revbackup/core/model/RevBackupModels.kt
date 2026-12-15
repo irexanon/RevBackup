@@ -606,7 +606,13 @@ data class WifiNetworkEntry(
     val ssid: String,
     val security: String,
     val preSharedKey: String = "",
-    val hidden: Boolean = false
+    val hidden: Boolean = false,
+    val isEnterprise: Boolean = false,
+    val eapMethod: String = "",
+    val phase2Method: String = "",
+    val identity: String = "",
+    val domainSuffixMatch: String = "",
+    val caCertAlias: String = ""
 )
 
 enum class HealthSeverity { OK, WARNING, CRITICAL }

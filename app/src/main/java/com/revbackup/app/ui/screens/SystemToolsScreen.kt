@@ -1,5 +1,6 @@
 package com.revbackup.app.ui.screens
 
+import com.revbackup.app.RevFeatureFlags
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -1186,7 +1187,7 @@ private fun SpecialDataScreen(
             }
 
             // Card: Cloud backups (Stitch revbackup_messages_backup / revbackup_call_logs_backup / revbackup_wifi_networks_backup)
-            item {
+            if (RevFeatureFlags.isCloudEnabled) item {
                 Surface(
                     shape = RoundedCornerShape(24.dp),
                     color = cs.surfaceContainer,
