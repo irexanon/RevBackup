@@ -100,7 +100,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private enum class FolderScreenMode { LIST, NEW_SETUP, DETAIL }
+private enum class FolderScreenMode { LIST, NEW_SETUP, DETAIL, SELECT }
 
 private data class LiveFolderStats(
     val lastModifiedMs: Long = 0L,
@@ -168,6 +168,14 @@ internal fun SwiftFoldersScreen(
     var screenMode by remember { mutableStateOf(FolderScreenMode.LIST) }
     var activeBookmark by remember { mutableStateOf<FolderBookmark?>(null) }
 
+    // Swift-style quick actions / batch selection (0 = backup, 1 = restore, 2 = delete local backups)
+    var showQuickSheet by remember { mutableStateOf(false) }
+    var selectAction by remember { mutableIntStateOf(0) }
+    var selectedIds by remember { mutableStateOf(setOf<String>()) }
+    var rowMenuId by remember { mutableStateOf<String?>(null) }
+    var showSelOptions by remember { mutableStateOf(false) }
+    var selFull by remember { mutableStateOf(true) }
+
     // New setup state
     var setupPickedPath by remember { mutableStateOf("") }
     var setupDisplayName by remember { mutableStateOf("") }
@@ -212,6 +220,18 @@ internal fun SwiftFoldersScreen(
         FolderScreenMode.LIST -> {
             Scaffold(
                 containerColor = cs.background,
+                floatingActionButton = {
+                    if (selectedTab == 0) {
+                        androidx.compose.material3.ExtendedFloatingActionButton(
+                            onClick = { showQuickSheet = true },
+                            containerColor = cs.primary,
+                            contentColor = cs.onPrimary,
+                            icon = { Icon(Icons.Rounded.Bolt, null) },
+                            text = { Text("Quick actions", fontWeight = FontWeight.SemiBold) },
+                            modifier = Modifier.testTag("folder_quick_actions_fab")
+                        )
+                    }
+                },
                 topBar = {
                     Column(modifier = Modifier.statusBarsPadding()) {
                         Row(
@@ -445,14 +465,37 @@ internal fun SwiftFoldersScreen(
                                                 color = if (bCount > 0) cs.primary else cs.onSurfaceVariant
                                             )
                                         }
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                            contentDescription = null,
-                                            tint = cs.onSurfaceVariant
-                                        )
+                                        Box {
+                                            androidx.compose.material3.IconButton(onClick = { rowMenuId = bm.id }) {
+                                                Icon(Icons.Rounded.MoreVert, "Folder options", tint = cs.onSurfaceVariant)
+                                            }
+                                            DropdownMenu(expanded = rowMenuId == bm.id, onDismissRequest = { rowMenuId = null }) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Edit folder setup") },
+                                                    leadingIcon = { Icon(Icons.Rounded.Edit, null) },
+                                                    onClick = {
+                                                        rowMenuId = null
+                                                        activeBookmark = bm
+                                                        screenMode = FolderScreenMode.DETAIL
+                                                    }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Delete local backup") },
+                                                    leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null) },
+                                                    enabled = folderBackups.isNotEmpty(),
+                                                    onClick = {
+                                                        rowMenuId = null
+                                                        selectAction = 2
+                                                        selectedIds = setOf(bm.id)
+                                                        screenMode = FolderScreenMode.SELECT
+                                                    }
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
+                            item { Spacer(Modifier.height(72.dp)) }
                         }
                     }
                 } else {
@@ -507,6 +550,148 @@ internal fun SwiftFoldersScreen(
                         }
                     }
                 }
+            }
+        }
+
+        FolderScreenMode.SELECT -> {
+            fun backupsFor(bm: FolderBookmark) = backups.filter {
+                it.sourcePath.trimEnd('/') == bm.uriOrPath.trimEnd('/') || it.sourcePath.endsWith("/${bm.name}")
+            }
+            val candidates = if (selectAction == 0) localSetups else localSetups.filter { backupsFor(it).isNotEmpty() }
+            val title = when (selectAction) { 0 -> "BACKUP"; 1 -> "RESTORE"; else -> "DELETE LOCAL BACKUP" }
+            val allSelected = candidates.isNotEmpty() && candidates.all { it.id in selectedIds }
+            val chosen = candidates.filter { it.id in selectedIds }
+            var confirmSel by remember { mutableStateOf(false) }
+            Scaffold(
+                containerColor = cs.background,
+                topBar = {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(onClick = { screenMode = FolderScreenMode.LIST }, shape = CircleShape, color = cs.surfaceContainerHigh, modifier = Modifier.size(42.dp)) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = cs.onSurface, modifier = Modifier.size(20.dp))
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(title, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = cs.onSurface)
+                            Text("${chosen.size}/${candidates.size} selected", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                        }
+                        androidx.compose.material3.Checkbox(
+                            checked = allSelected,
+                            onCheckedChange = { selectedIds = if (it) candidates.map { c -> c.id }.toSet() else emptySet() }
+                        )
+                    }
+                },
+                floatingActionButton = {
+                    if (chosen.isNotEmpty()) {
+                        androidx.compose.material3.ExtendedFloatingActionButton(
+                            onClick = { if (selectAction == 0) showSelOptions = true else confirmSel = true },
+                            containerColor = if (selectAction == 2) cs.error else cs.primary,
+                            contentColor = if (selectAction == 2) cs.onError else cs.onPrimary,
+                            icon = { Icon(if (selectAction == 2) Icons.Rounded.DeleteOutline else Icons.Rounded.CheckCircle, null) },
+                            text = {
+                                Text(
+                                    when (selectAction) { 0 -> "Backup options"; 1 -> "Restore options"; else -> "Delete backup" },
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        )
+                    }
+                }
+            ) { pad ->
+                if (candidates.isEmpty()) {
+                    Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.Center) {
+                        Text("Nothing to select", color = cs.onSurfaceVariant)
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize().padding(pad),
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(candidates, key = { it.id }) { bm ->
+                            val checked = bm.id in selectedIds
+                            val n = backupsFor(bm).size
+                            Surface(
+                                onClick = { selectedIds = if (checked) selectedIds - bm.id else selectedIds + bm.id },
+                                shape = RoundedCornerShape(18.dp),
+                                color = if (checked) cs.primaryContainer.copy(alpha = 0.5f) else cs.surfaceContainer,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Folder, null, tint = cs.primary)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(bm.name, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), color = cs.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(bm.uriOrPath, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(if (n == 0) "No backups yet" else "$n device backup${if (n == 1) "" else "s"}", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                                    }
+                                    androidx.compose.material3.Checkbox(checked = checked, onCheckedChange = { selectedIds = if (it) selectedIds + bm.id else selectedIds - bm.id })
+                                }
+                            }
+                        }
+                        item { Spacer(Modifier.height(72.dp)) }
+                    }
+                }
+            }
+
+            if (showSelOptions) {
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { showSelOptions = false },
+                    title = { Text("Backup options") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { selFull = true }) {
+                                androidx.compose.material3.RadioButton(selected = selFull, onClick = { selFull = true })
+                                Text("Full backup")
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { selFull = false }) {
+                                androidx.compose.material3.RadioButton(selected = !selFull, onClick = { selFull = false })
+                                Text("Incremental backup")
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        androidx.compose.material3.TextButton(onClick = {
+                            showSelOptions = false
+                            val modeArg = if (selFull) "full" else "incremental"
+                            chosen.forEach { onStartBackup(it.uriOrPath, "zstd:1", "", modeArg) }
+                            screenMode = FolderScreenMode.LIST
+                        }) { Text("BACKUP") }
+                    },
+                    dismissButton = { androidx.compose.material3.TextButton(onClick = { showSelOptions = false }) { Text("Cancel") } }
+                )
+            }
+            if (confirmSel) {
+                val isDelete = selectAction == 2
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { confirmSel = false },
+                    title = { Text(if (isDelete) "Delete local backups?" else "Restore latest backups?") },
+                    text = {
+                        Text(
+                            if (isDelete) "All local backups of ${chosen.size} selected folder setup(s) will be permanently deleted."
+                            else "The latest backup of ${chosen.size} selected folder(s) will be restored to the original location."
+                        )
+                    },
+                    confirmButton = {
+                        androidx.compose.material3.TextButton(onClick = {
+                            confirmSel = false
+                            chosen.forEach { bm ->
+                                val recs = backupsFor(bm)
+                                if (isDelete) recs.forEach { onDeleteBackup(it.ref) }
+                                else recs.maxByOrNull { it.createdAt }?.let { onStartRestore(it.ref, bm.uriOrPath, "") }
+                            }
+                            screenMode = FolderScreenMode.LIST
+                        }) { Text(if (isDelete) "Delete" else "Restore") }
+                    },
+                    dismissButton = { androidx.compose.material3.TextButton(onClick = { confirmSel = false }) { Text("Cancel") } }
+                )
             }
         }
 
@@ -1378,6 +1563,52 @@ internal fun SwiftFoldersScreen(
             },
             onDismiss = { showNativePickerForRestore = false }
         )
+    }
+
+    if (showQuickSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showQuickSheet = false },
+            containerColor = cs.surfaceContainer
+        ) {
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Quick actions", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = cs.onSurface, modifier = Modifier.padding(bottom = 8.dp))
+                @Composable
+                fun QRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        Icon(icon, null, tint = cs.primary)
+                        Text(label, style = MaterialTheme.typography.bodyLarge, color = cs.onSurface)
+                    }
+                }
+                QRow(Icons.Rounded.CreateNewFolder, "New folder setup") {
+                    showQuickSheet = false
+                    setupPickedPath = ""
+                    setupDisplayName = ""
+                    screenMode = FolderScreenMode.NEW_SETUP
+                }
+                QRow(Icons.Rounded.CheckCircle, "Backup") {
+                    showQuickSheet = false
+                    selectAction = 0
+                    selectedIds = localSetups.map { it.id }.toSet()
+                    screenMode = FolderScreenMode.SELECT
+                }
+                QRow(Icons.Rounded.History, "Restore") {
+                    showQuickSheet = false
+                    selectAction = 1
+                    selectedIds = emptySet()
+                    screenMode = FolderScreenMode.SELECT
+                }
+                QRow(Icons.Rounded.DeleteOutline, "Delete local backup") {
+                    showQuickSheet = false
+                    selectAction = 2
+                    selectedIds = emptySet()
+                    screenMode = FolderScreenMode.SELECT
+                }
+            }
+        }
     }
 
     pendingDeleteBookmark?.let { bm ->
