@@ -6,6 +6,8 @@ import com.revbackup.core.model.BackupItemType
 import com.revbackup.core.model.BackupRecord
 import com.revbackup.core.model.BackupRequest
 import com.revbackup.core.model.ImportCandidate
+import com.revbackup.core.model.CloudAppBackupEntry
+import com.revbackup.core.model.CloudRestoreOptions
 import com.revbackup.core.model.RestoreRequest
 import com.revbackup.core.privilege.Capability
 import com.revbackup.core.privilege.PrivilegeMode
@@ -84,6 +86,11 @@ sealed interface EngineRestoreRequest {
         val allowDowngrade: Boolean = false,
         val inPlaceDowngrade: Boolean = false,
         val includeMagiskDenyList: Boolean = false
+    ) : EngineRestoreRequest
+
+    data class BatchCloudApps(
+        val entries: List<CloudAppBackupEntry>,
+        val options: CloudRestoreOptions = CloudRestoreOptions()
     ) : EngineRestoreRequest
 
     data class SpecialPhoneData(

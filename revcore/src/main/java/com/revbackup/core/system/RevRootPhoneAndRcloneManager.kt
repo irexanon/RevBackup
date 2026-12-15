@@ -3,6 +3,10 @@ package com.revbackup.core.system
 import android.content.Context
 import com.revbackup.core.daemon.RevDaemonClient
 import com.revbackup.core.engine.RevVaultStore
+import com.revbackup.core.model.BackupItemType
+import com.revbackup.core.model.CloudAppBackupEntry
+import com.revbackup.core.model.CloudPathParser
+import com.revbackup.core.model.DestinationConfig
 import com.revbackup.core.model.RcloneBackupEntry
 import com.revbackup.core.privilege.RootShell
 import com.revbackup.core.security.RevSecurityGuards
@@ -453,28 +457,87 @@ class RevRootPhoneAndRcloneManager(
         }
 
     suspend fun listRcloneRemote(destId: String, remoteSpec: String, rooted: Boolean): List<RcloneBackupEntry> =
+        listRcloneCloudApps(
+            DestinationConfig(id = destId, name = destId, type = "rclone", pathOrRemote = remoteSpec),
+            rooted
+        ).map { e ->
+            RcloneBackupEntry(
+                destId = e.destId,
+                rref = e.rref,
+                packageName = e.packageName,
+                timestampVersion = e.timestampVersion
+            )
+        }
+
+    suspend fun listRcloneCloudApps(dest: DestinationConfig, rooted: Boolean): List<CloudAppBackupEntry> =
         withContext(Dispatchers.IO) {
-            val (code, out) = runRcloneCommand(listOf("lsf", "--dirs-only", "-R", remoteSpec), rooted, timeoutSec = 30)
+            val (code, out) = runRcloneCommand(listOf("lsf", "--dirs-only", "-R", dest.pathOrRemote), rooted, timeoutSec = 30)
             if (code != 0) return@withContext emptyList()
             out.lineSequence()
                 .map { it.trim().trimEnd('/') }
                 .filter { it.contains('/') }
-                .map { rel ->
-                    val pkg = rel.substringBefore('/')
-                    val ts = rel.substringAfter('/')
-                    RcloneBackupEntry(destId = destId, rref = rel, packageName = pkg, timestampVersion = ts)
+                .mapNotNull { rel ->
+                    val parsed = CloudPathParser.parseRemoteRef(rel) ?: return@mapNotNull null
+                    CloudAppBackupEntry(
+                        destId = dest.id,
+                        destName = dest.name,
+                        destType = dest.type,
+                        rref = rel,
+                        deviceFolder = parsed.deviceFolder,
+                        packageName = parsed.packageName,
+                        timestampVersion = parsed.timestampVersion
+                    )
                 }
+                .sortedByDescending { it.timestampVersion }
                 .toList()
         }
 
-    suspend fun pullRcloneRemote(remoteSpec: String, rref: String, outRoot: File, rooted: Boolean): Result<String> =
+    suspend fun pullRcloneRemote(
+        remoteSpec: String,
+        rref: String,
+        outRoot: File,
+        rooted: Boolean,
+        selectedItems: Set<BackupItemType> = emptySet()
+    ): Result<File> =
         withContext(Dispatchers.IO) {
             val cleanRel = RevSecurityGuards.sanitizeArchiveEntry(rref)
                 ?: return@withContext Result.failure(IllegalArgumentException("Invalid remote path"))
+            val parsed = CloudPathParser.parseRemoteRef(cleanRel)
+            val target = if (parsed != null) {
+                File(File(outRoot, parsed.packageName), parsed.timestampVersion).apply { mkdirs() }
+            } else {
+                File(outRoot, cleanRel).apply { mkdirs() }
+            }
             val src = "${remoteSpec.trimEnd('/')}/$cleanRel"
-            val target = File(outRoot, cleanRel).apply { mkdirs() }
-            val (code, out) = runRcloneCommand(listOf("copy", src, target.absolutePath), rooted, timeoutSec = 180)
-            if (code == 0) Result.success("Downloaded $cleanRel")
+            if (selectedItems.isNotEmpty()) {
+                // Selective-part cloud download: pull tiny manifest.json first, then only selected archives
+                val (mfCode, _) = runRcloneCommand(
+                    listOf("copy", src, target.absolutePath, "--include", "manifest.json"),
+                    rooted,
+                    timeoutSec = 45
+                )
+                val mfFile = File(target, "manifest.json")
+                if (mfCode == 0 && mfFile.exists()) {
+                    val mfJson = runCatching { org.json.JSONObject(mfFile.readText()) }.getOrNull()
+                    if (mfJson != null) {
+                        val (lsCode, lsOut) = runRcloneCommand(listOf("lsf", "--files-only", src), rooted, timeoutSec = 30)
+                        val remoteFiles = if (lsCode == 0) {
+                            lsOut.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toList()
+                        } else emptyList()
+                        val wanted = CloudPathParser.selectFilesForParts(mfJson, selectedItems, remoteFiles)
+                        val args = mutableListOf("copy", src, target.absolutePath)
+                        wanted.forEach { fileName ->
+                            args.add("--include")
+                            args.add(fileName)
+                        }
+                        val (partCode, partOut) = runRcloneCommand(args, rooted, timeoutSec = 240)
+                        return@withContext if (partCode == 0) Result.success(target)
+                        else Result.failure(Exception(partOut.ifBlank { "rclone selective download failed ($partCode)" }))
+                    }
+                }
+            }
+            val (code, out) = runRcloneCommand(listOf("copy", src, target.absolutePath), rooted, timeoutSec = 240)
+            if (code == 0) Result.success(target)
             else Result.failure(Exception(out.ifBlank { "rclone download failed ($code)" }))
         }
 

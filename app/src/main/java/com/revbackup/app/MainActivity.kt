@@ -351,7 +351,11 @@ private fun RevBackupAppShell(
                 vm.enterAppsMode(AppsScreenMode.RESTORE_ALL_APPS)
                 navigate(ActiveSubScreen.APPS)
             }
-            HomeDestination.RESTORE_ALL_CLOUD, HomeDestination.CLOUD -> {
+            HomeDestination.RESTORE_ALL_CLOUD -> {
+                vm.openCloudAppsMode(QuickRestoreScope.ALL_BACKED_UP)
+                navigate(ActiveSubScreen.APPS)
+            }
+            HomeDestination.CLOUD -> {
                 clearSubs()
                 currentTab = 1
             }
@@ -713,7 +717,21 @@ private fun RevBackupAppShell(
                                         vm.inspectApp(null)
                                         clearSubs()
                                         currentTab = 1
-                                    }
+                                    },
+                                    cloudBackups = remember(cloudState.cloudAppBackups, app.packageName) {
+                                        cloudState.cloudAppBackups.filter {
+                                            it.packageName.equals(app.packageName, ignoreCase = true)
+                                        }
+                                    },
+                                    isLoadingCloudBackups = cloudState.isLoadingCloudApps,
+                                    onRefreshCloudBackups = { vm.refreshCloudAppBackups() },
+                                    onRestoreCloudBackup = { entry, opts ->
+                                        vm.startBatchCloudRestore(listOf(entry), opts)
+                                    },
+                                    onDownloadCloudBackup = { entry, parts ->
+                                        vm.downloadCloudAppBackupsToDevice(listOf(entry), parts)
+                                    },
+                                    onDeleteCloudBackup = vm::deleteCloudAppBackup
                                 )
                             }
                             SnackbarHost(
@@ -770,7 +788,7 @@ private fun RevBackupAppShell(
                             }
                         )
                         ActiveSubScreen.APPS -> AppsScreen(
-                            onOpenCloudSyncedApps = { clearSubs(); currentTab = 1 },
+                            onOpenCloudSyncedApps = { vm.openCloudAppsMode(null) },
                             state = appsState,
                             users = overview.users,
                             destinations = cloudState.destinations,
@@ -834,7 +852,19 @@ private fun RevBackupAppShell(
                                         }
                                     )
                                 )
-                            }
+                            },
+                            cloudState = cloudState,
+                            onRefreshCloudApps = { vm.refreshCloudAppBackups() },
+                            onSelectCloudDest = vm::selectCloudDestFilter,
+                            onSelectCloudDeviceFolder = vm::selectCloudDeviceFolder,
+                            onSelectCloudFilter = vm::setCloudRestoreFilter,
+                            onToggleSelectCloudPackage = vm::toggleSelectCloudPackage,
+                            onSelectAllCloudPackages = vm::selectAllCloudPackages,
+                            onClearCloudSelection = vm::clearCloudSelection,
+                            onOpenCloudSetup = { clearSubs(); currentTab = 1 },
+                            onStartCloudBatchRestore = vm::startBatchCloudRestore,
+                            onDownloadCloudApps = vm::downloadCloudAppBackupsToDevice,
+                            onDeleteCloudApps = vm::deleteCloudAppBackupsBatch
                         )
                         ActiveSubScreen.APPS_QUICK_ACTIONS -> AppsQuickActionsScreen(
                             isRooted = overview.isRooted,
@@ -853,8 +883,8 @@ private fun RevBackupAppShell(
                             },
                             onRunQuickRestore = { scope, fromCloud ->
                                 if (fromCloud) {
-                                    clearSubs()
-                                    currentTab = 1
+                                    vm.openCloudAppsMode(scope)
+                                    navigate(ActiveSubScreen.APPS)
                                 } else {
                                     if (vm.prepareQuickRestoreApps(scope) == 0) {
                                         vm.emitMessage("No matching backups found on this device.")
@@ -865,8 +895,8 @@ private fun RevBackupAppShell(
                             },
                             onDeleteMissingBackups = { fromCloud ->
                                 if (fromCloud) {
-                                    clearSubs()
-                                    currentTab = 1
+                                    vm.openCloudAppsMode(QuickRestoreScope.MISSING)
+                                    navigate(ActiveSubScreen.APPS)
                                 } else {
                                     vm.deleteMissingAppBackups()
                                 }

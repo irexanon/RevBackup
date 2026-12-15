@@ -285,6 +285,111 @@ internal class RevCloudCoordinator(
         }
     }
 
+    override suspend fun listCloudAppBackups(destId: String?): RevResult<List<CloudAppBackupEntry>> = RevResult.catching {
+        val allDests = store.readDestinations().filter { it.id != "local" && it.type != "local" }
+        val targetDests = if (destId.isNullOrBlank()) allDests else allDests.filter { it.id == destId }
+        val combined = mutableListOf<CloudAppBackupEntry>()
+        for (dest in targetDests) {
+            val entries = runCatching {
+                when (dest.type) {
+                    "webdav", "saf" -> webDavClient.listCloudAppBackups(dest, store.readDestinationPassword(dest.id))
+                    "rclone" -> systemManager.rootPhoneAndRclone.listRcloneCloudApps(dest, isRooted)
+                    "telegram" -> telegramClient.listBackups().mapNotNull { tg ->
+                        val parsed = CloudPathParser.parseRemoteRef(tg.name)
+                            ?: CloudPathParser.parseRemoteRef("${tg.subFolder}/${tg.name}")
+                        val pkg = parsed?.packageName
+                            ?: tg.name.substringBefore('/', tg.subFolder).takeIf { CloudPathParser.isPackageLike(it) }
+                            ?: return@mapNotNull null
+                        val ts = parsed?.timestampVersion
+                            ?: tg.name.substringAfter('/', tg.date).ifBlank { tg.date }
+                        CloudAppBackupEntry(
+                            destId = dest.id,
+                            destName = dest.name,
+                            destType = dest.type,
+                            rref = tg.messageId,
+                            deviceFolder = parsed?.deviceFolder.orEmpty(),
+                            packageName = pkg,
+                            timestampVersion = ts,
+                            sizeBytes = tg.sizeBytes
+                        )
+                    }
+                    else -> emptyList()
+                }
+            }.getOrDefault(emptyList())
+            combined.addAll(entries)
+        }
+        combined.sortedByDescending { it.timestampVersion }
+    }
+
+    internal suspend fun downloadCloudEntryToRoot(
+        destId: String,
+        rref: String,
+        targetRoot: File,
+        selectedItems: Set<BackupItemType> = emptySet()
+    ): Result<File> {
+        val dest = store.readDestinations().firstOrNull { it.id == destId }
+            ?: return Result.failure(IllegalStateException("Cloud destination '$destId' not found"))
+        return when (dest.type) {
+            "rclone" -> systemManager.rootPhoneAndRclone.pullRcloneRemote(
+                dest.pathOrRemote,
+                rref,
+                targetRoot,
+                isRooted,
+                selectedItems
+            )
+            "telegram" -> {
+                val tgEntry = telegramClient.listBackups().firstOrNull { it.messageId == rref || it.name == rref }
+                if (tgEntry == null) Result.failure(Exception("Telegram backup not found in catalog"))
+                else telegramClient.pullBackup(tgEntry, targetRoot)
+            }
+            "webdav", "saf" -> webDavClient.pullBackup(
+                dest,
+                store.readDestinationPassword(destId),
+                rref,
+                targetRoot,
+                selectedItems
+            )
+            else -> Result.failure(UnsupportedOperationException("Direct cloud pull is not supported for '${dest.type}'"))
+        }
+    }
+
+    override fun pullCloudAppBackup(entry: CloudAppBackupEntry, selectedItems: Set<BackupItemType>) {
+        tracker.scope.launch {
+            val opid = "cloudpull-${UUID.randomUUID().toString().take(8)}"
+            val label = entry.appLabel.ifBlank { entry.packageName }
+            val title = "Download Cloud: $label"
+            tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "cloud-pull", percent = 15, phase = "downloading", item = label))
+            tracker.notifyForegroundStart(title)
+            val res = downloadCloudEntryToRoot(entry.destId, entry.rref, store.backupsRoot, selectedItems)
+            res.onSuccess { outDir ->
+                tracker.upsertOp(
+                    OperationProgress(
+                        opid = opid, title = title, type = "cloud-pull", percent = 100,
+                        phase = "downloaded", done = true, ok = true, item = label,
+                        summaryDetail = "Saved $label to device vault (${outDir.name})"
+                    )
+                )
+                tracker.emitMessage("Downloaded $label to device backups")
+                onRefreshVault()
+            }.onFailure { err ->
+                val friendly = FriendlyErrorTranslator.humanize("ERR_CLOUD_PULL", err.message.orEmpty())
+                tracker.upsertOp(
+                    OperationProgress(
+                        opid = opid, title = title, type = "cloud-pull", percent = 100,
+                        phase = "failed", done = true, ok = false, item = label,
+                        errorMessage = friendly
+                    )
+                )
+                tracker.recordPersistedError(title, "cloud-pull", label, friendly)
+                tracker.emitMessage("Cloud download failed: $friendly")
+            }
+            tracker.notifyForegroundStopIfIdle()
+        }
+    }
+
+    override suspend fun deleteCloudAppBackup(destId: String, rref: String): RevResult<Boolean> =
+        deleteRcloneBackup(destId, rref)
+
     override fun pullRcloneBackup(destId: String, rref: String) {
         tracker.scope.launch {
             val dest = store.readDestinations().firstOrNull { it.id == destId }
@@ -293,15 +398,7 @@ internal class RevCloudCoordinator(
                 val title = "Download Cloud: $rref"
                 tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "cloud-pull", percent = 15, phase = "downloading"))
                 tracker.notifyForegroundStart(title)
-                val res = when (dest.type) {
-                    "rclone" -> systemManager.rootPhoneAndRclone.pullRcloneRemote(dest.pathOrRemote, rref, store.backupsRoot, isRooted)
-                    "telegram" -> {
-                        val tgEntry = telegramClient.listBackups().firstOrNull { it.messageId == rref || it.name == rref }
-                        if (tgEntry == null) Result.failure(Exception("Telegram backup not found in catalog"))
-                        else telegramClient.pullBackup(tgEntry, store.backupsRoot).map { "Pulled" }
-                    }
-                    else -> webDavClient.pullBackup(dest, store.readDestinationPassword(destId), rref, store.backupsRoot).map { "Pulled" }
-                }
+                val res = downloadCloudEntryToRoot(destId, rref, store.backupsRoot, emptySet())
                 res.onSuccess {
                     tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "cloud-pull", percent = 100, phase = "downloaded", done = true, ok = true, summaryDetail = "Pulled $rref to local vault"))
                     tracker.emitMessage("Downloaded $rref to vault — ready to restore!")

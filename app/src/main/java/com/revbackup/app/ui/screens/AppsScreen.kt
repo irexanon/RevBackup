@@ -59,6 +59,8 @@ import com.revbackup.app.ui.viewmodel.AppFilter
 import com.revbackup.app.ui.viewmodel.AppSortOrder
 import com.revbackup.app.ui.viewmodel.AppsScreenMode
 import com.revbackup.app.ui.viewmodel.AppsUiState
+import com.revbackup.app.ui.viewmodel.CloudRestoreFilter
+import com.revbackup.app.ui.viewmodel.CloudUiState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import com.revbackup.app.data.preferences.AppSwipeAction
 import com.revbackup.app.data.preferences.CustomAppLabel
@@ -113,7 +115,19 @@ fun AppsScreen(
     onShareAppApk: (String) -> Unit = {},
     onOpenManageLabels: () -> Unit = {},
     onOpenSwipeActionsEditor: () -> Unit = {},
-    onQuickSwipeBackup: (AppEntry) -> Unit = {}
+    onQuickSwipeBackup: (AppEntry) -> Unit = {},
+    cloudState: CloudUiState = CloudUiState(),
+    onRefreshCloudApps: () -> Unit = {},
+    onSelectCloudDest: (String) -> Unit = {},
+    onSelectCloudDeviceFolder: (String) -> Unit = {},
+    onSelectCloudFilter: (CloudRestoreFilter) -> Unit = {},
+    onToggleSelectCloudPackage: (String) -> Unit = {},
+    onSelectAllCloudPackages: (Set<String>) -> Unit = {},
+    onClearCloudSelection: () -> Unit = {},
+    onOpenCloudSetup: () -> Unit = {},
+    onStartCloudBatchRestore: (List<CloudAppBackupEntry>, CloudRestoreOptions) -> Unit = { _, _ -> },
+    onDownloadCloudApps: (List<CloudAppBackupEntry>, Set<BackupItemType>) -> Unit = { _, _ -> },
+    onDeleteCloudApps: (List<CloudAppBackupEntry>) -> Unit = {}
 ) {
     val vault = LocalVaultColors.current
     val appContext = androidx.compose.ui.platform.LocalContext.current
@@ -361,12 +375,23 @@ fun AppsScreen(
                             )
 
                             val isRestoreMode = state.screenMode == AppsScreenMode.RESTORE_ALL_APPS
+                            val isCloudMode = state.screenMode == AppsScreenMode.CLOUD_APPS
+                            val canSwitchList = state.screenMode != AppsScreenMode.BACKUP_ALL_APPS
+                            val cloudAppCount = remember(cloudState.deviceFilteredCloudApps) {
+                                cloudState.deviceFilteredCloudApps.map { it.packageName }.distinct().size
+                            }
                             val headerTitle = when (state.screenMode) {
                                 AppsScreenMode.BACKUP_ALL_APPS -> "BACKUP ALL APPS"
-                                AppsScreenMode.RESTORE_ALL_APPS -> "RESTORE ALL APPS"
+                                AppsScreenMode.RESTORE_ALL_APPS -> "RESTORE APPS"
+                                AppsScreenMode.CLOUD_APPS -> "CLOUD APPS"
                                 AppsScreenMode.LOCAL_APPS -> "LOCAL APPS"
                             }
                             val headerSub = when {
+                                isCloudMode && cloudState.selectedCloudPackages.isNotEmpty() ->
+                                    "${cloudState.selectedCloudPackages.size} selected for cloud restore"
+                                isCloudMode ->
+                                    if (cloudState.isLoadingCloudApps) "Scanning cloud…"
+                                    else "$cloudAppCount app${if (cloudAppCount == 1) "" else "s"} in cloud"
                                 inSelectionMode || state.selectedPackages.isNotEmpty() -> {
                                         val shown = filtered.count { it.packageName in state.selectedPackages }
                                         val hidden = state.selectedPackages.size - shown
@@ -379,10 +404,11 @@ fun AppsScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .clickable(enabled = state.screenMode == AppsScreenMode.LOCAL_APPS) {
+                                    .clickable(enabled = canSwitchList) {
                                         showModeMenu = true
                                     }
-                                    .padding(vertical = 2.dp),
+                                    .padding(vertical = 2.dp)
+                                    .testTag("apps_mode_dropdown_trigger"),
                                 verticalArrangement = Arrangement.spacedBy(1.dp)
                             ) {
                                 Row(
@@ -397,22 +423,48 @@ fun AppsScreen(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f, fill = false)
                                     )
-                                    if (state.screenMode == AppsScreenMode.LOCAL_APPS) {
+                                    if (canSwitchList) {
                                         Icon(
                                             imageVector = Icons.Rounded.ArrowDropDown,
                                             contentDescription = "Choose app list",
                                             tint = cs.primary,
                                             modifier = Modifier.size(20.dp)
                                         )
-                                        // Swift-style list switcher: Local apps / Cloud synced apps.
+                                        // Swift-style list switcher: Local apps / Device backups / Cloud synced apps.
                                         DropdownMenu(expanded = showModeMenu, onDismissRequest = { showModeMenu = false }) {
                                             DropdownMenuItem(
                                                 text = { Text("Local apps") },
-                                                leadingIcon = { Icon(Icons.Rounded.Check, contentDescription = null) },
-                                                onClick = { showModeMenu = false }
+                                                leadingIcon = {
+                                                    Icon(
+                                                        if (state.screenMode == AppsScreenMode.LOCAL_APPS) Icons.Rounded.Check else Icons.Rounded.Apps,
+                                                        contentDescription = null
+                                                    )
+                                                },
+                                                onClick = { showModeMenu = false; onWorkModeTabChange(0) }
                                             )
                                             DropdownMenuItem(
-                                                text = { Text("Cloud synced apps") },
+                                                text = { Text("Device backups (${state.backedUpAppsCount})") },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        if (state.screenMode == AppsScreenMode.RESTORE_ALL_APPS) Icons.Rounded.Check else Icons.Rounded.PhoneAndroid,
+                                                        contentDescription = null
+                                                    )
+                                                },
+                                                onClick = { showModeMenu = false; onWorkModeTabChange(1) }
+                                            )
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        if (cloudAppCount > 0) "Cloud synced apps ($cloudAppCount)"
+                                                        else "Cloud synced apps"
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        if (state.screenMode == AppsScreenMode.CLOUD_APPS) Icons.Rounded.Check else Icons.Rounded.CloudDone,
+                                                        contentDescription = null
+                                                    )
+                                                },
                                                 onClick = { showModeMenu = false; onOpenCloudSyncedApps() }
                                             )
                                         }
@@ -592,6 +644,20 @@ fun AppsScreen(
                         }
                     }
 
+                    // Unified Device | Cloud Backup Source Switcher in Restore & Cloud Apps modes
+                    if (state.screenMode == AppsScreenMode.RESTORE_ALL_APPS || state.screenMode == AppsScreenMode.CLOUD_APPS) {
+                        val cloudDistinctCount = remember(cloudState.deviceFilteredCloudApps) {
+                            cloudState.deviceFilteredCloudApps.map { it.packageName }.distinct().size
+                        }
+                        BackupSourceSegmentedSwitcher(
+                            isCloudSelected = state.screenMode == AppsScreenMode.CLOUD_APPS,
+                            deviceCount = state.backedUpAppsCount,
+                            cloudCount = cloudDistinctCount,
+                            onSelectDevice = { onWorkModeTabChange(1) },
+                            onSelectCloud = { onOpenCloudSyncedApps() }
+                        )
+                    }
+
                     // Clean Horizontal Filter Chips (Contextual for Back up vs Restore)
                     if (state.screenMode == AppsScreenMode.RESTORE_ALL_APPS) {
                         val restoreFilters = remember {
@@ -702,7 +768,30 @@ fun AppsScreen(
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
                 )
 
-                PullToRefreshBox(
+                if (state.screenMode == AppsScreenMode.CLOUD_APPS) {
+                    CloudAppsRestoreBody(
+                        cloudState = cloudState,
+                        installedApps = state.apps,
+                        searchQuery = state.searchQuery,
+                        appTags = appTags,
+                        isRooted = isRooted,
+                        getCachedAppIcon = getCachedAppIcon,
+                        loadAppIconAsync = loadAppIconAsync,
+                        onRefreshCloud = onRefreshCloudApps,
+                        onSelectCloudDest = onSelectCloudDest,
+                        onSelectDeviceFolder = onSelectCloudDeviceFolder,
+                        onSelectFilter = onSelectCloudFilter,
+                        onToggleSelectPackage = onToggleSelectCloudPackage,
+                        onSelectAllVisible = onSelectAllCloudPackages,
+                        onClearSelection = onClearCloudSelection,
+                        onOpenCloudSetup = onOpenCloudSetup,
+                        onInspectCloudApp = { entry -> onInspectApp(entry) },
+                        onStartCloudRestore = onStartCloudBatchRestore,
+                        onDownloadCloudApps = onDownloadCloudApps,
+                        onDeleteCloudApps = onDeleteCloudApps,
+                        modifier = Modifier.weight(1f)
+                    )
+                } else PullToRefreshBox(
                     isRefreshing = isRefreshing,
                     onRefresh = {
                         scope.launch {
@@ -1116,6 +1205,7 @@ fun AppsScreen(
             }
 
             // Stitch Floating M3 Expressive Extended FAB / Batch Action Dock
+            if (state.screenMode != AppsScreenMode.CLOUD_APPS) {
             val csDock = MaterialTheme.colorScheme
             Box(
                 modifier = Modifier
@@ -1240,6 +1330,7 @@ fun AppsScreen(
                         )
                     }
                 }
+            }
             }
         }
     }

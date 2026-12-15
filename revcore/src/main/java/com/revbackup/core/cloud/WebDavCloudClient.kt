@@ -4,7 +4,10 @@ import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.util.Base64
+import com.revbackup.core.model.BackupItemType
+import com.revbackup.core.model.CloudAppBackupEntry
 import com.revbackup.core.model.CloudDiagnosticReport
+import com.revbackup.core.model.CloudPathParser
 import com.revbackup.core.model.DestinationConfig
 import com.revbackup.core.model.RcloneBackupEntry
 import kotlinx.coroutines.Dispatchers
@@ -203,64 +206,160 @@ class WebDavCloudClient(private val context: Context) {
     }
 
     suspend fun listBackups(dest: DestinationConfig, password: String): List<RcloneBackupEntry> = withContext(Dispatchers.IO) {
+        listCloudAppBackups(dest, password).map { entry ->
+            RcloneBackupEntry(
+                destId = entry.destId,
+                rref = entry.rref,
+                packageName = entry.packageName,
+                timestampVersion = entry.timestampVersion
+            )
+        }
+    }
+
+    suspend fun listCloudAppBackups(dest: DestinationConfig, password: String): List<CloudAppBackupEntry> = withContext(Dispatchers.IO) {
         if (dest.type == "saf") {
-            return@withContext listSafTreeBackups(dest.id, Uri.parse(dest.pathOrRemote))
+            return@withContext listSafTreeCloudBackups(dest, Uri.parse(dest.pathOrRemote))
         }
         if (dest.host.isBlank()) return@withContext emptyList()
         val baseUrl = buildBaseUrl(dest)
         val auth = authHeader(dest.username, password)
 
-        val pkgDirs = propfindDirs("$baseUrl/", auth)
-        val out = mutableListOf<RcloneBackupEntry>()
-        for (pkgHref in pkgDirs) {
-            val pkgSlug = pkgHref.trimEnd('/').substringAfterLast('/')
-            if (pkgSlug.isBlank() || pkgSlug.startsWith(".")) continue
-            val instDirs = propfindDirs(resolveHrefUrl(baseUrl, pkgHref), auth)
-            for (instHref in instDirs) {
-                val instSlug = instHref.trimEnd('/').substringAfterLast('/')
-                if (instSlug.isBlank() || instSlug == pkgSlug) continue
-                out.add(
-                    RcloneBackupEntry(
+        val topDirs = propfindDirs("$baseUrl/", auth)
+        val out = mutableListOf<CloudAppBackupEntry>()
+        for (topHref in topDirs) {
+            val topSlug = topHref.trimEnd('/').substringAfterLast('/')
+            if (topSlug.isBlank() || topSlug.startsWith(".") || topSlug.startsWith("_")) continue
+            val topUrl = resolveHrefUrl(baseUrl, topHref)
+            val level2Dirs = propfindDirs(topUrl, auth)
+            if (CloudPathParser.isPackageLike(topSlug)) {
+                for (instHref in level2Dirs) {
+                    val instSlug = instHref.trimEnd('/').substringAfterLast('/')
+                    if (instSlug.isBlank() || instSlug == topSlug) continue
+                    val entry = CloudAppBackupEntry(
                         destId = dest.id,
-                        rref = "$pkgSlug/$instSlug",
-                        packageName = pkgSlug,
+                        destName = dest.name,
+                        destType = dest.type,
+                        rref = "$topSlug/$instSlug",
+                        deviceFolder = "",
+                        packageName = topSlug,
                         timestampVersion = instSlug
                     )
-                )
+                    out.add(tryEnrichWebDavEntry(resolveHrefUrl(baseUrl, instHref), auth, entry))
+                }
+            } else {
+                // Device-scoped folder: <device>/<pkg>/<inst> or devices/<device>/<pkg>/<inst>
+                for (l2Href in level2Dirs) {
+                    val l2Slug = l2Href.trimEnd('/').substringAfterLast('/')
+                    if (l2Slug.isBlank() || l2Slug == topSlug || l2Slug.startsWith(".")) continue
+                    val l2Url = resolveHrefUrl(baseUrl, l2Href)
+                    val level3Dirs = propfindDirs(l2Url, auth)
+                    if (CloudPathParser.isPackageLike(l2Slug)) {
+                        for (instHref in level3Dirs) {
+                            val instSlug = instHref.trimEnd('/').substringAfterLast('/')
+                            if (instSlug.isBlank() || instSlug == l2Slug) continue
+                            val rawRef = "$topSlug/$l2Slug/$instSlug"
+                            val parsed = CloudPathParser.parseRemoteRef(rawRef) ?: continue
+                            val entry = CloudAppBackupEntry(
+                                destId = dest.id,
+                                destName = dest.name,
+                                destType = dest.type,
+                                rref = rawRef,
+                                deviceFolder = parsed.deviceFolder,
+                                packageName = parsed.packageName,
+                                timestampVersion = parsed.timestampVersion
+                            )
+                            out.add(tryEnrichWebDavEntry(resolveHrefUrl(baseUrl, instHref), auth, entry))
+                        }
+                    } else if (topSlug.equals("devices", ignoreCase = true) || l2Slug.equals("apps", ignoreCase = true)) {
+                        for (l3Href in level3Dirs) {
+                            val l3Slug = l3Href.trimEnd('/').substringAfterLast('/')
+                            if (!CloudPathParser.isPackageLike(l3Slug)) continue
+                            val instDirs = propfindDirs(resolveHrefUrl(baseUrl, l3Href), auth)
+                            for (instHref in instDirs) {
+                                val instSlug = instHref.trimEnd('/').substringAfterLast('/')
+                                if (instSlug.isBlank() || instSlug == l3Slug) continue
+                                val rawRef = "$topSlug/$l2Slug/$l3Slug/$instSlug"
+                                val parsed = CloudPathParser.parseRemoteRef(rawRef) ?: continue
+                                val entry = CloudAppBackupEntry(
+                                    destId = dest.id,
+                                    destName = dest.name,
+                                    destType = dest.type,
+                                    rref = rawRef,
+                                    deviceFolder = parsed.deviceFolder,
+                                    packageName = parsed.packageName,
+                                    timestampVersion = parsed.timestampVersion
+                                )
+                                out.add(tryEnrichWebDavEntry(resolveHrefUrl(baseUrl, instHref), auth, entry))
+                            }
+                        }
+                    }
+                }
             }
         }
         out.sortedByDescending { it.timestampVersion }
+    }
+
+    private fun tryEnrichWebDavEntry(instUrl: String, auth: String?, entry: CloudAppBackupEntry): CloudAppBackupEntry {
+        val text = runCatching {
+            val conn = openConn("${instUrl.trimEnd('/')}/manifest.json", "GET", auth, timeoutMs = 8000)
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                conn.disconnect()
+                return@runCatching null
+            }
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            conn.disconnect()
+            body
+        }.getOrNull() ?: return entry
+        return CloudPathParser.enrichEntryFromManifest(entry, text)
     }
 
     suspend fun pullBackup(
         dest: DestinationConfig,
         password: String,
         rref: String,
-        targetLocalRoot: File
+        targetLocalRoot: File,
+        selectedItems: Set<BackupItemType> = emptySet()
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanRef = rref.trim('/')
             val parts = cleanRef.split('/').filter { it.isNotBlank() }
             if (parts.size < 2) error("Invalid remote backup reference")
-            val pkg = parts[0]
-            val inst = parts[1]
+            val parsed = CloudPathParser.parseRemoteRef(cleanRef)
+            val pkg = parsed?.packageName ?: parts[parts.size - 2]
+            val inst = parsed?.timestampVersion ?: parts.last()
             val localInstDir = File(File(targetLocalRoot, pkg), inst).apply { mkdirs() }
 
             if (dest.type == "saf") {
-                pullFromSafTree(Uri.parse(dest.pathOrRemote), pkg, inst, localInstDir)
+                pullFromSafTree(Uri.parse(dest.pathOrRemote), parts, localInstDir, selectedItems)
                 return@runCatching localInstDir
             }
 
             val baseUrl = buildBaseUrl(dest)
             val auth = authHeader(dest.username, password)
-            val instUrl = "$baseUrl/$pkg/$inst"
+            val instUrl = "$baseUrl/${parts.joinToString("/")}"
 
             val manifestUrl = "$instUrl/manifest.json"
             val mfFile = File(localInstDir, "manifest.json")
             downloadUrlToFile(manifestUrl, auth, mfFile)
             val mf = JSONObject(mfFile.readText())
-            val archiveName = mf.optString("archive_file", "apk.zip")
-            downloadUrlToFile("$instUrl/$archiveName", auth, File(localInstDir, archiveName))
+            val remoteFiles = propfindFiles("$instUrl/", auth)
+            val wantedFiles = CloudPathParser.selectFilesForParts(mf, selectedItems, remoteFiles)
+            for (fileName in wantedFiles) {
+                if (fileName == "manifest.json") continue
+                val targetFile = File(localInstDir, fileName)
+                runCatching {
+                    downloadUrlToFile("$instUrl/$fileName", auth, targetFile)
+                }.onFailure { err ->
+                    // Required archives fail loudly; optional sidecar metadata files can be absent on older backups
+                    if (fileName.endsWith(".zip") || fileName.endsWith(".tar") || fileName.endsWith(".zst") ||
+                        fileName.endsWith(".lz4") || fileName.endsWith(".gz") || fileName.endsWith(".rvb2") ||
+                        fileName.endsWith(".enc")
+                    ) {
+                        throw err
+                    }
+                }
+            }
             localInstDir
         }
     }
@@ -270,15 +369,70 @@ class WebDavCloudClient(private val context: Context) {
             val parts = rref.trim('/').split('/').filter { it.isNotBlank() }
             if (parts.size < 2) return@runCatching false
             if (dest.type == "saf") {
-                return@runCatching deleteFromSafTree(Uri.parse(dest.pathOrRemote), parts[0], parts[1])
+                return@runCatching deleteFromSafTree(Uri.parse(dest.pathOrRemote), parts)
             }
             val baseUrl = buildBaseUrl(dest)
             val auth = authHeader(dest.username, password)
-            val conn = openConn("$baseUrl/${parts[0]}/${parts[1]}/", "DELETE", auth)
+            val conn = openConn("$baseUrl/${parts.joinToString("/")}/", "DELETE", auth)
             val code = conn.responseCode
             conn.disconnect()
             code in 200..299 || code == 404
         }.getOrDefault(false)
+    }
+
+    private fun propfindFiles(dirUrl: String, auth: String?): List<String> {
+        return runCatching {
+            val cleanBase = dirUrl.trimEnd('/') + "/"
+            val conn = openConn(cleanBase, "PROPFIND", auth).apply {
+                setRequestProperty("Depth", "1")
+                setRequestProperty("Content-Type", "application/xml; charset=utf-8")
+                doOutput = true
+            }
+            val body = """<?xml version="1.0" encoding="utf-8" ?><D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/></D:prop></D:propfind>"""
+            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            if (code !in 200..299 && code != 207) {
+                conn.disconnect()
+                return@runCatching emptyList()
+            }
+            val xmlText = conn.inputStream.bufferedReader().use { it.readText() }
+            conn.disconnect()
+
+            val factory = XmlPullParserFactory.newInstance().apply { isNamespaceAware = true }
+            val parser = factory.newPullParser().apply { setInput(StringReader(xmlText)) }
+            val files = mutableListOf<String>()
+            var currentHref = ""
+            var isCollection = false
+            var tag = ""
+            var event = parser.eventType
+            while (event != XmlPullParser.END_DOCUMENT) {
+                when (event) {
+                    XmlPullParser.START_TAG -> {
+                        tag = parser.name.lowercase()
+                        if (tag == "response") {
+                            currentHref = ""
+                            isCollection = false
+                        } else if (tag == "collection") {
+                            isCollection = true
+                        }
+                    }
+                    XmlPullParser.TEXT -> {
+                        if (tag == "href") currentHref = parser.text.trim()
+                    }
+                    XmlPullParser.END_TAG -> {
+                        if (parser.name.lowercase() == "response") {
+                            if (!isCollection && currentHref.isNotBlank()) {
+                                val name = currentHref.trimEnd('/').substringAfterLast('/')
+                                if (name.isNotBlank()) files.add(name)
+                            }
+                        }
+                        tag = ""
+                    }
+                }
+                event = parser.next()
+            }
+            files
+        }.getOrDefault(emptyList())
     }
 
     private fun downloadUrlToFile(urlStr: String, auth: String?, outFile: File) {
@@ -386,25 +540,94 @@ class WebDavCloudClient(private val context: Context) {
         return "Synced ${backupDir.name} to cloud folder"
     }
 
-    private fun listSafTreeBackups(destId: String, treeUri: Uri): List<RcloneBackupEntry> {
-        val out = mutableListOf<RcloneBackupEntry>()
+    private fun listSafTreeCloudBackups(dest: DestinationConfig, treeUri: Uri): List<CloudAppBackupEntry> {
+        val out = mutableListOf<CloudAppBackupEntry>()
         val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
-        listSafDirs(treeUri, rootDocId).forEach { (pkgName, pkgDocId) ->
-            if (!pkgName.startsWith(".")) {
-                listSafDirs(treeUri, pkgDocId).forEach { (instName, _) ->
-                    out.add(RcloneBackupEntry(destId, "$pkgName/$instName", pkgName, instName))
+        listSafDirs(treeUri, rootDocId).forEach { (topName, topDocId) ->
+            if (topName.startsWith(".") || topName.startsWith("_")) return@forEach
+            if (CloudPathParser.isPackageLike(topName)) {
+                listSafDirs(treeUri, topDocId).forEach { (instName, instDocId) ->
+                    val base = CloudAppBackupEntry(
+                        destId = dest.id,
+                        destName = dest.name,
+                        destType = dest.type,
+                        rref = "$topName/$instName",
+                        deviceFolder = "",
+                        packageName = topName,
+                        timestampVersion = instName
+                    )
+                    out.add(tryEnrichSafEntry(treeUri, instDocId, base))
+                }
+            } else {
+                listSafDirs(treeUri, topDocId).forEach { (l2Name, l2DocId) ->
+                    if (l2Name.startsWith(".")) return@forEach
+                    if (CloudPathParser.isPackageLike(l2Name)) {
+                        listSafDirs(treeUri, l2DocId).forEach { (instName, instDocId) ->
+                            val rawRef = "$topName/$l2Name/$instName"
+                            val parsed = CloudPathParser.parseRemoteRef(rawRef) ?: return@forEach
+                            val base = CloudAppBackupEntry(
+                                destId = dest.id,
+                                destName = dest.name,
+                                destType = dest.type,
+                                rref = rawRef,
+                                deviceFolder = parsed.deviceFolder,
+                                packageName = parsed.packageName,
+                                timestampVersion = parsed.timestampVersion
+                            )
+                            out.add(tryEnrichSafEntry(treeUri, instDocId, base))
+                        }
+                    } else if (topName.equals("devices", ignoreCase = true) || l2Name.equals("apps", ignoreCase = true)) {
+                        listSafDirs(treeUri, l2DocId).forEach { (l3Name, l3DocId) ->
+                            if (!CloudPathParser.isPackageLike(l3Name)) return@forEach
+                            listSafDirs(treeUri, l3DocId).forEach { (instName, instDocId) ->
+                                val rawRef = "$topName/$l2Name/$l3Name/$instName"
+                                val parsed = CloudPathParser.parseRemoteRef(rawRef) ?: return@forEach
+                                val base = CloudAppBackupEntry(
+                                    destId = dest.id,
+                                    destName = dest.name,
+                                    destType = dest.type,
+                                    rref = rawRef,
+                                    deviceFolder = parsed.deviceFolder,
+                                    packageName = parsed.packageName,
+                                    timestampVersion = parsed.timestampVersion
+                                )
+                                out.add(tryEnrichSafEntry(treeUri, instDocId, base))
+                            }
+                        }
+                    }
                 }
             }
         }
         return out.sortedByDescending { it.timestampVersion }
     }
 
-    private fun pullFromSafTree(treeUri: Uri, pkg: String, inst: String, targetDir: File) {
+    private fun tryEnrichSafEntry(treeUri: Uri, instDocId: String, base: CloudAppBackupEntry): CloudAppBackupEntry {
+        val mfUri = findSafChild(treeUri, instDocId, "manifest.json") ?: return base
+        val text = runCatching {
+            context.contentResolver.openInputStream(mfUri)?.bufferedReader()?.use { it.readText() }
+        }.getOrNull() ?: return base
+        return CloudPathParser.enrichEntryFromManifest(base, text)
+    }
+
+    private fun resolveSafPathDocId(treeUri: Uri, segments: List<String>): String? {
+        var cur = DocumentsContract.getTreeDocumentId(treeUri)
+        for (seg in segments) {
+            cur = listSafDirs(treeUri, cur).firstOrNull { it.first == seg }?.second ?: return null
+        }
+        return cur
+    }
+
+    private fun pullFromSafTree(
+        treeUri: Uri,
+        pathSegments: List<String>,
+        targetDir: File,
+        selectedItems: Set<BackupItemType> = emptySet()
+    ) {
         val resolver = context.contentResolver
-        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
-        val pkgDocId = listSafDirs(treeUri, rootDocId).firstOrNull { it.first == pkg }?.second ?: error("Remote package folder missing")
-        val instDocId = listSafDirs(treeUri, pkgDocId).firstOrNull { it.first == inst }?.second ?: error("Remote snapshot folder missing")
+        val instDocId = resolveSafPathDocId(treeUri, pathSegments)
+            ?: error("Remote backup folder missing (${pathSegments.joinToString("/")})")
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, instDocId)
+        val childFiles = mutableListOf<Pair<String, String>>()
         resolver.query(
             childrenUri,
             arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE),
@@ -415,19 +638,39 @@ class WebDavCloudClient(private val context: Context) {
                 val name = c.getString(1) ?: continue
                 val mime = c.getString(2) ?: ""
                 if (mime != DocumentsContract.Document.MIME_TYPE_DIR) {
-                    val fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, cid)
-                    resolver.openInputStream(fileUri)?.use { input ->
-                        FileOutputStream(File(targetDir, name)).use { input.copyTo(it, 64 * 1024) }
-                    }
+                    childFiles.add(name to cid)
                 }
+            }
+        }
+        // Always copy manifest.json first so selective-part filtering works accurately
+        val mfPair = childFiles.firstOrNull { it.first == "manifest.json" }
+        var wantedNames: Set<String>? = null
+        if (mfPair != null) {
+            val mfUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, mfPair.second)
+            val mfFile = File(targetDir, "manifest.json")
+            resolver.openInputStream(mfUri)?.use { input ->
+                FileOutputStream(mfFile).use { input.copyTo(it, 64 * 1024) }
+            }
+            if (selectedItems.isNotEmpty()) {
+                runCatching {
+                    val mfJson = JSONObject(mfFile.readText())
+                    wantedNames = CloudPathParser.selectFilesForParts(mfJson, selectedItems, childFiles.map { it.first })
+                }
+            }
+        }
+        for ((name, cid) in childFiles) {
+            if (name == "manifest.json" && mfPair != null) continue
+            val filterSet = wantedNames
+            if (filterSet != null && name !in filterSet) continue
+            val fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, cid)
+            resolver.openInputStream(fileUri)?.use { input ->
+                FileOutputStream(File(targetDir, name)).use { input.copyTo(it, 64 * 1024) }
             }
         }
     }
 
-    private fun deleteFromSafTree(treeUri: Uri, pkg: String, inst: String): Boolean {
-        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
-        val pkgDocId = listSafDirs(treeUri, rootDocId).firstOrNull { it.first == pkg }?.second ?: return false
-        val instDocId = listSafDirs(treeUri, pkgDocId).firstOrNull { it.first == inst }?.second ?: return false
+    private fun deleteFromSafTree(treeUri: Uri, pathSegments: List<String>): Boolean {
+        val instDocId = resolveSafPathDocId(treeUri, pathSegments) ?: return false
         return runCatching {
             DocumentsContract.deleteDocument(context.contentResolver, DocumentsContract.buildDocumentUriUsingTree(treeUri, instDocId))
         }.getOrDefault(false)
