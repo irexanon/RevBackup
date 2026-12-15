@@ -204,93 +204,6 @@ fun AppDetailScreen(
                 title = app.label,
                 subtitle = "Backup and Restore",
                 onBack = onBack,
-                actions = {
-                    Box {
-                        CircularIconButton(
-                            icon = Icons.Rounded.MoreVert,
-                            contentDescription = "More app actions",
-                            onClick = { menuExpanded = true },
-                            containerColor = cs.surfaceContainerHigh,
-                            contentColor = cs.onSurface,
-                            size = 44.dp
-                        )
-                        DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                            DropdownMenuItem(
-                                text = { Text(if (passStatus.appSet) "Manage app password" else "Set per-app password") },
-                                leadingIcon = { Icon(Icons.Rounded.Key, contentDescription = null) },
-                                onClick = { menuExpanded = false; showAppPassphraseDialog = true }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Edit app tags") },
-                                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Label, contentDescription = null) },
-                                onClick = { menuExpanded = false; showEditTagsDialog = true }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("File filters & size limit") },
-                                leadingIcon = { Icon(Icons.Rounded.Tune, contentDescription = null) },
-                                onClick = { menuExpanded = false; showAppRulesDialog = true }
-                            )
-                            DropdownMenuItem(
-                                text = { Text(if (app.excluded) "Include in automatic backups" else "Skip in automatic backups") },
-                                leadingIcon = { Icon(Icons.Rounded.Block, contentDescription = null) },
-                                onClick = { menuExpanded = false; onToggleExclude() }
-                            )
-                            if (app.isInstalled) {
-                                DropdownMenuItem(
-                                    text = { Text("Check backup size (dry run)") },
-                                    leadingIcon = { Icon(Icons.Rounded.Calculate, contentDescription = null) },
-                                    onClick = {
-                                        menuExpanded = false
-                                        onStartBackup(
-                                            BackupRequest(
-                                                packageName = app.packageName,
-                                                userId = app.userId,
-                                                mode = mode,
-                                                compression = codec,
-                                                items = selectedItems.ifEmpty { setOf(BackupItemType.APK) },
-                                                encryptData = encryptData,
-                                                encryptApk = encryptApk,
-                                                passphrase = passphrase,
-                                                destId = destId,
-                                                verify = verify,
-                                                dryRun = true,
-                                                includeSsaid = includeSsaid,
-                                                includeNetpolicy = isRooted && includeNetpolicy,
-                                                note = noteText
-                                            )
-                                        )
-                                    }
-                                )
-                            }
-                            if (isRooted && app.isInstalled) {
-                                HorizontalDivider()
-                                DropdownMenuItem(
-                                    text = { Text("Fix Play Store link") },
-                                    onClick = { menuExpanded = false; onApplyInstallSource("store") }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Clear installer link") },
-                                    onClick = { menuExpanded = false; onApplyInstallSource("clear") }
-                                )
-                                HorizontalDivider()
-                                DropdownMenuItem(
-                                    text = { Text("Make /system/app") },
-                                    onClick = { menuExpanded = false; onMountApp(false) }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Make /system/priv-app") },
-                                    onClick = { menuExpanded = false; onMountApp(true) }
-                                )
-                            }
-                            if (backups.size > 3) {
-                                DropdownMenuItem(
-                                    text = { Text("Keep latest 3 backups only") },
-                                    onClick = { menuExpanded = false; onPrune(3) }
-                                )
-                            }
-                        }
-                    }
-                }
             )
         }
     ) { pad ->
@@ -369,15 +282,92 @@ fun AppDetailScreen(
                                     )
                                 }
                             }
-                            IconButton(
-                                onClick = { menuExpanded = true },
-                                modifier = Modifier.minimumInteractiveComponentSize()
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.MoreVert,
-                                    contentDescription = "App options",
-                                    tint = cs.onSurfaceVariant
-                                )
+                            Box {
+                                IconButton(
+                                    onClick = { menuExpanded = true },
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MoreVert,
+                                        contentDescription = "App options",
+                                        tint = cs.onSurfaceVariant
+                                    )
+                                }
+                                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text(if (passStatus.appSet) "Manage app password" else "Set per-app password") },
+                                        leadingIcon = { Icon(Icons.Rounded.Key, contentDescription = null) },
+                                        onClick = { menuExpanded = false; showAppPassphraseDialog = true }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Edit app tags") },
+                                        leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Label, contentDescription = null) },
+                                        onClick = { menuExpanded = false; showEditTagsDialog = true }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("File filters & size limit") },
+                                        leadingIcon = { Icon(Icons.Rounded.Tune, contentDescription = null) },
+                                        onClick = { menuExpanded = false; showAppRulesDialog = true }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(if (app.excluded) "Include in automatic backups" else "Skip in automatic backups") },
+                                        leadingIcon = { Icon(Icons.Rounded.Block, contentDescription = null) },
+                                        onClick = { menuExpanded = false; onToggleExclude() }
+                                    )
+                                    if (app.isInstalled) {
+                                        DropdownMenuItem(
+                                            text = { Text("Check backup size (dry run)") },
+                                            leadingIcon = { Icon(Icons.Rounded.Calculate, contentDescription = null) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onStartBackup(
+                                                    BackupRequest(
+                                                        packageName = app.packageName,
+                                                        userId = app.userId,
+                                                        mode = mode,
+                                                        compression = codec,
+                                                        items = selectedItems.ifEmpty { setOf(BackupItemType.APK) },
+                                                        encryptData = encryptData,
+                                                        encryptApk = encryptApk,
+                                                        passphrase = passphrase,
+                                                        destId = destId,
+                                                        verify = verify,
+                                                        dryRun = true,
+                                                        includeSsaid = includeSsaid,
+                                                        includeNetpolicy = isRooted && includeNetpolicy,
+                                                        note = noteText
+                                                    )
+                                                )
+                                            }
+                                        )
+                                    }
+                                    if (isRooted && app.isInstalled) {
+                                        HorizontalDivider()
+                                        DropdownMenuItem(
+                                            text = { Text("Fix Play Store link") },
+                                            onClick = { menuExpanded = false; onApplyInstallSource("store") }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Clear installer link") },
+                                            onClick = { menuExpanded = false; onApplyInstallSource("clear") }
+                                        )
+                                        HorizontalDivider()
+                                        DropdownMenuItem(
+                                            text = { Text("Make /system/app") },
+                                            onClick = { menuExpanded = false; onMountApp(false) }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Make /system/priv-app") },
+                                            onClick = { menuExpanded = false; onMountApp(true) }
+                                        )
+                                    }
+                                    if (backups.size > 3) {
+                                        DropdownMenuItem(
+                                            text = { Text("Keep latest 3 backups only") },
+                                            onClick = { menuExpanded = false; onPrune(3) }
+                                        )
+                                    }
+                                }
                             }
                         }
 
@@ -484,82 +474,142 @@ fun AppDetailScreen(
                                 )
                             }
 
-                            // APKs & Data 2-Column Breakdown
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Surface(
-                                    onClick = { showAdvancedSheet = true },
-                                    shape = RoundedCornerShape(20.dp),
-                                    color = cs.surfaceContainerHigh,
-                                    modifier = Modifier.weight(1f)
+                            // Part tiles (Swift-style): APKs / Data / Ext. data / Expansion / Media, only what exists.
+                            val sb = sizeBreakdown
+                            if (sb == null) {
+                                // APKs & Data 2-Column Breakdown
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    Surface(
+                                        onClick = { showAdvancedSheet = true },
+                                        shape = RoundedCornerShape(20.dp),
+                                        color = cs.surfaceContainerHigh,
+                                        modifier = Modifier.weight(1f)
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Android,
-                                            contentDescription = null,
-                                            tint = cs.primary,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                        Column {
-                                            Text(
-                                                text = "APKs",
-                                                style = MaterialTheme.typography.labelLarge,
-                                                color = cs.primary,
-                                                fontWeight = FontWeight.Medium
+                                        Row(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Android,
+                                                contentDescription = null,
+                                                tint = cs.primary,
+                                                modifier = Modifier.size(20.dp)
                                             )
-                                            if (sizeBreakdown == null && app.apkSizeBytes <= 0L) {
-                                                ShimmerBlock(modifier = Modifier.width(64.dp).height(14.dp))
-                                            } else {
+                                            Column {
                                                 Text(
-                                                    text = RevFormatters.formatBytes(apkBytes),
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                                                    color = cs.onSurface
+                                                    text = "APKs",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = cs.primary,
+                                                    fontWeight = FontWeight.Medium
                                                 )
+                                                if (sizeBreakdown == null && app.apkSizeBytes <= 0L) {
+                                                    ShimmerBlock(modifier = Modifier.width(64.dp).height(14.dp))
+                                                } else {
+                                                    Text(
+                                                        text = RevFormatters.formatBytes(apkBytes),
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                                        color = cs.onSurface
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Surface(
+                                        onClick = { showAdvancedSheet = true },
+                                        shape = RoundedCornerShape(20.dp),
+                                        color = cs.surfaceContainerHigh,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.FolderSpecial,
+                                                contentDescription = null,
+                                                tint = cs.primary,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                            Column {
+                                                Text(
+                                                    text = "Data",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = cs.primary,
+                                                    fontWeight = FontWeight.Medium
+                                                )
+                                                if (sizeBreakdown == null) {
+                                                    ShimmerBlock(modifier = Modifier.width(64.dp).height(14.dp))
+                                                } else {
+                                                    Text(
+                                                        text = if (dataBytes > 0L) RevFormatters.formatBytes(dataBytes)
+                                                        else if (isRooted) "Included" else "Root / Ext.",
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                                        color = cs.onSurface
+                                                    )
+                                                }
                                             }
                                         }
                                     }
                                 }
 
-                                Surface(
-                                    onClick = { showAdvancedSheet = true },
-                                    shape = RoundedCornerShape(20.dp),
-                                    color = cs.surfaceContainerHigh,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.FolderSpecial,
-                                            contentDescription = null,
-                                            tint = cs.primary,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                        Column {
-                                            Text(
-                                                text = "Data",
-                                                style = MaterialTheme.typography.labelLarge,
-                                                color = cs.primary,
-                                                fontWeight = FontWeight.Medium
-                                            )
-                                            if (sizeBreakdown == null) {
-                                                ShimmerBlock(modifier = Modifier.width(64.dp).height(14.dp))
-                                            } else {
-                                                Text(
-                                                    text = if (dataBytes > 0L) RevFormatters.formatBytes(dataBytes)
-                                                    else if (isRooted) "Included" else "Root / Ext.",
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                                                    color = cs.onSurface
-                                                )
+
+                            } else {
+                                val tiles = buildList {
+                                    add(Triple("APKs", sb.apkBytes, Icons.Rounded.Android))
+                                    if (isRooted && sb.dataBytes > 0L) add(Triple("Data", sb.dataBytes, Icons.Rounded.FolderSpecial))
+                                    if (sb.externalBytes > 0L) add(Triple("Ext. data", sb.externalBytes, Icons.Rounded.SdStorage))
+                                    if (sb.obbBytes > 0L) add(Triple("Expansion", sb.obbBytes, Icons.Rounded.Folder))
+                                    if (sb.mediaBytes > 0L) add(Triple("Media", sb.mediaBytes, Icons.Rounded.Movie))
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    tiles.chunked(2).forEach { pair ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            pair.forEach { (tileLabel, tileBytes, tileIcon) ->
+                                                Surface(
+                                                    onClick = { showAdvancedSheet = true },
+                                                    shape = RoundedCornerShape(20.dp),
+                                                    color = cs.surfaceContainerHigh,
+                                                    modifier = Modifier.weight(1f)
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(12.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = tileIcon,
+                                                            contentDescription = null,
+                                                            tint = cs.primary,
+                                                            modifier = Modifier.size(20.dp)
+                                                        )
+                                                        Column {
+                                                            Text(
+                                                                text = tileLabel,
+                                                                style = MaterialTheme.typography.labelLarge,
+                                                                color = cs.primary,
+                                                                fontWeight = FontWeight.Medium,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                            Text(
+                                                                text = RevFormatters.formatBytes(tileBytes),
+                                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                                                color = cs.onSurface
+                                                            )
+                                                        }
+                                                    }
+                                                }
                                             }
+                                            if (pair.size == 1) Spacer(Modifier.weight(1f))
                                         }
                                     }
                                 }

@@ -79,6 +79,7 @@ fun AppsScreen(
     loadAppIconAsync: suspend (String) -> Bitmap?,
     onBackFromMode: () -> Unit,
     onWorkModeTabChange: (Int) -> Unit = {},
+    onOpenCloudSyncedApps: () -> Unit = {},
     onSearchChange: (String) -> Unit,
     onSearchBarToggle: (Boolean) -> Unit,
     onFilterChange: (AppFilter) -> Unit,
@@ -124,6 +125,7 @@ fun AppsScreen(
     var showBatchRestoreDialog by remember { mutableStateOf(false) }
     var overflowExpanded by remember { mutableStateOf(false) }
     var showFilterSheet by remember { mutableStateOf(false) }
+    var showModeMenu by remember { mutableStateOf(false) }
     var editingTagsForApp by remember { mutableStateOf<AppEntry?>(null) }
     var pendingSwipeChoice by remember { mutableStateOf<Pair<AppEntry, List<AppSwipeAction>>?>(null) }
     val activeLeftSwipes = remember(leftSwipeActions) {
@@ -378,7 +380,7 @@ fun AppsScreen(
                                     .weight(1f)
                                     .clip(RoundedCornerShape(10.dp))
                                     .clickable(enabled = state.screenMode == AppsScreenMode.LOCAL_APPS) {
-                                        showFilterSheet = true
+                                        showModeMenu = true
                                     }
                                     .padding(vertical = 2.dp),
                                 verticalArrangement = Arrangement.spacedBy(1.dp)
@@ -398,10 +400,22 @@ fun AppsScreen(
                                     if (state.screenMode == AppsScreenMode.LOCAL_APPS) {
                                         Icon(
                                             imageVector = Icons.Rounded.ArrowDropDown,
-                                            contentDescription = "Choose filter",
+                                            contentDescription = "Choose app list",
                                             tint = cs.primary,
                                             modifier = Modifier.size(20.dp)
                                         )
+                                        // Swift-style list switcher: Local apps / Cloud synced apps.
+                                        DropdownMenu(expanded = showModeMenu, onDismissRequest = { showModeMenu = false }) {
+                                            DropdownMenuItem(
+                                                text = { Text("Local apps") },
+                                                leadingIcon = { Icon(Icons.Rounded.Check, contentDescription = null) },
+                                                onClick = { showModeMenu = false }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Cloud synced apps") },
+                                                onClick = { showModeMenu = false; onOpenCloudSyncedApps() }
+                                            )
+                                        }
                                     }
                                 }
                                 Text(

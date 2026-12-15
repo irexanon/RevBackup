@@ -770,6 +770,7 @@ private fun RevBackupAppShell(
                             }
                         )
                         ActiveSubScreen.APPS -> AppsScreen(
+                            onOpenCloudSyncedApps = { clearSubs(); currentTab = 1 },
                             state = appsState,
                             users = overview.users,
                             destinations = cloudState.destinations,
