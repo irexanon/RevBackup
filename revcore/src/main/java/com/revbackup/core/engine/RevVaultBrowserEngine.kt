@@ -319,7 +319,8 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
             ) {
                 val targetDir = File(targetPath).apply { mkdirs() }
                 onProgress(55, "restoring", targetPath)
-                val stats = RevArchiveEngine.unpackArchiveToTargets(
+                val stats = try {
+                    RevArchiveEngine.unpackArchiveToTargets(
                     archiveFile = archiveFile,
                     targets = listOf(
                         RevArchiveEngine.RestoreTarget(
@@ -336,7 +337,15 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
                     onProgress = { pct, item, _, _ ->
                         onProgress(55 + (pct * 45) / 100, "restoring", item)
                     }
-                )
+                    )
+                } catch (e: IllegalStateException) {
+                    if (e.message?.startsWith("ERR_EMPTY_ARCHIVE") == true) {
+                        onProgress(100, "restored", targetPath)
+                        appendAudit("path-restore", targetPath, "ok", "Backup was empty, nothing to restore", "ERR_NONE")
+                        return@runCatching "Nothing to restore: this folder backup is empty"
+                    }
+                    throw e
+                }
                 onProgress(100, "restored", targetPath)
                 appendAudit("path-restore", targetPath, "ok", "Restored ${stats.entriesProcessed} file(s)", "ERR_NONE")
                 return@runCatching "Restored ${stats.entriesProcessed} file(s) to $targetPath"
@@ -370,9 +379,7 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
                         entry = zis.nextEntry
                     }
                 }
-                if (count == 0) {
-                    error("ERR_EMPTY_ARCHIVE: Path backup archive contains no files")
-                }
+                // An empty folder backs up as an empty archive; restoring it is a valid no-op, not an error.
                 onProgress(100, "restored", targetPath)
                 appendAudit("path-restore", targetPath, "ok", "Restored $count file(s)", "ERR_NONE")
                 "Restored $count file(s) to $targetPath"
