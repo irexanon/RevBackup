@@ -974,7 +974,6 @@ fun HomeScreen(
     // Quick Backup Bottom Sheet
     if (showQuickBackupSheet) {
         ModalBottomSheet(
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             onDismissRequest = { showQuickBackupSheet = false },
             containerColor = cs.surfaceContainerLow
         ) {
@@ -1281,7 +1280,7 @@ private fun ModeGuideBottomSheet(
 ) {
     val vault = LocalVaultColors.current
     val cs = MaterialTheme.colorScheme
-    ModalBottomSheet(sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), onDismissRequest = onDismiss, containerColor = cs.surfaceContainerLow) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = cs.surfaceContainerLow) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()

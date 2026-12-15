@@ -55,7 +55,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -153,13 +152,13 @@ internal fun SwiftFoldersScreen(
     onBack: () -> Unit,
     onBrowse: (String) -> Unit,
     onCreateDir: (String) -> Unit,
-    onStartBackup: (String, String, String, String, String) -> Unit,
+    onStartBackup: (String, String, String, String) -> Unit,
     onStartRestore: (String, String, String) -> Unit,
     onDeleteBackup: (String) -> Unit = {},
     onShareBackup: (String) -> Unit = {},
     onAddLocalBookmark: (String) -> Unit = {},
     onRemoveBookmark: (String) -> Unit = {},
-    onBackupBookmark: (FolderBookmark, String, String, String) -> Unit = { _, _, _, _ -> }
+    onBackupBookmark: (FolderBookmark, String, String) -> Unit = { _, _, _ -> }
 ) {
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
@@ -648,15 +647,13 @@ internal fun SwiftFoldersScreen(
             }
 
             if (showSelOptions) {
-                var selToDevice by remember { mutableStateOf(true) }
-                var selToCloud by remember { mutableStateOf(false) }
                 ModalBottomSheet(
                     onDismissRequest = { showSelOptions = false },
                     containerColor = cs.surfaceContainer,
                     sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
                 ) {
                     Column(
-                        modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 24.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Text("Backup strategy", style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold), color = cs.onSurface, modifier = Modifier.align(Alignment.CenterHorizontally))
@@ -685,56 +682,26 @@ internal fun SwiftFoldersScreen(
                             }
                         }
                         Text("Select backup locations", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), color = cs.onSurface, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        Surface(
+                            onClick = {},
+                            shape = CircleShape,
+                            color = cs.primaryContainer,
+                            border = BorderStroke(1.2.dp, cs.primary),
+                            modifier = Modifier.fillMaxWidth().height(46.dp)
                         ) {
-                            Surface(
-                                onClick = { selToDevice = !selToDevice || !selToCloud },
-                                shape = CircleShape,
-                                color = if (selToDevice) cs.primaryContainer else cs.surfaceContainerHigh,
-                                border = BorderStroke(1.2.dp, if (selToDevice) cs.primary else cs.outlineVariant),
-                                modifier = Modifier.weight(1f).height(48.dp)
-                            ) {
-                                Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(if (selToDevice) Icons.Rounded.Check else Icons.Rounded.Smartphone, null, tint = if (selToDevice) cs.onPrimaryContainer else cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Device", fontWeight = FontWeight.SemiBold, color = if (selToDevice) cs.onPrimaryContainer else cs.onSurface)
-                                }
-                            }
-                            Surface(
-                                onClick = {
-                                    if (!hasCloudConnected) {
-                                        showSelOptions = false
-                                        onOpenCloudSetup()
-                                    } else {
-                                        selToCloud = !selToCloud
-                                    }
-                                },
-                                shape = CircleShape,
-                                color = if (selToCloud && hasCloudConnected) cs.primaryContainer else cs.surfaceContainerHigh,
-                                border = BorderStroke(1.2.dp, if (selToCloud && hasCloudConnected) cs.primary else cs.outlineVariant),
-                                modifier = Modifier.weight(1f).height(48.dp)
-                            ) {
-                                Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(if (selToCloud && hasCloudConnected) Icons.Rounded.Check else Icons.Rounded.Cloud, null, tint = if (selToCloud && hasCloudConnected) cs.onPrimaryContainer else cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Cloud", fontWeight = FontWeight.SemiBold, color = if (selToCloud && hasCloudConnected) cs.onPrimaryContainer else cs.onSurface)
-                                }
+                            Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.Check, null, tint = cs.onPrimaryContainer, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Device", fontWeight = FontWeight.SemiBold, color = cs.onPrimaryContainer)
                             }
                         }
                         Button(
                             onClick = {
                                 showSelOptions = false
                                 val modeArg = if (selFull) "full" else "incremental"
-                                val dest = if (selToCloud && hasCloudConnected) "auto" else "local"
-                                chosen.forEach { bm ->
-                                    if (bm.isSafUri) onBackupBookmark(bm, "", modeArg, dest)
-                                    else onStartBackup(bm.uriOrPath, "zstd:1", "", modeArg, dest)
-                                }
+                                chosen.forEach { onStartBackup(it.uriOrPath, "zstd:1", "", modeArg) }
                                 screenMode = FolderScreenMode.LIST
                             },
-                            enabled = selToDevice || (selToCloud && hasCloudConnected),
                             shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(containerColor = cs.primary, contentColor = cs.onPrimary),
                             modifier = Modifier.fillMaxWidth().height(50.dp)
@@ -1465,8 +1432,7 @@ internal fun SwiftFoldersScreen(
                                     showBackupStrategySheet = false
                                     val dest = if (toCloud && hasCloudConnected) "auto" else "local"
                                     val modeArg = if (strategyIdx == 1) "incremental" else "full"
-                                    if (bm.isSafUri) onBackupBookmark(bm, "", modeArg, dest)
-                                    else onStartBackup(bm.uriOrPath, "zstd:1", "", modeArg, dest)
+                                    onStartBackup(bm.uriOrPath, "zstd:1", "", modeArg)
                                 },
                                 enabled = toDevice || (toCloud && hasCloudConnected),
                                 shape = CircleShape,
@@ -1646,7 +1612,6 @@ internal fun SwiftFoldersScreen(
 
     if (showQuickSheet) {
         ModalBottomSheet(
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             onDismissRequest = { showQuickSheet = false },
             containerColor = cs.surfaceContainer
         ) {

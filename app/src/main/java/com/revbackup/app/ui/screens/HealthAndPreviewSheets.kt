@@ -290,7 +290,6 @@ fun HealthScanModalSheet(
     var showGuidedFix by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         onDismissRequest = onDismiss,
         containerColor = cs.surfaceContainerLow,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
@@ -524,7 +523,6 @@ fun MessagePreviewBottomSheet(
 ) {
     val cs = MaterialTheme.colorScheme
     ModalBottomSheet(
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         onDismissRequest = onDismiss,
         containerColor = cs.surfaceContainerLow,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
@@ -635,7 +633,6 @@ fun CallLogPreviewBottomSheet(
     val cs = MaterialTheme.colorScheme
     val vault = LocalVaultColors.current
     ModalBottomSheet(
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         onDismissRequest = onDismiss,
         containerColor = cs.surfaceContainerLow,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
@@ -753,7 +750,6 @@ fun WifiNetworksModalSheet(
     var copiedSsid by remember { mutableStateOf<String?>(null) }
 
     ModalBottomSheet(
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         onDismissRequest = onDismiss,
         containerColor = cs.surfaceContainerLow,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)

@@ -59,8 +59,6 @@ import com.revbackup.app.ui.viewmodel.AppFilter
 import com.revbackup.app.ui.viewmodel.AppSortOrder
 import com.revbackup.app.ui.viewmodel.AppsScreenMode
 import com.revbackup.app.ui.viewmodel.AppsUiState
-import com.revbackup.app.ui.viewmodel.CloudRestoreFilter
-import com.revbackup.app.ui.viewmodel.CloudUiState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import com.revbackup.app.data.preferences.AppSwipeAction
 import com.revbackup.app.data.preferences.CustomAppLabel
@@ -115,19 +113,7 @@ fun AppsScreen(
     onShareAppApk: (String) -> Unit = {},
     onOpenManageLabels: () -> Unit = {},
     onOpenSwipeActionsEditor: () -> Unit = {},
-    onQuickSwipeBackup: (AppEntry) -> Unit = {},
-    cloudState: CloudUiState = CloudUiState(),
-    onRefreshCloudApps: () -> Unit = {},
-    onSelectCloudDest: (String) -> Unit = {},
-    onSelectCloudDeviceFolder: (String) -> Unit = {},
-    onSelectCloudFilter: (CloudRestoreFilter) -> Unit = {},
-    onToggleSelectCloudPackage: (String) -> Unit = {},
-    onSelectAllCloudPackages: (Set<String>) -> Unit = {},
-    onClearCloudSelection: () -> Unit = {},
-    onOpenCloudSetup: () -> Unit = {},
-    onStartCloudBatchRestore: (List<CloudAppBackupEntry>, CloudRestoreOptions) -> Unit = { _, _ -> },
-    onDownloadCloudApps: (List<CloudAppBackupEntry>, Set<BackupItemType>) -> Unit = { _, _ -> },
-    onDeleteCloudApps: (List<CloudAppBackupEntry>) -> Unit = {}
+    onQuickSwipeBackup: (AppEntry) -> Unit = {}
 ) {
     val vault = LocalVaultColors.current
     val appContext = androidx.compose.ui.platform.LocalContext.current
@@ -375,23 +361,12 @@ fun AppsScreen(
                             )
 
                             val isRestoreMode = state.screenMode == AppsScreenMode.RESTORE_ALL_APPS
-                            val isCloudMode = state.screenMode == AppsScreenMode.CLOUD_APPS
-                            val canSwitchList = state.screenMode != AppsScreenMode.BACKUP_ALL_APPS
-                            val cloudAppCount = remember(cloudState.deviceFilteredCloudApps) {
-                                cloudState.deviceFilteredCloudApps.map { it.packageName }.distinct().size
-                            }
                             val headerTitle = when (state.screenMode) {
                                 AppsScreenMode.BACKUP_ALL_APPS -> "BACKUP ALL APPS"
-                                AppsScreenMode.RESTORE_ALL_APPS -> "RESTORE APPS"
-                                AppsScreenMode.CLOUD_APPS -> "CLOUD APPS"
+                                AppsScreenMode.RESTORE_ALL_APPS -> "RESTORE ALL APPS"
                                 AppsScreenMode.LOCAL_APPS -> "LOCAL APPS"
                             }
                             val headerSub = when {
-                                isCloudMode && cloudState.selectedCloudPackages.isNotEmpty() ->
-                                    "${cloudState.selectedCloudPackages.size} selected for cloud restore"
-                                isCloudMode ->
-                                    if (cloudState.isLoadingCloudApps) "Scanning cloud…"
-                                    else "$cloudAppCount app${if (cloudAppCount == 1) "" else "s"} in cloud"
                                 inSelectionMode || state.selectedPackages.isNotEmpty() -> {
                                         val shown = filtered.count { it.packageName in state.selectedPackages }
                                         val hidden = state.selectedPackages.size - shown
@@ -404,11 +379,10 @@ fun AppsScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .clickable(enabled = canSwitchList) {
+                                    .clickable(enabled = state.screenMode == AppsScreenMode.LOCAL_APPS) {
                                         showModeMenu = true
                                     }
-                                    .padding(vertical = 2.dp)
-                                    .testTag("apps_mode_dropdown_trigger"),
+                                    .padding(vertical = 2.dp),
                                 verticalArrangement = Arrangement.spacedBy(1.dp)
                             ) {
                                 Row(
@@ -423,48 +397,22 @@ fun AppsScreen(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f, fill = false)
                                     )
-                                    if (canSwitchList) {
+                                    if (state.screenMode == AppsScreenMode.LOCAL_APPS) {
                                         Icon(
                                             imageVector = Icons.Rounded.ArrowDropDown,
                                             contentDescription = "Choose app list",
                                             tint = cs.primary,
                                             modifier = Modifier.size(20.dp)
                                         )
-                                        // Swift-style list switcher: Local apps / Device backups / Cloud synced apps.
+                                        // Swift-style list switcher: Local apps / Cloud synced apps.
                                         DropdownMenu(expanded = showModeMenu, onDismissRequest = { showModeMenu = false }) {
                                             DropdownMenuItem(
                                                 text = { Text("Local apps") },
-                                                leadingIcon = {
-                                                    Icon(
-                                                        if (state.screenMode == AppsScreenMode.LOCAL_APPS) Icons.Rounded.Check else Icons.Rounded.Apps,
-                                                        contentDescription = null
-                                                    )
-                                                },
-                                                onClick = { showModeMenu = false; onWorkModeTabChange(0) }
+                                                leadingIcon = { Icon(Icons.Rounded.Check, contentDescription = null) },
+                                                onClick = { showModeMenu = false }
                                             )
                                             DropdownMenuItem(
-                                                text = { Text("Device backups (${state.backedUpAppsCount})") },
-                                                leadingIcon = {
-                                                    Icon(
-                                                        if (state.screenMode == AppsScreenMode.RESTORE_ALL_APPS) Icons.Rounded.Check else Icons.Rounded.PhoneAndroid,
-                                                        contentDescription = null
-                                                    )
-                                                },
-                                                onClick = { showModeMenu = false; onWorkModeTabChange(1) }
-                                            )
-                                            DropdownMenuItem(
-                                                text = {
-                                                    Text(
-                                                        if (cloudAppCount > 0) "Cloud synced apps ($cloudAppCount)"
-                                                        else "Cloud synced apps"
-                                                    )
-                                                },
-                                                leadingIcon = {
-                                                    Icon(
-                                                        if (state.screenMode == AppsScreenMode.CLOUD_APPS) Icons.Rounded.Check else Icons.Rounded.CloudDone,
-                                                        contentDescription = null
-                                                    )
-                                                },
+                                                text = { Text("Cloud synced apps") },
                                                 onClick = { showModeMenu = false; onOpenCloudSyncedApps() }
                                             )
                                         }
@@ -643,8 +591,6 @@ fun AppsScreen(
                             }
                         }
                     }
-
-                    // Local Apps & Device Backups remain strictly separate from the dedicated CloudAppsScreen.
 
                     // Clean Horizontal Filter Chips (Contextual for Back up vs Restore)
                     if (state.screenMode == AppsScreenMode.RESTORE_ALL_APPS) {
@@ -1170,7 +1116,6 @@ fun AppsScreen(
             }
 
             // Stitch Floating M3 Expressive Extended FAB / Batch Action Dock
-            run {
             val csDock = MaterialTheme.colorScheme
             Box(
                 modifier = Modifier
@@ -1296,14 +1241,12 @@ fun AppsScreen(
                     }
                 }
             }
-            }
         }
     }
     }
 
     if (showFilterSheet) {
         ModalBottomSheet(
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             onDismissRequest = { showFilterSheet = false },
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
@@ -1474,10 +1417,6 @@ fun AppsScreen(
             isRooted = isRooted,
             engineConfig = engineConfig,
             presets = presets,
-            onOpenCloudSetup = {
-                showBatchBackupSheet = false
-                onOpenCloudSetup()
-            },
             onConfirm = { template ->
                 showBatchBackupSheet = false
                 onStartBatchBackup(template)
@@ -1819,7 +1758,6 @@ internal fun BatchBackupOptionsSheet(
     engineConfig: AppEngineConfig = AppEngineConfig(),
     presets: List<BackupPreset> = emptyList(),
     initialDestId: String = "",
-    onOpenCloudSetup: () -> Unit = {},
     onConfirm: (BackupRequest) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1861,7 +1799,10 @@ internal fun BatchBackupOptionsSheet(
             BackupItemType.DATA to "Data",
             BackupItemType.EXTERNAL to "Ext. data",
             BackupItemType.OBB to "Expansion",
-            BackupItemType.MEDIA to "Media"
+            BackupItemType.MEDIA to "Media",
+            BackupItemType.PERMISSIONS to "Permissions",
+            BackupItemType.DATA_DE to "Protected",
+            BackupItemType.PROFILES to "Profiles"
         ) else listOf(
             BackupItemType.APK to "APKs",
             BackupItemType.EXTERNAL to "Ext. data",
@@ -1870,10 +1811,8 @@ internal fun BatchBackupOptionsSheet(
         )
     }
 
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
         containerColor = cs.surfaceContainerHigh,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         dragHandle = {
@@ -1887,17 +1826,12 @@ internal fun BatchBackupOptionsSheet(
             )
         }
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-        ) {
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f, fill = false)
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp),
-            contentPadding = PaddingValues(bottom = 14.dp),
+            contentPadding = PaddingValues(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             // Section 1: User app parts (Stitch revbackup_backup_options)
@@ -1959,7 +1893,30 @@ internal fun BatchBackupOptionsSheet(
                         )
                     }
 
-                    // Presets & niche root extras (Permissions, Protected data, Profiles) live neatly inside Advanced options.
+                    if (presets.isNotEmpty()) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(presets, key = { it.id }) { preset ->
+                                val allowedNonRoot = setOf(BackupItemType.APK, BackupItemType.MEDIA, BackupItemType.OBB, BackupItemType.EXTERNAL)
+                                val mapped = preset.items.mapNotNull { key ->
+                                    BackupItemType.entries.firstOrNull { it.apiKey == key }
+                                }.filter { isRooted || allowedNonRoot.contains(it) }.toSet().ifEmpty { setOf(BackupItemType.APK) }
+                                val active = selectedItems == mapped
+                                Surface(
+                                    onClick = { selectedItems = mapped },
+                                    shape = CircleShape,
+                                    color = if (active) cs.primary else cs.surfaceContainer,
+                                    contentColor = if (active) cs.onPrimary else cs.onSurfaceVariant
+                                ) {
+                                    Text(
+                                        text = preset.name,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
 
                     // 2-Column Pill Toggle Grid matching Stitch
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2044,10 +2001,7 @@ internal fun BatchBackupOptionsSheet(
                                 rowItems.forEach { (id, label, enabled) ->
                                     val selected = destId == id
                                     Surface(
-                                        onClick = {
-                                            if (enabled) destId = id
-                                            else onOpenCloudSetup()
-                                        },
+                                        onClick = { if (enabled) destId = id },
                                         shape = CircleShape,
                                         color = if (selected) cs.secondaryContainer else cs.surfaceContainer,
                                         contentColor = if (selected) cs.onSecondaryContainer else cs.onSurfaceVariant,
@@ -2072,7 +2026,7 @@ internal fun BatchBackupOptionsSheet(
                                                 modifier = Modifier.size(18.dp)
                                             )
                                             Text(
-                                                text = if (!enabled) "Cloud +" else label,
+                                                text = if (!enabled) "Cloud (unlinked)" else label,
                                                 style = MaterialTheme.typography.labelLarge,
                                                 fontWeight = FontWeight.Medium,
                                                 maxLines = 1,
@@ -2150,53 +2104,6 @@ internal fun BatchBackupOptionsSheet(
 
                         AnimatedVisibility(visible = showAdvanced) {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                if (presets.isNotEmpty()) {
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        items(presets, key = { it.id }) { preset ->
-                                            val allowedNonRoot = setOf(BackupItemType.APK, BackupItemType.MEDIA, BackupItemType.OBB, BackupItemType.EXTERNAL)
-                                            val mapped = preset.items.mapNotNull { key ->
-                                                BackupItemType.entries.firstOrNull { it.apiKey == key }
-                                            }.filter { isRooted || allowedNonRoot.contains(it) }.toSet().ifEmpty { setOf(BackupItemType.APK) }
-                                            val active = selectedItems == mapped
-                                            Surface(
-                                                onClick = { selectedItems = mapped },
-                                                shape = CircleShape,
-                                                color = if (active) cs.primary else cs.surfaceContainerHigh,
-                                                contentColor = if (active) cs.onPrimary else cs.onSurfaceVariant
-                                            ) {
-                                                Text(
-                                                    text = preset.name,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.Medium,
-                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                                if (isRooted) {
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                        Text("Save runtime permissions", style = MaterialTheme.typography.bodySmall)
-                                        Switch(
-                                            checked = BackupItemType.PERMISSIONS in selectedItems,
-                                            onCheckedChange = { on -> selectedItems = if (on) selectedItems + BackupItemType.PERMISSIONS else selectedItems - BackupItemType.PERMISSIONS }
-                                        )
-                                    }
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                        Text("Save device-protected data", style = MaterialTheme.typography.bodySmall)
-                                        Switch(
-                                            checked = BackupItemType.DATA_DE in selectedItems,
-                                            onCheckedChange = { on -> selectedItems = if (on) selectedItems + BackupItemType.DATA_DE else selectedItems - BackupItemType.DATA_DE }
-                                        )
-                                    }
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                        Text("Save ART compiler profiles", style = MaterialTheme.typography.bodySmall)
-                                        Switch(
-                                            checked = BackupItemType.PROFILES in selectedItems,
-                                            onCheckedChange = { on -> selectedItems = if (on) selectedItems + BackupItemType.PROFILES else selectedItems - BackupItemType.PROFILES }
-                                        )
-                                    }
-                                }
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -2262,16 +2169,8 @@ internal fun BatchBackupOptionsSheet(
                 }
             }
 
-        }
-
-            HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.35f))
-
-            // Pinned Primary CTA (+ BACKUP) — always visible on open without scrolling
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 14.dp)
-            ) {
+            // Primary CTA (+ BACKUP)
+            item {
                 Button(
                     onClick = {
                         onConfirm(
@@ -2296,7 +2195,6 @@ internal fun BatchBackupOptionsSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(52.dp)
-                        .testTag("batch_backup_confirm_button")
                 ) {
                     Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(8.dp))

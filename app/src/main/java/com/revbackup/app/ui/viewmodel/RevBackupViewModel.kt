@@ -50,16 +50,8 @@ enum class AppFilter(val label: String) {
 
 enum class AppsScreenMode {
     LOCAL_APPS,
-    CLOUD_APPS,
     BACKUP_ALL_APPS,
     RESTORE_ALL_APPS
-}
-
-enum class CloudRestoreFilter(val label: String) {
-    ALL("All in cloud"),
-    MISSING("Not installed"),
-    NEW_VERSIONS("Newer in cloud"),
-    INSTALLED("Installed")
 }
 
 enum class AppSortOrder(val label: String) {
@@ -186,32 +178,8 @@ data class CloudUiState(
     val cloudBusy: Boolean = false,
     val isInstallingRclone: Boolean = false,
     val cloudStatusMessage: String? = null,
-    val cloudStatusIsError: Boolean = false,
-    val cloudAppBackups: List<CloudAppBackupEntry> = emptyList(),
-    val isLoadingCloudApps: Boolean = false,
-    val cloudAppsLoadedOnce: Boolean = false,
-    val selectedCloudDestId: String = "",
-    val selectedDeviceFolder: String = CloudDeviceFolder.ALL_DEVICES_ID,
-    val cloudRestoreFilter: CloudRestoreFilter = CloudRestoreFilter.ALL,
-    val selectedCloudPackages: Set<String> = emptySet()
-) {
-    val remoteDestinations: List<DestinationConfig>
-        get() = destinations.filter { it.id != "local" && it.type != "local" }
-
-    val destFilteredCloudApps: List<CloudAppBackupEntry>
-        get() = if (selectedCloudDestId.isBlank()) cloudAppBackups
-        else cloudAppBackups.filter { it.destId == selectedCloudDestId }
-
-    val deviceFolders: List<CloudDeviceFolder>
-        get() = CloudPathParser.buildDeviceFolders(destFilteredCloudApps)
-
-    val deviceFilteredCloudApps: List<CloudAppBackupEntry>
-        get() = if (selectedDeviceFolder == CloudDeviceFolder.ALL_DEVICES_ID) {
-            destFilteredCloudApps
-        } else {
-            destFilteredCloudApps.filter { it.deviceFolder == selectedDeviceFolder }
-        }
-}
+    val cloudStatusIsError: Boolean = false
+)
 
 data class VaultSpaceCategory(
     val id: String,
@@ -561,14 +529,6 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
                         selectedPackages = emptySet()
                     )
                 }
-                AppsScreenMode.CLOUD_APPS -> {
-                    st.copy(
-                        screenMode = AppsScreenMode.CLOUD_APPS,
-                        searchBarOpen = openSearch,
-                        searchQuery = if (!openSearch) "" else st.searchQuery,
-                        selectedPackages = emptySet()
-                    )
-                }
             }
         }
     }
@@ -745,10 +705,6 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
             )
         }
         if (app != null) {
-            val cs = _cloudState.value
-            if (cs.remoteDestinations.isNotEmpty() && !cs.cloudAppsLoadedOnce && !cs.isLoadingCloudApps) {
-                refreshCloudAppBackups()
-            }
             safeLaunch {
                 val src = if (app.isInstalled) engine.system.getInstallSourceStatus(app.packageName).getOrNull() else null
                 val passSt = engine.vault.getPassphraseStatus(app.packageName).getOrDefault(PassphraseStatus())
@@ -1021,12 +977,12 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun startSpecialBackup(
         cats: List<String>,
+        compression: String,
         password: String,
-        destId: String = "local",
-        portableJson: Boolean = true,
+        portableJson: Boolean,
         wallpaperPickUri: Uri? = null
     ) {
-        safeLaunch { engine.startBackup(EngineBackupRequest.SpecialPhoneData(cats, password, destId, wallpaperPickUri, portableJson)) }
+        safeLaunch { engine.startBackup(EngineBackupRequest.SpecialPhoneData(cats, password, "local", wallpaperPickUri, portableJson)) }
         _showOpProgressOverlay.value = true
     }
 
@@ -1046,8 +1002,8 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun startPathBackup(path: String, compression: String, password: String, mode: String = "full", destId: String = "local") {
-        safeLaunch { engine.startBackup(EngineBackupRequest.LocalPath(path, compression, password, destId = destId, mode = mode)) }
+    fun startPathBackup(path: String, compression: String, password: String, mode: String = "full") {
+        safeLaunch { engine.startBackup(EngineBackupRequest.LocalPath(path, compression, password, mode = mode)) }
         _showOpProgressOverlay.value = true
     }
 
@@ -1067,14 +1023,14 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun startSafPathBackup(treeUri: Uri, password: String, destId: String = "local") {
+    fun startSafPathBackup(treeUri: Uri, password: String) {
         runCatching {
             getApplication<Application>().contentResolver.takePersistableUriPermission(
                 treeUri,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             )
         }
-        safeLaunch { engine.startBackup(EngineBackupRequest.SafTree(treeUri, password, destId)) }
+        safeLaunch { engine.startBackup(EngineBackupRequest.SafTree(treeUri, password)) }
         _showOpProgressOverlay.value = true
     }
 
@@ -1148,12 +1104,12 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun backupBookmarkedFolder(bookmark: FolderBookmark, password: String, mode: String = "incremental", destId: String = "local") {
+    fun backupBookmarkedFolder(bookmark: FolderBookmark, password: String, mode: String = "incremental") {
         if (bookmark.isSafUri) {
-            safeLaunch { engine.startBackup(EngineBackupRequest.SafTree(Uri.parse(bookmark.uriOrPath), password, destId)) }
+            safeLaunch { engine.startBackup(EngineBackupRequest.SafTree(Uri.parse(bookmark.uriOrPath), password)) }
             _showOpProgressOverlay.value = true
         } else {
-            startPathBackup(bookmark.uriOrPath, "zstd:1", password, mode, destId)
+            startPathBackup(bookmark.uriOrPath, "zstd:1", password, mode)
         }
     }
 
@@ -1212,9 +1168,8 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun startAdbBackup(compression: String, encrypt: Boolean, password: String, destId: String = "local") {
-        safeLaunch { engine.startBackup(EngineBackupRequest.AdbTree(_systemState.value.adbSelectedPaths.toList(), compression, encrypt, password, destId)) }
-        _showOpProgressOverlay.value = true
+    fun startAdbBackup(compression: String, encrypt: Boolean, password: String) {
+        safeLaunch { engine.startBackup(EngineBackupRequest.AdbTree(_systemState.value.adbSelectedPaths.toList(), compression, encrypt, password)) }
     }
 
     fun startAdbRestore(ref: String, paths: List<String>, password: String) {
@@ -1645,222 +1600,6 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
                     cloudStatusIsError = false
                 )
             }
-        }
-    }
-
-    /**
-     * Enters AppsScreen in Cloud Restore mode, optionally pre-filtering and pre-selecting
-     * packages for Swift-style Quick Restore ("All", "Missing", or "New versions").
-     */
-    fun openCloudAppsMode(scope: QuickRestoreScope? = null, forceRefresh: Boolean = false) {
-        val targetFilter = when (scope) {
-            QuickRestoreScope.MISSING -> CloudRestoreFilter.MISSING
-            QuickRestoreScope.NEW_VERSIONS -> CloudRestoreFilter.NEW_VERSIONS
-            QuickRestoreScope.ALL_BACKED_UP, null -> CloudRestoreFilter.ALL
-        }
-        _appsState.update {
-            it.copy(
-                searchBarOpen = false,
-                searchQuery = "",
-                selectedPackages = emptySet()
-            )
-        }
-        _cloudState.update {
-            it.copy(
-                cloudRestoreFilter = targetFilter,
-                selectedCloudPackages = emptySet()
-            )
-        }
-        val cs = _cloudState.value
-        if (cs.remoteDestinations.isEmpty()) return
-        if (forceRefresh || !cs.cloudAppsLoadedOnce || cs.cloudAppBackups.isEmpty()) {
-            refreshCloudAppBackups(preselectScope = scope)
-        } else if (scope != null) {
-            applyCloudScopePreselection(scope)
-        }
-    }
-
-    fun refreshCloudAppBackups(destId: String? = null, preselectScope: QuickRestoreScope? = null, forceRefresh: Boolean = false) {
-        safeLaunch {
-            _cloudState.update {
-                it.copy(
-                    isLoadingCloudApps = true,
-                    cloudStatusMessage = "Scanning cloud app backups…",
-                    cloudStatusIsError = false
-                )
-            }
-            val list = engine.cloud.listCloudAppBackups(destId).getOrDefault(emptyList())
-            val installedByPkg = _appsState.value.apps.associateBy { it.packageName }
-            val enriched = list.map { entry ->
-                val installed = installedByPkg[entry.packageName]
-                if (entry.appLabel.isBlank() && installed != null) {
-                    entry.copy(appLabel = installed.label)
-                } else {
-                    entry
-                }
-            }
-            val folders = CloudPathParser.buildDeviceFolders(enriched)
-            _cloudState.update { cur ->
-                val validFolder = if (folders.any { it.id == cur.selectedDeviceFolder }) {
-                    cur.selectedDeviceFolder
-                } else {
-                    folders.firstOrNull { it.id == CloudDeviceFolder.ALL_DEVICES_ID }?.id
-                        ?: folders.firstOrNull()?.id
-                        ?: CloudDeviceFolder.ALL_DEVICES_ID
-                }
-                cur.copy(
-                    cloudAppBackups = enriched,
-                    isLoadingCloudApps = false,
-                    cloudAppsLoadedOnce = true,
-                    selectedDeviceFolder = validFolder,
-                    cloudStatusMessage = if (enriched.isEmpty()) {
-                        "No app backups found in connected cloud storage yet."
-                    } else {
-                        "Found ${enriched.size} cloud backup snapshot(s)"
-                    },
-                    cloudStatusIsError = false
-                )
-            }
-            if (preselectScope != null) {
-                applyCloudScopePreselection(preselectScope)
-            }
-        }
-    }
-
-    private fun applyCloudScopePreselection(scope: QuickRestoreScope) {
-        val entries = _cloudState.value.deviceFilteredCloudApps
-        val installedByPkg = _appsState.value.apps.filter { it.isInstalled }.associateBy { it.packageName }
-        val latestByPkg = entries.groupBy { it.packageName }
-            .mapValues { (_, list) -> list.maxByOrNull { it.timestampVersion }!! }
-        val matched = when (scope) {
-            QuickRestoreScope.ALL_BACKED_UP -> latestByPkg.keys
-            QuickRestoreScope.MISSING -> latestByPkg.keys.filter { it !in installedByPkg }.toSet()
-            QuickRestoreScope.NEW_VERSIONS -> latestByPkg.filter { (pkg, entry) ->
-                val inst = installedByPkg[pkg] ?: return@filter false
-                entry.versionCode > 0L && entry.versionCode > inst.versionCode
-            }.keys
-        }
-        _cloudState.update { it.copy(selectedCloudPackages = matched) }
-    }
-
-    fun selectCloudDestFilter(destId: String) {
-        _cloudState.update { cur ->
-            val next = cur.copy(selectedCloudDestId = destId, selectedCloudPackages = emptySet())
-            val folders = next.deviceFolders
-            val validFolder = if (folders.any { it.id == cur.selectedDeviceFolder }) {
-                cur.selectedDeviceFolder
-            } else {
-                folders.firstOrNull()?.id ?: CloudDeviceFolder.ALL_DEVICES_ID
-            }
-            next.copy(selectedDeviceFolder = validFolder)
-        }
-    }
-
-    fun selectCloudDeviceFolder(folderId: String) {
-        _cloudState.update { it.copy(selectedDeviceFolder = folderId, selectedCloudPackages = emptySet()) }
-    }
-
-    fun setCloudRestoreFilter(filter: CloudRestoreFilter) {
-        _cloudState.update { it.copy(cloudRestoreFilter = filter) }
-    }
-
-    fun toggleSelectCloudPackage(pkg: String) {
-        _cloudState.update { cur ->
-            val next = if (pkg in cur.selectedCloudPackages) cur.selectedCloudPackages - pkg
-            else cur.selectedCloudPackages + pkg
-            cur.copy(selectedCloudPackages = next)
-        }
-    }
-
-    fun selectAllCloudPackages(pkgs: Set<String>) {
-        _cloudState.update { it.copy(selectedCloudPackages = pkgs) }
-    }
-
-    fun clearCloudSelection() {
-        _cloudState.update { it.copy(selectedCloudPackages = emptySet()) }
-    }
-
-    /**
-     * Runs Swift-parity sequential Cloud Batch Restore with upfront part selection,
-     * optional local copy retention, per-app temp cleanup, and TaskErrors isolation.
-     */
-    fun startBatchCloudRestore(
-        entries: List<CloudAppBackupEntry>,
-        options: CloudRestoreOptions
-    ) {
-        if (entries.isEmpty()) {
-            engine.emitMessage("Select at least one cloud app backup to restore.")
-            return
-        }
-        val effectiveOptions = options.copy(userId = _appsState.value.selectedUserId)
-        _showOpProgressOverlay.value = true
-        _cloudState.update {
-            it.copy(
-                selectedCloudPackages = emptySet(),
-                cloudStatusMessage = "Restoring ${entries.size} app(s) from cloud…",
-                cloudStatusIsError = false
-            )
-        }
-        safeLaunch {
-            engine.startRestore(EngineRestoreRequest.BatchCloudApps(entries, effectiveOptions))
-        }
-    }
-
-    fun downloadCloudAppBackupsToDevice(
-        entries: List<CloudAppBackupEntry>,
-        selectedItems: Set<BackupItemType> = emptySet()
-    ) {
-        if (entries.isEmpty()) return
-        _showOpProgressOverlay.value = true
-        _cloudState.update { it.copy(selectedCloudPackages = emptySet()) }
-        safeLaunch {
-            for (entry in entries) {
-                engine.cloud.pullCloudAppBackup(entry, selectedItems)
-                engine.awaitRunningOperations(timeoutMs = 180_000L)
-            }
-            refreshApps()
-        }
-    }
-
-    fun deleteCloudAppBackup(entry: CloudAppBackupEntry) {
-        safeLaunch {
-            val ok = engine.cloud.deleteCloudAppBackup(entry.destId, entry.rref).getOrDefault(false)
-            if (ok) {
-                _cloudState.update { cur ->
-                    cur.copy(
-                        cloudAppBackups = cur.cloudAppBackups.filterNot { it.uniqueKey == entry.uniqueKey },
-                        selectedCloudPackages = cur.selectedCloudPackages - entry.packageName,
-                        cloudStatusMessage = "Deleted ${entry.appLabel.ifBlank { entry.packageName }} from ${entry.destName}",
-                        cloudStatusIsError = false
-                    )
-                }
-                engine.emitMessage("Deleted cloud backup from ${entry.destName}")
-            } else {
-                engine.emitMessage("Failed to delete cloud backup from ${entry.destName}")
-            }
-        }
-    }
-
-    fun deleteCloudAppBackupsBatch(entries: List<CloudAppBackupEntry>) {
-        if (entries.isEmpty()) return
-        safeLaunch {
-            var removed = 0
-            val removedKeys = mutableSetOf<String>()
-            for (entry in entries) {
-                if (engine.cloud.deleteCloudAppBackup(entry.destId, entry.rref).getOrDefault(false)) {
-                    removed++
-                    removedKeys.add(entry.uniqueKey)
-                }
-            }
-            _cloudState.update { cur ->
-                cur.copy(
-                    cloudAppBackups = cur.cloudAppBackups.filterNot { it.uniqueKey in removedKeys },
-                    selectedCloudPackages = emptySet(),
-                    cloudStatusMessage = "Deleted $removed of ${entries.size} cloud backup(s)",
-                    cloudStatusIsError = removed == 0
-                )
-            }
-            engine.emitMessage("Deleted $removed of ${entries.size} cloud backup(s)")
         }
     }
 

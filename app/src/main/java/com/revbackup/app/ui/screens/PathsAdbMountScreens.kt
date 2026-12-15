@@ -55,13 +55,13 @@ internal fun PathsExplorerScreen(
     onBack: () -> Unit,
     onBrowse: (String) -> Unit,
     onCreateDir: (String) -> Unit,
-    onStartBackup: (String, String, String, String, String) -> Unit,
+    onStartBackup: (String, String, String, String) -> Unit,
     onStartRestore: (String, String, String) -> Unit,
     onDeleteBackup: (String) -> Unit = {},
     onShareBackup: (String) -> Unit = {},
     onAddLocalBookmark: (String) -> Unit = {},
     onRemoveBookmark: (String) -> Unit = {},
-    onBackupBookmark: (FolderBookmark, String, String, String) -> Unit = { _, _, _, _ -> }
+    onBackupBookmark: (FolderBookmark, String, String) -> Unit = { _, _, _ -> }
 ) {
     SwiftFoldersScreen(
         volumes = volumes,
@@ -986,8 +986,6 @@ internal fun PathsExplorerScreen(
     showBackupPathDialog?.let { targetPath ->
         var pass by remember { mutableStateOf("") }
         var backupMode by remember { mutableStateOf("incremental") }
-        var toDevice by remember { mutableStateOf(true) }
-        var toCloud by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { showBackupPathDialog = null },
             title = { Text("Back Up Folder") },
@@ -1004,25 +1002,6 @@ internal fun PathsExplorerScreen(
                             selected = backupMode == "full",
                             onClick = { backupMode = "full" },
                             label = { Text("Full archive") }
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = toDevice,
-                            onClick = { toDevice = !toDevice || !toCloud },
-                            label = { Text("Device") }
-                        )
-                        FilterChip(
-                            selected = toCloud && hasCloudConnected,
-                            onClick = {
-                                if (!hasCloudConnected) {
-                                    showBackupPathDialog = null
-                                    onOpenCloudSetup()
-                                } else {
-                                    toCloud = !toCloud
-                                }
-                            },
-                            label = { Text(if (hasCloudConnected) "Cloud" else "Cloud +") }
                         )
                     }
                     Text(
@@ -1043,14 +1022,7 @@ internal fun PathsExplorerScreen(
                 }
             },
             confirmButton = {
-                Button(
-                    enabled = toDevice || (toCloud && hasCloudConnected),
-                    onClick = {
-                        val dest = if (toCloud && hasCloudConnected) "auto" else "local"
-                        onStartBackup(targetPath, "zstd:1", pass, backupMode, dest)
-                        showBackupPathDialog = null
-                    }
-                ) { Text("Start Backup") }
+                Button(onClick = { onStartBackup(targetPath, "zstd:1", pass, backupMode); showBackupPathDialog = null }) { Text("Start Backup") }
             },
             dismissButton = { TextButton(onClick = { showBackupPathDialog = null }) { Text("Cancel") } }
         )
@@ -1129,7 +1101,7 @@ internal fun PathsExplorerScreen(
                 Button(onClick = {
                     val target = bm
                     pendingBookmarkBackup = null
-                    onBackupBookmark(target, pass, mode, "local")
+                    onBackupBookmark(target, pass, mode)
                 }) { Text("Start Backup") }
             },
             dismissButton = { TextButton(onClick = { pendingBookmarkBackup = null }) { Text("Cancel") } }
@@ -1212,8 +1184,6 @@ internal fun PathsExplorerScreen(
 @Composable
 internal fun AdbTreeScreen(
     isRooted: Boolean,
-    hasCloudConnected: Boolean = false,
-    onOpenCloudSetup: () -> Unit = {},
     currentPath: String,
     nodes: List<AdbTreeNode>,
     selectedPaths: Set<String>,
@@ -1225,7 +1195,7 @@ internal fun AdbTreeScreen(
     onToggleSelect: (String) -> Unit,
     onMeasure: (String) -> Unit,
     onLoadIndex: (String) -> Unit,
-    onStartBackup: (String, Boolean, String, String) -> Unit,
+    onStartBackup: (String, Boolean, String) -> Unit,
     onStartRestore: (String, List<String>, String) -> Unit
 ) {
     val vault = LocalVaultColors.current
@@ -1454,35 +1424,12 @@ internal fun AdbTreeScreen(
     if (showBackupDialog) {
         var encrypt by remember { mutableStateOf(false) }
         var pass by remember { mutableStateOf("") }
-        var toDevice by remember { mutableStateOf(true) }
-        var toCloud by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { showBackupDialog = false },
             title = { Text("Back Up Root Modules") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Keeps all root file permissions and SELinux labels intact.", style = MaterialTheme.typography.bodySmall)
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = toDevice,
-                            onClick = { toDevice = !toDevice || !toCloud },
-                            label = { Text("Device") },
-                            modifier = Modifier.weight(1f)
-                        )
-                        FilterChip(
-                            selected = toCloud && hasCloudConnected,
-                            onClick = {
-                                if (!hasCloudConnected) {
-                                    showBackupDialog = false
-                                    onOpenCloudSetup()
-                                } else {
-                                    toCloud = !toCloud
-                                }
-                            },
-                            label = { Text(if (hasCloudConnected) "Cloud" else "Cloud +") },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text("Protect with password", style = MaterialTheme.typography.bodyMedium)
                         Switch(checked = encrypt, onCheckedChange = { encrypt = it })
@@ -1492,16 +1439,7 @@ internal fun AdbTreeScreen(
                     }
                 }
             },
-            confirmButton = {
-                Button(
-                    enabled = (toDevice || (toCloud && hasCloudConnected)) && (!encrypt || pass.isNotBlank()),
-                    onClick = {
-                        val dest = if (toCloud && hasCloudConnected) "auto" else "local"
-                        showBackupDialog = false
-                        onStartBackup("zstd:1", encrypt, pass, dest)
-                    }
-                ) { Text("Start Backup") }
-            },
+            confirmButton = { Button(enabled = !encrypt || pass.isNotBlank(), onClick = { showBackupDialog = false; onStartBackup("zstd:1", encrypt, pass) }) { Text("Start Backup") } },
             dismissButton = { TextButton(onClick = { showBackupDialog = false }) { Text("Cancel") } }
         )
     }

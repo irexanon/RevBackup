@@ -8,8 +8,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -17,7 +15,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.Label
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.*
@@ -111,19 +108,11 @@ fun AppDetailScreen(
     onApplyInstallSource: (String) -> Unit,
     onMountApp: (Boolean) -> Unit,
     onShareBackupBundle: (String) -> Unit = {},
-    onOpenCloudSetup: () -> Unit,
-    cloudBackups: List<CloudAppBackupEntry> = emptyList(),
-    isLoadingCloudBackups: Boolean = false,
-    onRefreshCloudBackups: () -> Unit = {},
-    onRestoreCloudBackup: (CloudAppBackupEntry, CloudRestoreOptions) -> Unit = { _, _ -> },
-    onDownloadCloudBackup: (CloudAppBackupEntry, Set<BackupItemType>) -> Unit = { _, _ -> },
-    onDeleteCloudBackup: (CloudAppBackupEntry) -> Unit = {}
+    onOpenCloudSetup: () -> Unit
 ) {
     val context = LocalContext.current
     val vault = LocalVaultColors.current
     var menuExpanded by remember { mutableStateOf(false) }
-    var cloudRestoreTarget by remember { mutableStateOf<CloudAppBackupEntry?>(null) }
-    var cloudDeleteTarget by remember { mutableStateOf<CloudAppBackupEntry?>(null) }
 
     var mode by remember(app.packageName, engineConfig.defaultBackupMode) {
         mutableStateOf(
@@ -1019,50 +1008,13 @@ fun AppDetailScreen(
                             .padding(20.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = "Cloud backups",
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = cs.onSurface
-                                )
-                                if (cloudBackups.isNotEmpty()) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = cs.primaryContainer
-                                    ) {
-                                        Text(
-                                            text = "${cloudBackups.size}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = cs.onPrimaryContainer,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                }
-                            }
-                            if (remoteDests.isNotEmpty()) {
-                                IconButton(
-                                    onClick = onRefreshCloudBackups,
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("app_detail_cloud_refresh")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Refresh,
-                                        contentDescription = "Refresh cloud backups",
-                                        tint = cs.primary
-                                    )
-                                }
-                            }
-                        }
+                        Text(
+                            text = "Cloud backups",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = cs.onSurface,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                         if (remoteDests.isEmpty()) {
                             Column(
                                 modifier = Modifier
@@ -1104,198 +1056,30 @@ fun AppDetailScreen(
                                 }
                             }
                         } else {
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier.testTag("app_detail_cloud_section")
-                            ) {
-                                if (isLoadingCloudBackups && cloudBackups.isEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                remoteDests.forEach { dest ->
                                     Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 8.dp),
+                                        modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
-                                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                                        Text(
-                                            text = "Checking remote cloud snapshots…",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = cs.onSurfaceVariant
-                                        )
-                                    }
-                                } else if (cloudBackups.isNotEmpty()) {
-                                    cloudBackups.forEach { snap ->
-                                        Surface(
-                                            shape = RoundedCornerShape(16.dp),
-                                            color = cs.surfaceContainerHigh,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .testTag("app_detail_cloud_snapshot_${snap.destId}_${snap.timestampVersion}")
-                                        ) {
-                                            Column(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(14.dp),
-                                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                                ) {
-                                                    Icon(
-                                                        imageVector = when (snap.destType) {
-                                                            "telegram" -> Icons.AutoMirrored.Rounded.Send
-                                                            "saf" -> Icons.Rounded.FolderShared
-                                                            else -> Icons.Rounded.CloudDone
-                                                        },
-                                                        contentDescription = null,
-                                                        tint = cs.primary,
-                                                        modifier = Modifier.size(22.dp)
-                                                    )
-                                                    Column(modifier = Modifier.weight(1f)) {
-                                                        Row(
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                                        ) {
-                                                            Text(
-                                                                text = snap.destName,
-                                                                style = MaterialTheme.typography.titleSmall,
-                                                                fontWeight = FontWeight.SemiBold,
-                                                                color = cs.onSurface,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis
-                                                            )
-                                                            if (snap.encrypted) {
-                                                                Icon(
-                                                                    imageVector = Icons.Rounded.Lock,
-                                                                    contentDescription = "Encrypted",
-                                                                    tint = cs.primary,
-                                                                    modifier = Modifier.size(14.dp)
-                                                                )
-                                                            }
-                                                        }
-                                                        val snapMeta = buildList {
-                                                            if (snap.deviceFolder.isNotBlank()) {
-                                                                add(CloudPathParser.formatDeviceFolderLabel(snap.deviceFolder))
-                                                            }
-                                                            if (snap.versionName.isNotBlank()) add("v${snap.versionName}")
-                                                            if (snap.sizeBytes > 0L) add(RevFormatters.formatBytes(snap.sizeBytes))
-                                                            if (snap.timestampVersion.isNotBlank()) add(snap.timestampVersion)
-                                                        }.joinToString(" · ")
-                                                        if (snapMeta.isNotBlank()) {
-                                                            Text(
-                                                                text = snapMeta,
-                                                                style = MaterialTheme.typography.bodySmall,
-                                                                color = cs.onSurfaceVariant,
-                                                                maxLines = 2,
-                                                                overflow = TextOverflow.Ellipsis
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                                if (snap.availableParts.isNotEmpty()) {
-                                                    FlowRow(
-                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                                                    ) {
-                                                        snap.availableParts.forEach { part ->
-                                                            Surface(
-                                                                shape = RoundedCornerShape(8.dp),
-                                                                color = cs.secondaryContainer
-                                                            ) {
-                                                                Text(
-                                                                    text = part.uppercase(),
-                                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                                                                    color = cs.onSecondaryContainer,
-                                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                                                )
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                                ) {
-                                                    Button(
-                                                        onClick = { cloudRestoreTarget = snap },
-                                                        shape = CircleShape,
-                                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                                                        modifier = Modifier
-                                                            .weight(1f)
-                                                            .testTag("app_detail_cloud_restore_btn")
-                                                    ) {
-                                                        Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                        Spacer(Modifier.width(6.dp))
-                                                        Text("Restore", fontWeight = FontWeight.SemiBold)
-                                                    }
-                                                    FilledTonalButton(
-                                                        onClick = { onDownloadCloudBackup(snap, emptySet()) },
-                                                        shape = CircleShape,
-                                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                                                        modifier = Modifier.testTag("app_detail_cloud_download_btn")
-                                                    ) {
-                                                        Icon(Icons.Rounded.DownloadForOffline, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                        Spacer(Modifier.width(6.dp))
-                                                        Text("Download")
-                                                    }
-                                                    IconButton(
-                                                        onClick = { cloudDeleteTarget = snap },
-                                                        modifier = Modifier
-                                                            .minimumInteractiveComponentSize()
-                                                            .testTag("app_detail_cloud_delete_btn")
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = Icons.Rounded.DeleteOutline,
-                                                            contentDescription = "Delete cloud backup",
-                                                            tint = cs.error
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    Text(
-                                        text = "No cloud snapshots found for this app yet.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = cs.onSurfaceVariant
-                                    )
-                                }
-
-                                if (app.isInstalled) {
-                                    HorizontalDivider(thickness = 0.5.dp, color = cs.outlineVariant.copy(alpha = 0.4f))
-                                    Text(
-                                        text = "Upload new backup to cloud",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = cs.onSurfaceVariant
-                                    )
-                                    remoteDests.forEach { dest ->
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(dest.name, style = MaterialTheme.typography.titleSmall)
-                                                Text(
-                                                    text = "${dest.type.uppercase()} · ${dest.pathOrRemote.ifBlank { dest.host }}",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = cs.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                            SwiftTonalPillButton(
-                                                text = "Send here",
-                                                onClick = {
-                                                    destId = dest.id
-                                                    showAdvancedSheet = true
-                                                }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(dest.name, style = MaterialTheme.typography.titleSmall)
+                                            Text(
+                                                text = "${dest.type.uppercase()} · ${dest.pathOrRemote.ifBlank { dest.host }}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = cs.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
+                                        SwiftTonalPillButton(
+                                            text = "Send here",
+                                            onClick = {
+                                                destId = dest.id
+                                                showAdvancedSheet = true
+                                            }
+                                        )
                                     }
                                 }
                             }
@@ -1304,52 +1088,6 @@ fun AppDetailScreen(
                 }
             }
         }
-    }
-
-    cloudRestoreTarget?.let { snap ->
-        CloudRestoreOptionsSheet(
-            entries = listOf(snap),
-            isRooted = isRooted,
-            onDismiss = { cloudRestoreTarget = null },
-            onConfirmRestore = { opts ->
-                cloudRestoreTarget = null
-                onRestoreCloudBackup(snap, opts)
-            },
-            onDownloadOnly = { selectedParts ->
-                cloudRestoreTarget = null
-                onDownloadCloudBackup(snap, selectedParts)
-            }
-        )
-    }
-
-    cloudDeleteTarget?.let { snap ->
-        AlertDialog(
-            onDismissRequest = { cloudDeleteTarget = null },
-            icon = { Icon(Icons.Rounded.DeleteForever, contentDescription = null, tint = cs.error) },
-            title = { Text("Delete cloud snapshot?") },
-            text = {
-                Text(
-                    "Permanently remove ${snap.appLabel.ifBlank { snap.packageName }} (${snap.timestampVersion}) from ${snap.destName}?"
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val toDel = snap
-                        cloudDeleteTarget = null
-                        onDeleteCloudBackup(toDel)
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = cs.error, contentColor = cs.onError)
-                ) {
-                    Text("Delete")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { cloudDeleteTarget = null }) {
-                    Text("Cancel")
-                }
-            }
-        )
     }
 
     if (showAdvancedSheet) {
@@ -1378,10 +1116,8 @@ fun AppDetailScreen(
             }
         }
 
-        val backupSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { showAdvancedSheet = false },
-            sheetState = backupSheetState,
             containerColor = cs.surfaceContainerHigh,
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
             dragHandle = {
@@ -1395,17 +1131,12 @@ fun AppDetailScreen(
                 )
             }
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-            ) {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f, fill = false)
+                    .navigationBarsPadding()
                     .padding(horizontal = 20.dp),
-                contentPadding = PaddingValues(bottom = 14.dp),
+                contentPadding = PaddingValues(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 item {
@@ -1715,54 +1446,43 @@ fun AppDetailScreen(
                             modifier = Modifier.padding(bottom = 6.dp)
                         )
                     }
-                }
-            }
-
-            HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.35f))
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 14.dp)
-            ) {
-                Button(
-                    enabled = !encryptionNeedsPassphrase,
-                    onClick = {
-                        showAdvancedSheet = false
-                        onStartBackup(
-                            BackupRequest(
-                                packageName = app.packageName,
-                                userId = app.userId,
-                                mode = mode,
-                                compression = codec,
-                                items = selectedItems.ifEmpty { setOf(BackupItemType.APK) },
-                                encryptData = encryptData,
-                                encryptApk = encryptApk,
-                                passphrase = passphrase,
-                                destId = destId,
-                                verify = verify,
-                                dryRun = false,
-                                includeSsaid = includeSsaid,
-                                includeNetpolicy = isRooted && includeNetpolicy,
-                                note = noteText
+                    Button(
+                        enabled = !encryptionNeedsPassphrase,
+                        onClick = {
+                            showAdvancedSheet = false
+                            onStartBackup(
+                                BackupRequest(
+                                    packageName = app.packageName,
+                                    userId = app.userId,
+                                    mode = mode,
+                                    compression = codec,
+                                    items = selectedItems.ifEmpty { setOf(BackupItemType.APK) },
+                                    encryptData = encryptData,
+                                    encryptApk = encryptApk,
+                                    passphrase = passphrase,
+                                    destId = destId,
+                                    verify = verify,
+                                    dryRun = false,
+                                    includeSsaid = includeSsaid,
+                                    includeNetpolicy = isRooted && includeNetpolicy,
+                                    note = noteText
+                                )
                             )
+                        },
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (encryptionNeedsPassphrase) "Enter Password" else "Start Backup",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
                         )
-                    },
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .testTag("single_app_start_backup_button")
-                ) {
-                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = if (encryptionNeedsPassphrase) "Enter Password" else "Start Backup",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold
-                    )
+                    }
                 }
-            }
             }
         }
     }
@@ -2103,24 +1823,12 @@ private fun SwiftRestoreBottomSheet(
     }
     val hasSavedPass = passStatus.appSet || passStatus.globalSet
 
-    val restoreSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = restoreSheetState,
-        containerColor = MaterialTheme.colorScheme.surface
-    ) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surface) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-        ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f, fill = false)
-                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 14.dp),
+                .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Text(
@@ -2267,48 +1975,37 @@ private fun SwiftRestoreBottomSheet(
                 }
             }
 
-        }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-
-            Box(
+            Button(
+                enabled = (!record.encrypted || passphrase.isNotBlank() || hasSavedPass) && selectedItems.isNotEmpty(),
+                onClick = {
+                    onConfirm(
+                        RestoreRequest(
+                            ref = record.ref,
+                            packageName = record.packageName,
+                            items = selectedItems,
+                            testOnly = testOnly,
+                            passphrase = passphrase,
+                            includeSsaid = isRooted && includeSsaid,
+                            includeNetpolicy = isRooted && includeNetpolicy,
+                            spoofInstaller = isRooted && spoofInstaller,
+                            deepSpoof = isRooted && deepSpoof,
+                            asSystem = isRooted && asSystem,
+                            dataOnly = isRooted && dataOnly,
+                            cleanRestore = isRooted && cleanRestore,
+                            allowDowngrade = allowDowngrade,
+                            inPlaceDowngrade = isRooted && inPlaceDowngrade,
+                            includeMagiskDenyList = isRooted && includeMagiskDenyList
+                        )
+                    )
+                },
+                shape = CircleShape,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 14.dp)
+                    .height(50.dp)
             ) {
-                Button(
-                    enabled = (!record.encrypted || passphrase.isNotBlank() || hasSavedPass) && selectedItems.isNotEmpty(),
-                    onClick = {
-                        onConfirm(
-                            RestoreRequest(
-                                ref = record.ref,
-                                packageName = record.packageName,
-                                items = selectedItems,
-                                testOnly = testOnly,
-                                passphrase = passphrase,
-                                includeSsaid = isRooted && includeSsaid,
-                                includeNetpolicy = isRooted && includeNetpolicy,
-                                spoofInstaller = isRooted && spoofInstaller,
-                                deepSpoof = isRooted && deepSpoof,
-                                asSystem = isRooted && asSystem,
-                                dataOnly = isRooted && dataOnly,
-                                cleanRestore = isRooted && cleanRestore,
-                                allowDowngrade = allowDowngrade,
-                                inPlaceDowngrade = isRooted && inPlaceDowngrade,
-                                includeMagiskDenyList = isRooted && includeMagiskDenyList
-                            )
-                        )
-                    },
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .testTag("single_app_restore_confirm_button")
-                ) {
-                    Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (testOnly) "Verify Snapshot" else "Restore Now", fontWeight = FontWeight.SemiBold)
-                }
+                Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(if (testOnly) "Verify Snapshot" else "Restore Now", fontWeight = FontWeight.SemiBold)
             }
         }
     }

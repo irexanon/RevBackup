@@ -144,9 +144,6 @@ interface RevCloudFacade {
     suspend fun listRcloneBackups(destId: String): RevResult<List<RcloneBackupEntry>>
     fun pullRcloneBackup(destId: String, rref: String)
     suspend fun deleteRcloneBackup(destId: String, rref: String): RevResult<Boolean>
-    suspend fun listCloudAppBackups(destId: String? = null): RevResult<List<CloudAppBackupEntry>>
-    fun pullCloudAppBackup(entry: CloudAppBackupEntry, selectedItems: Set<BackupItemType> = emptySet())
-    suspend fun deleteCloudAppBackup(destId: String, rref: String): RevResult<Boolean>
     suspend fun listGdriveBackups(destId: String): RevResult<List<GdriveBackupEntry>>
     fun pullGdriveBackup(entry: GdriveBackupEntry)
     suspend fun deleteGdriveBackup(entry: GdriveBackupEntry): RevResult<Boolean>

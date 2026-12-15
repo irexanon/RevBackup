@@ -38,7 +38,6 @@ internal fun GoogleDriveSetupSheet(
     val vault = LocalVaultColors.current
 
     ModalBottomSheet(
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         onDismissRequest = onDismiss,
         containerColor = cs.surfaceContainerLow
     ) {

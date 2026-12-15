@@ -133,13 +133,13 @@ fun SystemToolHostScreen(
     onShareSpecialBackup: (String) -> Unit = {},
     onBrowseDirectory: (String) -> Unit,
     onCreateDirectory: (String) -> Unit,
-    onStartPathBackup: (String, String, String, String, String) -> Unit,
+    onStartPathBackup: (String, String, String, String) -> Unit,
     onStartPathRestore: (String, String, String) -> Unit,
     onDeletePathBackup: (String) -> Unit = {},
     onSharePathBackup: (String) -> Unit = {},
     onAddLocalBookmark: (String) -> Unit = {},
     onRemoveBookmark: (String) -> Unit = {},
-    onBackupBookmark: (FolderBookmark, String, String, String) -> Unit = { _, _, _, _ -> },
+    onBackupBookmark: (FolderBookmark, String, String) -> Unit = { _, _, _ -> },
     onLoadMessagePreviews: () -> Unit = {},
     onLoadCallLogPreviews: () -> Unit = {},
     onLoadWifiNetworks: () -> Unit = {},
@@ -148,7 +148,7 @@ fun SystemToolHostScreen(
     onToggleAdbSelection: (String) -> Unit,
     onMeasureAdbPath: (String) -> Unit,
     onLoadAdbIndex: (String) -> Unit,
-    onStartAdbBackup: (String, Boolean, String, String) -> Unit,
+    onStartAdbBackup: (String, Boolean, String) -> Unit,
     onStartAdbRestore: (String, List<String>, String) -> Unit,
     onMountInstalledApp: (String, Boolean) -> Unit,
     onMountSideloadedApk: (String, String, Boolean, String) -> Unit,
@@ -181,7 +181,12 @@ fun SystemToolHostScreen(
             onLoadCallLogPreviews = onLoadCallLogPreviews,
             onLoadWifiNetworks = onLoadWifiNetworks,
             isDefaultSmsApp = isDefaultSmsApp,
-            onStartBackup = onStartSpecialBackup,
+            // Swift flows call (cats, passphrase, destId, portableJson, pick); the VM expects
+            // (cats, compression, password, portableJson, pick). Adapt so the destination id is
+            // never mistaken for a password.
+            onStartBackup = { cats, pass, _, portable, pick ->
+                onStartSpecialBackup(cats, "zstd:1", pass, portable, pick)
+            },
             onStartRestore = onStartSpecialRestore,
             onDeleteBackup = onDeleteSpecialBackup,
             onShareBackup = onShareSpecialBackup,
@@ -215,8 +220,6 @@ fun SystemToolHostScreen(
         )
         SystemToolPage.ADB -> AdbTreeScreen(
             isRooted = isRooted,
-            hasCloudConnected = hasCloudConnected,
-            onOpenCloudSetup = onOpenCloudSetup,
             currentPath = state.adbCurrentPath,
             nodes = state.adbNodes,
             selectedPaths = state.adbSelectedPaths,
@@ -1519,8 +1522,6 @@ private fun SpecialDataScreen(
 
     if (showBackupOptionsDialog) {
         var passphrase by remember { mutableStateOf("") }
-        var toDevice by remember { mutableStateOf(true) }
-        var toCloud by remember { mutableStateOf(false) }
         val selectedNames = remember(selectedIds) {
             selectedIds.joinToString(", ") { friendlySpecialCategoryLabel(it) }
         }
@@ -1528,7 +1529,7 @@ private fun SpecialDataScreen(
             onDismissRequest = { showBackupOptionsDialog = false },
             title = { Text("Back up ${focusPreset.title}") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = buildString {
                             append("Saving: $selectedNames.")
@@ -1539,50 +1540,6 @@ private fun SpecialDataScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Text(
-                        text = "Select backup locations",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilterChip(
-                            selected = toDevice,
-                            onClick = { toDevice = !toDevice || !toCloud },
-                            label = { Text("Device") },
-                            leadingIcon = {
-                                Icon(
-                                    if (toDevice) Icons.Rounded.Check else Icons.Rounded.PhoneAndroid,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                        FilterChip(
-                            selected = toCloud && hasCloudConnected,
-                            onClick = {
-                                if (!hasCloudConnected) {
-                                    showBackupOptionsDialog = false
-                                    onOpenCloudSetup()
-                                } else {
-                                    toCloud = !toCloud
-                                }
-                            },
-                            label = { Text(if (hasCloudConnected) "Cloud" else "Cloud +") },
-                            leadingIcon = {
-                                Icon(
-                                    if (toCloud && hasCloudConnected) Icons.Rounded.Check else Icons.Rounded.Cloud,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
                     SecretTextField(
                         value = passphrase,
                         onValueChange = { passphrase = it },
@@ -1593,14 +1550,12 @@ private fun SpecialDataScreen(
             confirmButton = {
                 Button(
                     shape = CircleShape,
-                    enabled = toDevice || (toCloud && hasCloudConnected),
                     onClick = {
                         val cats = selectedIds.toList()
                         val pick = wallpaperPickUri
-                        val destId = if (toCloud && hasCloudConnected) "auto" else "local"
                         showBackupOptionsDialog = false
                         runWithPermissions(cats) {
-                            onStartBackup(cats, passphrase, destId, if (showPortableJsonOption) portableJson else false, pick)
+                            onStartBackup(cats, "zstd:1", passphrase, if (showPortableJsonOption) portableJson else false, pick)
                         }
                     }
                 ) { Text("Start Backup") }
