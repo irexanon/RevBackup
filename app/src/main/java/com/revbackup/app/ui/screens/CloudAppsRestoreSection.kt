@@ -14,7 +14,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -38,91 +40,236 @@ import com.revbackup.core.api.RevFormatters
 import com.revbackup.core.model.*
 
 /**
- * Compact Material 3 segmented source switcher (`Device` | `Cloud`) displayed inside
- * AppsScreen when in Restore or Cloud Apps mode so users can switch backup sources in 1 tap.
+ * Dedicated full-screen Cloud Synced Apps & Cloud Restore page (matching Swift Backup's
+ * separate Cloud Apps destination rather than mixing Device/Cloud tabs inside Local Apps).
  */
 @Composable
-fun BackupSourceSegmentedSwitcher(
-    isCloudSelected: Boolean,
-    deviceCount: Int,
-    cloudCount: Int,
-    onSelectDevice: () -> Unit,
-    onSelectCloud: () -> Unit,
-    modifier: Modifier = Modifier
+fun CloudAppsScreen(
+    cloudState: CloudUiState,
+    installedApps: List<AppEntry>,
+    localBackedUpCount: Int,
+    appTags: Map<String, List<String>>,
+    isRooted: Boolean,
+    getCachedAppIcon: (String) -> Bitmap?,
+    loadAppIconAsync: suspend (String) -> Bitmap?,
+    onBack: () -> Unit,
+    onOpenLocalApps: () -> Unit,
+    onOpenDeviceBackups: () -> Unit,
+    onRefreshCloud: () -> Unit,
+    onSelectCloudDest: (String) -> Unit,
+    onSelectDeviceFolder: (String) -> Unit,
+    onSelectFilter: (CloudRestoreFilter) -> Unit,
+    onToggleSelectPackage: (String) -> Unit,
+    onSelectAllVisible: (Set<String>) -> Unit,
+    onClearSelection: () -> Unit,
+    onOpenCloudSetup: () -> Unit,
+    onInspectCloudApp: (AppEntry) -> Unit,
+    onStartCloudRestore: (List<CloudAppBackupEntry>, CloudRestoreOptions) -> Unit,
+    onDownloadCloudApps: (List<CloudAppBackupEntry>, Set<BackupItemType>) -> Unit,
+    onDeleteCloudApps: (List<CloudAppBackupEntry>) -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp),
-        shape = RoundedCornerShape(14.dp),
-        color = cs.surfaceContainerHigh
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            SourceTabPill(
-                label = if (deviceCount > 0) "Device ($deviceCount)" else "Device",
-                icon = Icons.Rounded.PhoneAndroid,
-                selected = !isCloudSelected,
-                onClick = onSelectDevice,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("apps_source_tab_device")
-            )
-            SourceTabPill(
-                label = if (cloudCount > 0) "Cloud ($cloudCount)" else "Cloud",
-                icon = Icons.Rounded.CloudDone,
-                selected = isCloudSelected,
-                onClick = onSelectCloud,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("apps_source_tab_cloud")
-            )
+    var searchOpen by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var showModeMenu by remember { mutableStateOf(false) }
+
+    val cloudAppCount = remember(cloudState.deviceFilteredCloudApps) {
+        cloudState.deviceFilteredCloudApps.map { it.packageName }.distinct().size
+    }
+
+    BackHandler {
+        if (searchOpen) {
+            searchOpen = false
+            searchQuery = ""
+        } else if (cloudState.selectedCloudPackages.isNotEmpty()) {
+            onClearSelection()
+        } else {
+            onBack()
         }
     }
-}
 
-@Composable
-private fun SourceTabPill(
-    label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val cs = MaterialTheme.colorScheme
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(10.dp),
-        color = if (selected) cs.primaryContainer else cs.surfaceContainerHigh,
-        contentColor = if (selected) cs.onPrimaryContainer else cs.onSurfaceVariant,
-        modifier = modifier.heightIn(min = 40.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                modifier = Modifier.size(16.dp)
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+    Scaffold(
+        containerColor = cs.surface,
+        topBar = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(cs.surface)
+                    .statusBarsPadding()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CircularIconButton(
+                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back",
+                        onClick = onBack,
+                        containerColor = cs.surfaceContainerHigh,
+                        contentColor = cs.onSurface,
+                        size = 40.dp,
+                        modifier = Modifier.testTag("cloud_apps_back_button")
+                    )
+
+                    Box(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { showModeMenu = true }
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                                .testTag("cloud_apps_mode_dropdown_trigger"),
+                            verticalArrangement = Arrangement.spacedBy(1.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "CLOUD APPS",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = cs.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.ArrowDropDown,
+                                    contentDescription = "Switch app backups view",
+                                    tint = cs.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Text(
+                                text = when {
+                                    cloudState.selectedCloudPackages.isNotEmpty() ->
+                                        "${cloudState.selectedCloudPackages.size} selected for restore"
+                                    cloudState.isLoadingCloudApps -> "Scanning cloud…"
+                                    else -> "$cloudAppCount app${if (cloudAppCount == 1) "" else "s"} in cloud"
+                                },
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                color = if (cloudState.selectedCloudPackages.isNotEmpty()) cs.primary else cs.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        DropdownMenu(
+                            expanded = showModeMenu,
+                            onDismissRequest = { showModeMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Local apps") },
+                                leadingIcon = { Icon(Icons.Rounded.Apps, contentDescription = null) },
+                                onClick = {
+                                    showModeMenu = false
+                                    onOpenLocalApps()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Device backups ($localBackedUpCount)") },
+                                leadingIcon = { Icon(Icons.Rounded.PhoneAndroid, contentDescription = null) },
+                                onClick = {
+                                    showModeMenu = false
+                                    onOpenDeviceBackups()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (cloudAppCount > 0) "Cloud synced apps ($cloudAppCount)"
+                                        else "Cloud synced apps"
+                                    )
+                                },
+                                leadingIcon = { Icon(Icons.Rounded.Check, contentDescription = null, tint = cs.primary) },
+                                onClick = { showModeMenu = false }
+                            )
+                        }
+                    }
+
+                    CircularIconButton(
+                        icon = if (searchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
+                        contentDescription = if (searchOpen) "Close search" else "Search cloud apps",
+                        onClick = {
+                            if (searchOpen) {
+                                searchOpen = false
+                                searchQuery = ""
+                            } else {
+                                searchOpen = true
+                            }
+                        },
+                        containerColor = if (searchOpen) cs.primary else cs.surfaceContainerHigh,
+                        contentColor = if (searchOpen) cs.onPrimary else cs.onSurface,
+                        size = 40.dp,
+                        modifier = Modifier.testTag("cloud_apps_search_button")
+                    )
+
+                    CircularIconButton(
+                        icon = Icons.Rounded.Refresh,
+                        contentDescription = "Refresh cloud apps",
+                        onClick = onRefreshCloud,
+                        containerColor = cs.surfaceContainerHigh,
+                        contentColor = cs.onSurface,
+                        size = 40.dp,
+                        modifier = Modifier.testTag("cloud_apps_refresh_button")
+                    )
+                }
+
+                if (searchOpen) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Search cloud apps, package or device…") },
+                        singleLine = true,
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(Icons.Rounded.Clear, contentDescription = "Clear search")
+                                }
+                            }
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .padding(bottom = 10.dp)
+                            .testTag("cloud_apps_search_field")
+                    )
+                }
+
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = cs.outlineVariant.copy(alpha = 0.35f)
+                )
+            }
         }
+    ) { innerPadding ->
+        CloudAppsRestoreBody(
+            cloudState = cloudState,
+            installedApps = installedApps,
+            searchQuery = searchQuery,
+            appTags = appTags,
+            isRooted = isRooted,
+            getCachedAppIcon = getCachedAppIcon,
+            loadAppIconAsync = loadAppIconAsync,
+            onRefreshCloud = onRefreshCloud,
+            onSelectCloudDest = onSelectCloudDest,
+            onSelectDeviceFolder = onSelectDeviceFolder,
+            onSelectFilter = onSelectFilter,
+            onToggleSelectPackage = onToggleSelectPackage,
+            onSelectAllVisible = onSelectAllVisible,
+            onClearSelection = onClearSelection,
+            onOpenCloudSetup = onOpenCloudSetup,
+            onInspectCloudApp = onInspectCloudApp,
+            onStartCloudRestore = onStartCloudRestore,
+            onDownloadCloudApps = onDownloadCloudApps,
+            onDeleteCloudApps = onDeleteCloudApps,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        )
     }
 }
 
@@ -941,18 +1088,13 @@ fun CloudRestoreOptionsSheet(
 
     val selectableParts = remember(isRooted) {
         buildList {
-            add(BackupItemType.APK to "APK")
+            add(BackupItemType.APK to "APKs")
             if (isRooted) {
                 add(BackupItemType.DATA to "Data")
-                add(BackupItemType.DATA_DE to "Protected data")
             }
             add(BackupItemType.EXTERNAL to "Ext. data")
             add(BackupItemType.OBB to "Expansion")
             add(BackupItemType.MEDIA to "Media")
-            if (isRooted) {
-                add(BackupItemType.PERMISSIONS to "Permissions")
-                add(BackupItemType.PROFILES to "Profiles")
-            }
         }
     }
 
@@ -983,18 +1125,25 @@ fun CloudRestoreOptionsSheet(
     var deepSpoof by remember { mutableStateOf(false) }
     var includeMagiskDenyList by remember { mutableStateOf(false) }
 
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         containerColor = cs.surfaceContainerLow,
         modifier = Modifier.testTag("cloud_restore_options_sheet")
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
+        ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp),
+                .padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             // Header
@@ -1168,6 +1317,15 @@ fun CloudRestoreOptionsSheet(
                 }
                 if (showAdvancedRoot) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        CloudOptionCheckRow("Restore runtime permissions", BackupItemType.PERMISSIONS in selectedParts) { on ->
+                            selectedParts = if (on) selectedParts + BackupItemType.PERMISSIONS else selectedParts - BackupItemType.PERMISSIONS
+                        }
+                        CloudOptionCheckRow("Restore device-protected data", BackupItemType.DATA_DE in selectedParts) { on ->
+                            selectedParts = if (on) selectedParts + BackupItemType.DATA_DE else selectedParts - BackupItemType.DATA_DE
+                        }
+                        CloudOptionCheckRow("Restore ART profiles", BackupItemType.PROFILES in selectedParts) { on ->
+                            selectedParts = if (on) selectedParts + BackupItemType.PROFILES else selectedParts - BackupItemType.PROFILES
+                        }
                         CloudOptionCheckRow("Allow APK downgrade", allowDowngrade) { allowDowngrade = it }
                         CloudOptionCheckRow("In-place APK downgrade (keep data)", inPlaceDowngrade) { inPlaceDowngrade = it }
                         CloudOptionCheckRow("Restore SSAID (device ID)", includeSsaid) { includeSsaid = it }
@@ -1177,10 +1335,15 @@ fun CloudRestoreOptionsSheet(
                     }
                 }
             }
+        }
 
-            // Action Buttons
+            HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.4f))
+
+            // Sticky Action Footer (always visible without scrolling)
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (onDownloadOnly != null) {
@@ -1192,7 +1355,7 @@ fun CloudRestoreOptionsSheet(
                     ) {
                         Icon(Icons.Rounded.DownloadForOffline, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Download only")
+                        Text("Download")
                     }
                 }
                 Button(

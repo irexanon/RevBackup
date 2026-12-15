@@ -49,17 +49,30 @@ internal class RevCloudCoordinator(
     ): Pair<DestinationConfig, String>? {
         val allDests = store.readDestinations()
         val rcloneReady = systemManager.rootPhoneAndRclone.findRcloneBinary(isRooted) != null
+        val telegramConnected = telegramClient.isConnected()
         val supportedTypes = buildSet {
             add("webdav")
             add("saf")
             if (rcloneReady) add("rclone")
-            if (telegramClient.isConnected()) add("telegram")
+            if (telegramConnected) add("telegram")
         }
+        val telegramFallback = if (telegramConnected) {
+            allDests.firstOrNull { it.type == "telegram" }
+                ?: DestinationConfig(id = "telegram", name = "Telegram Cloud", type = "telegram", pathOrRemote = "")
+        } else null
+        val firstRemote = allDests.firstOrNull { it.id != "local" && it.type in supportedTypes }
+            ?: telegramFallback
+        val normalizedReq = requestedDestId.trim()
         val chosen = when {
-            requestedDestId != "local" -> allDests.firstOrNull { it.id == requestedDestId }
+            normalizedReq.equals("auto", ignoreCase = true) ||
+                normalizedReq.equals("cloud", ignoreCase = true) -> firstRemote
+            normalizedReq.equals("telegram", ignoreCase = true) ->
+                allDests.firstOrNull { it.id == "telegram" || it.type == "telegram" } ?: telegramFallback
+            normalizedReq.isNotEmpty() && !normalizedReq.equals("local", ignoreCase = true) ->
+                allDests.firstOrNull { it.id == normalizedReq } ?: firstRemote
             autoCloudUpload -> {
                 if (autoCloudWifiOnly && !isOnWifi()) null
-                else allDests.firstOrNull { it.id != "local" && it.type in supportedTypes }
+                else firstRemote
             }
             else -> null
         } ?: return null

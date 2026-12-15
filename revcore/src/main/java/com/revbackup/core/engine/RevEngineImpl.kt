@@ -257,7 +257,7 @@ internal class RevEngineImpl(private val env: EngineEnvironment) : RevEngine, Re
             is EngineBackupRequest.SafTree ->
                 specialCoordinator.startSafPathBackup(request.treeUri, request.password, request.destId)
             is EngineBackupRequest.AdbTree ->
-                specialCoordinator.startAdbBackup(request.paths, request.compression, request.encrypt, request.password)
+                specialCoordinator.startAdbBackup(request.paths, request.compression, request.encrypt, request.password, request.destId)
         }
     }
 

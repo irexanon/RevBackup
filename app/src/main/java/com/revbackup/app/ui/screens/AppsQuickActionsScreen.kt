@@ -505,6 +505,10 @@ fun AppsQuickActionsScreen(
             engineConfig = engineConfig,
             presets = presets,
             initialDestId = targetDestId,
+            onOpenCloudSetup = {
+                pendingQuickBackup = null
+                onOpenCloudSetup()
+            },
             onConfirm = { template ->
                 pendingQuickBackup = null
                 onRunQuickBackup(scope, template.destId.ifBlank { targetDestId }, template)

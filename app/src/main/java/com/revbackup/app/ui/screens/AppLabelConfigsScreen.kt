@@ -276,6 +276,7 @@ private fun AppLabelConfigEditorSheet(
     }
 
     ModalBottomSheet(
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         onDismissRequest = onDismiss,
         containerColor = cs.surfaceContainerLow,
         dragHandle = { BottomSheetDefaults.DragHandle() }

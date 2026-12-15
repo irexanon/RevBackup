@@ -8,6 +8,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -1376,8 +1378,10 @@ fun AppDetailScreen(
             }
         }
 
+        val backupSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { showAdvancedSheet = false },
+            sheetState = backupSheetState,
             containerColor = cs.surfaceContainerHigh,
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
             dragHandle = {
@@ -1391,12 +1395,17 @@ fun AppDetailScreen(
                 )
             }
         ) {
-            LazyColumn(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
+            ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
                     .padding(horizontal = 20.dp),
-                contentPadding = PaddingValues(bottom = 24.dp),
+                contentPadding = PaddingValues(bottom = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 item {
@@ -1706,43 +1715,54 @@ fun AppDetailScreen(
                             modifier = Modifier.padding(bottom = 6.dp)
                         )
                     }
-                    Button(
-                        enabled = !encryptionNeedsPassphrase,
-                        onClick = {
-                            showAdvancedSheet = false
-                            onStartBackup(
-                                BackupRequest(
-                                    packageName = app.packageName,
-                                    userId = app.userId,
-                                    mode = mode,
-                                    compression = codec,
-                                    items = selectedItems.ifEmpty { setOf(BackupItemType.APK) },
-                                    encryptData = encryptData,
-                                    encryptApk = encryptApk,
-                                    passphrase = passphrase,
-                                    destId = destId,
-                                    verify = verify,
-                                    dryRun = false,
-                                    includeSsaid = includeSsaid,
-                                    includeNetpolicy = isRooted && includeNetpolicy,
-                                    note = noteText
-                                )
-                            )
-                        },
-                        shape = CircleShape,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                    ) {
-                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = if (encryptionNeedsPassphrase) "Enter Password" else "Start Backup",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
                 }
+            }
+
+            HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.35f))
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 14.dp)
+            ) {
+                Button(
+                    enabled = !encryptionNeedsPassphrase,
+                    onClick = {
+                        showAdvancedSheet = false
+                        onStartBackup(
+                            BackupRequest(
+                                packageName = app.packageName,
+                                userId = app.userId,
+                                mode = mode,
+                                compression = codec,
+                                items = selectedItems.ifEmpty { setOf(BackupItemType.APK) },
+                                encryptData = encryptData,
+                                encryptApk = encryptApk,
+                                passphrase = passphrase,
+                                destId = destId,
+                                verify = verify,
+                                dryRun = false,
+                                includeSsaid = includeSsaid,
+                                includeNetpolicy = isRooted && includeNetpolicy,
+                                note = noteText
+                            )
+                        )
+                    },
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .testTag("single_app_start_backup_button")
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (encryptionNeedsPassphrase) "Enter Password" else "Start Backup",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
             }
         }
     }
@@ -2083,12 +2103,24 @@ private fun SwiftRestoreBottomSheet(
     }
     val hasSavedPass = passStatus.appSet || passStatus.globalSet
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surface) {
+    val restoreSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = restoreSheetState,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
+        ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
+                .padding(bottom = 14.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Text(
@@ -2235,37 +2267,48 @@ private fun SwiftRestoreBottomSheet(
                 }
             }
 
-            Button(
-                enabled = (!record.encrypted || passphrase.isNotBlank() || hasSavedPass) && selectedItems.isNotEmpty(),
-                onClick = {
-                    onConfirm(
-                        RestoreRequest(
-                            ref = record.ref,
-                            packageName = record.packageName,
-                            items = selectedItems,
-                            testOnly = testOnly,
-                            passphrase = passphrase,
-                            includeSsaid = isRooted && includeSsaid,
-                            includeNetpolicy = isRooted && includeNetpolicy,
-                            spoofInstaller = isRooted && spoofInstaller,
-                            deepSpoof = isRooted && deepSpoof,
-                            asSystem = isRooted && asSystem,
-                            dataOnly = isRooted && dataOnly,
-                            cleanRestore = isRooted && cleanRestore,
-                            allowDowngrade = allowDowngrade,
-                            inPlaceDowngrade = isRooted && inPlaceDowngrade,
-                            includeMagiskDenyList = isRooted && includeMagiskDenyList
-                        )
-                    )
-                },
-                shape = CircleShape,
+        }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(50.dp)
+                    .padding(horizontal = 20.dp, vertical = 14.dp)
             ) {
-                Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(if (testOnly) "Verify Snapshot" else "Restore Now", fontWeight = FontWeight.SemiBold)
+                Button(
+                    enabled = (!record.encrypted || passphrase.isNotBlank() || hasSavedPass) && selectedItems.isNotEmpty(),
+                    onClick = {
+                        onConfirm(
+                            RestoreRequest(
+                                ref = record.ref,
+                                packageName = record.packageName,
+                                items = selectedItems,
+                                testOnly = testOnly,
+                                passphrase = passphrase,
+                                includeSsaid = isRooted && includeSsaid,
+                                includeNetpolicy = isRooted && includeNetpolicy,
+                                spoofInstaller = isRooted && spoofInstaller,
+                                deepSpoof = isRooted && deepSpoof,
+                                asSystem = isRooted && asSystem,
+                                dataOnly = isRooted && dataOnly,
+                                cleanRestore = isRooted && cleanRestore,
+                                allowDowngrade = allowDowngrade,
+                                inPlaceDowngrade = isRooted && inPlaceDowngrade,
+                                includeMagiskDenyList = isRooted && includeMagiskDenyList
+                            )
+                        )
+                    },
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .testTag("single_app_restore_confirm_button")
+                ) {
+                    Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (testOnly) "Verify Snapshot" else "Restore Now", fontWeight = FontWeight.SemiBold)
+                }
             }
         }
     }

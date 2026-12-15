@@ -787,7 +787,7 @@ internal class RevSpecialAndPathCoordinator(
         return opid
     }
 
-    fun startAdbBackup(paths: List<String>, compression: String, encrypt: Boolean, password: String): String {
+    fun startAdbBackup(paths: List<String>, compression: String, encrypt: Boolean, password: String, destId: String = "local"): String {
         if (!isRooted) {
             tracker.emitMessage("Backing up /data/adb requires root access.")
             return ""
@@ -798,11 +798,19 @@ internal class RevSpecialAndPathCoordinator(
         tracker.notifyForegroundStart(title)
         val job = tracker.scope.launch {
             val res = systemManager.backupAdbPaths(paths, encrypt, password) { pct, phase, item ->
-                tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "adb-backup", percent = pct, phase = phase, item = item))
+                tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "adb-backup", percent = (pct * 0.85f).toInt().coerceIn(5, 85), phase = phase, item = item))
             }
             res.onSuccess { rec ->
-                tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "adb-backup", percent = 100, phase = "verified", done = true, ok = true, summaryDetail = "Saved ${rec.paths.size} paths (${RevVaultStore.formatBytes(rec.sizeBytes)})"))
-                tracker.emitMessage("Backed up ${rec.paths.size} /data/adb paths")
+                val prefs = env.readHostPrefs()
+                val uploadTarget = cloudCoordinator.resolveUploadDestination(destId, prefs.autoCloudUpload, prefs.autoCloudWifiOnly)
+                var cloudNote = ""
+                if (uploadTarget != null) {
+                    tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "adb-backup", percent = 90, phase = "uploading", item = uploadTarget.first.name))
+                    val upRes = cloudCoordinator.uploadDirToDestination(uploadTarget.first, uploadTarget.second, "_adb", File(rec.ref))
+                    cloudNote = if (upRes.isSuccess) " · Synced to ${uploadTarget.first.name}" else " · Cloud sync failed"
+                }
+                tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "adb-backup", percent = 100, phase = "verified", done = true, ok = true, summaryDetail = "Saved ${rec.paths.size} paths (${RevVaultStore.formatBytes(rec.sizeBytes)})$cloudNote"))
+                tracker.emitMessage("Backed up ${rec.paths.size} /data/adb paths$cloudNote")
                 onRefreshVault()
             }.onFailure { err ->
                 tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "adb-backup", percent = 100, phase = "failed", done = true, ok = false, errorMessage = err.message.orEmpty()))

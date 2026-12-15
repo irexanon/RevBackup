@@ -68,7 +68,8 @@ sealed interface EngineBackupRequest {
         val paths: List<String>,
         val compression: String = "zstd",
         val encrypt: Boolean = false,
-        val password: String = ""
+        val password: String = "",
+        val destId: String = "local"
     ) : EngineBackupRequest
 }
 

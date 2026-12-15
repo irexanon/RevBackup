@@ -1021,12 +1021,12 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun startSpecialBackup(
         cats: List<String>,
-        compression: String,
         password: String,
-        portableJson: Boolean,
+        destId: String = "local",
+        portableJson: Boolean = true,
         wallpaperPickUri: Uri? = null
     ) {
-        safeLaunch { engine.startBackup(EngineBackupRequest.SpecialPhoneData(cats, password, "local", wallpaperPickUri, portableJson)) }
+        safeLaunch { engine.startBackup(EngineBackupRequest.SpecialPhoneData(cats, password, destId, wallpaperPickUri, portableJson)) }
         _showOpProgressOverlay.value = true
     }
 
@@ -1046,8 +1046,8 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun startPathBackup(path: String, compression: String, password: String, mode: String = "full") {
-        safeLaunch { engine.startBackup(EngineBackupRequest.LocalPath(path, compression, password, mode = mode)) }
+    fun startPathBackup(path: String, compression: String, password: String, mode: String = "full", destId: String = "local") {
+        safeLaunch { engine.startBackup(EngineBackupRequest.LocalPath(path, compression, password, destId = destId, mode = mode)) }
         _showOpProgressOverlay.value = true
     }
 
@@ -1067,14 +1067,14 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun startSafPathBackup(treeUri: Uri, password: String) {
+    fun startSafPathBackup(treeUri: Uri, password: String, destId: String = "local") {
         runCatching {
             getApplication<Application>().contentResolver.takePersistableUriPermission(
                 treeUri,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             )
         }
-        safeLaunch { engine.startBackup(EngineBackupRequest.SafTree(treeUri, password)) }
+        safeLaunch { engine.startBackup(EngineBackupRequest.SafTree(treeUri, password, destId)) }
         _showOpProgressOverlay.value = true
     }
 
@@ -1148,12 +1148,12 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun backupBookmarkedFolder(bookmark: FolderBookmark, password: String, mode: String = "incremental") {
+    fun backupBookmarkedFolder(bookmark: FolderBookmark, password: String, mode: String = "incremental", destId: String = "local") {
         if (bookmark.isSafUri) {
-            safeLaunch { engine.startBackup(EngineBackupRequest.SafTree(Uri.parse(bookmark.uriOrPath), password)) }
+            safeLaunch { engine.startBackup(EngineBackupRequest.SafTree(Uri.parse(bookmark.uriOrPath), password, destId)) }
             _showOpProgressOverlay.value = true
         } else {
-            startPathBackup(bookmark.uriOrPath, "zstd:1", password, mode)
+            startPathBackup(bookmark.uriOrPath, "zstd:1", password, mode, destId)
         }
     }
 
@@ -1212,8 +1212,9 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun startAdbBackup(compression: String, encrypt: Boolean, password: String) {
-        safeLaunch { engine.startBackup(EngineBackupRequest.AdbTree(_systemState.value.adbSelectedPaths.toList(), compression, encrypt, password)) }
+    fun startAdbBackup(compression: String, encrypt: Boolean, password: String, destId: String = "local") {
+        safeLaunch { engine.startBackup(EngineBackupRequest.AdbTree(_systemState.value.adbSelectedPaths.toList(), compression, encrypt, password, destId)) }
+        _showOpProgressOverlay.value = true
     }
 
     fun startAdbRestore(ref: String, paths: List<String>, password: String) {
@@ -1659,7 +1660,6 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         }
         _appsState.update {
             it.copy(
-                screenMode = AppsScreenMode.CLOUD_APPS,
                 searchBarOpen = false,
                 searchQuery = "",
                 selectedPackages = emptySet()
@@ -1680,7 +1680,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun refreshCloudAppBackups(destId: String? = null, preselectScope: QuickRestoreScope? = null) {
+    fun refreshCloudAppBackups(destId: String? = null, preselectScope: QuickRestoreScope? = null, forceRefresh: Boolean = false) {
         safeLaunch {
             _cloudState.update {
                 it.copy(
