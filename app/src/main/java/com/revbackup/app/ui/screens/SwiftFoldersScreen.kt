@@ -628,9 +628,14 @@ internal fun SwiftFoldersScreen(
                                 ) {
                                     Icon(Icons.Rounded.Folder, null, tint = cs.primary)
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(bm.name, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), color = cs.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(bm.uriOrPath, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text(if (n == 0) "No backups yet" else "$n device backup${if (n == 1) "" else "s"}", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                                        Text(bm.name, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), color = cs.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        val last = backupsFor(bm).maxOfOrNull { it.createdAt }.orEmpty()
+                                        Text(
+                                            if (n == 0) "No backups yet" else "Last backup: ${formatFolderRelAgo(last).ifBlank { "unknown" }}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (n == 0) cs.onSurfaceVariant else cs.primary
+                                        )
                                     }
                                     androidx.compose.material3.Checkbox(checked = checked, onCheckedChange = { selectedIds = if (it) selectedIds + bm.id else selectedIds - bm.id })
                                 }
@@ -642,31 +647,71 @@ internal fun SwiftFoldersScreen(
             }
 
             if (showSelOptions) {
-                androidx.compose.material3.AlertDialog(
+                ModalBottomSheet(
                     onDismissRequest = { showSelOptions = false },
-                    title = { Text("Backup options") },
-                    text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { selFull = true }) {
-                                androidx.compose.material3.RadioButton(selected = selFull, onClick = { selFull = true })
-                                Text("Full backup")
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { selFull = false }) {
-                                androidx.compose.material3.RadioButton(selected = !selFull, onClick = { selFull = false })
-                                Text("Incremental backup")
+                    containerColor = cs.surfaceContainer,
+                    sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text("Backup strategy", style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold), color = cs.onSurface, modifier = Modifier.align(Alignment.CenterHorizontally))
+                        Surface(
+                            onClick = { selFull = true },
+                            shape = RoundedCornerShape(18.dp),
+                            color = Color.Transparent,
+                            border = BorderStroke(if (selFull) 2.dp else 1.dp, if (selFull) cs.primary else cs.outlineVariant),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Single backup", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), color = if (selFull) cs.primary else cs.onSurface)
+                                if (selFull) Text("Always maintain one complete backup. New backups replace the previous one entirely when folder contents change.", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
                             }
                         }
-                    },
-                    confirmButton = {
-                        androidx.compose.material3.TextButton(onClick = {
-                            showSelOptions = false
-                            val modeArg = if (selFull) "full" else "incremental"
-                            chosen.forEach { onStartBackup(it.uriOrPath, "zstd:1", "", modeArg) }
-                            screenMode = FolderScreenMode.LIST
-                        }) { Text("BACKUP") }
-                    },
-                    dismissButton = { androidx.compose.material3.TextButton(onClick = { showSelOptions = false }) { Text("Cancel") } }
-                )
+                        Surface(
+                            onClick = { selFull = false },
+                            shape = RoundedCornerShape(18.dp),
+                            color = Color.Transparent,
+                            border = BorderStroke(if (!selFull) 2.dp else 1.dp, if (!selFull) cs.primary else cs.outlineVariant),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Incremental backups", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), color = if (!selFull) cs.primary else cs.onSurface)
+                                if (!selFull) Text("Keep a chain of backups; each one stores only what changed since the last.", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+                            }
+                        }
+                        Text("Select backup locations", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), color = cs.onSurface, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp))
+                        Surface(
+                            onClick = {},
+                            shape = CircleShape,
+                            color = cs.primaryContainer,
+                            border = BorderStroke(1.2.dp, cs.primary),
+                            modifier = Modifier.fillMaxWidth().height(46.dp)
+                        ) {
+                            Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.Check, null, tint = cs.onPrimaryContainer, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Device", fontWeight = FontWeight.SemiBold, color = cs.onPrimaryContainer)
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                showSelOptions = false
+                                val modeArg = if (selFull) "full" else "incremental"
+                                chosen.forEach { onStartBackup(it.uriOrPath, "zstd:1", "", modeArg) }
+                                screenMode = FolderScreenMode.LIST
+                            },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(containerColor = cs.primary, contentColor = cs.onPrimary),
+                            modifier = Modifier.fillMaxWidth().height(50.dp)
+                        ) {
+                            Icon(Icons.Rounded.CheckCircle, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("BACKUP", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
             }
             if (confirmSel) {
                 val isDelete = selectAction == 2

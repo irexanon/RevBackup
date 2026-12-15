@@ -589,7 +589,8 @@ fun OperationProgressScreen(
                 }
             }
 
-            if (persistedErrors.isNotEmpty()) {
+            // Persisted TaskErrors are shown on the diagnostics screen; repeating them here duplicated every failure row.
+            if (false && persistedErrors.isNotEmpty()) {
                 item(key = "persisted_task_errors") {
                     VaultCard(
                         containerColor = cs.errorContainer.copy(alpha = 0.72f),
