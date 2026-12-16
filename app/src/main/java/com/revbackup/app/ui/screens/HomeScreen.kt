@@ -14,13 +14,10 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
@@ -36,7 +33,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -673,32 +669,19 @@ fun HomeScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 rowTiles.forEach { tile ->
-                                    val interactionSource = remember(tile.tag) { MutableInteractionSource() }
-                                    val isPressed by interactionSource.collectIsPressedAsState()
-                                    val tileColor by animateColorAsState(
-                                        targetValue = if (isPressed) cs.surfaceContainerHighest else cs.surfaceContainerHigh,
-                                        animationSpec = RevMotion.fastEffects(),
-                                        label = "home_tile_color"
-                                    )
-                                    val tileScale by animateFloatAsState(
-                                        targetValue = if (isPressed) 0.97f else 1f,
-                                        animationSpec = RevMotion.fastSpatial(),
-                                        label = "home_tile_scale"
-                                    )
-                                    Surface(
+                                    Card(
                                         onClick = {
                                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             onNavigate(tile.dest)
                                         },
-                                        shape = RoundedCornerShape(24.dp),
-                                        color = tileColor,
-                                        interactionSource = interactionSource,
+                                        shape = MaterialTheme.shapes.extraLarge,
+                                        colors = CardDefaults.cardColors(
+                                            containerColor = cs.surfaceContainerHigh,
+                                            contentColor = cs.onSurface
+                                        ),
+                                        elevation = CardDefaults.cardElevation(),
                                         modifier = Modifier
                                             .weight(1f)
-                                            .graphicsLayer {
-                                                scaleX = tileScale
-                                                scaleY = tileScale
-                                            }
                                             .testTag(tile.tag)
                                     ) {
                                         Column(
