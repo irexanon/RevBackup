@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -56,6 +57,7 @@ import com.revbackup.core.model.*
 import com.revbackup.app.ui.components.*
 import com.revbackup.app.ui.theme.LocalVaultColors
 import com.revbackup.app.ui.theme.MonoFontFamily
+import com.revbackup.app.ui.theme.RevMotion
 import com.revbackup.app.ui.viewmodel.AppFilter
 import com.revbackup.app.ui.viewmodel.AppSortOrder
 import com.revbackup.app.ui.viewmodel.AppsScreenMode
@@ -715,7 +717,17 @@ fun AppsScreen(
                     },
                     modifier = Modifier.weight(1f)
                 ) {
-                    if (state.isLoading) {
+                    val listUiState = when {
+                        state.isLoading -> 0
+                        filtered.isEmpty() -> 1
+                        else -> 2
+                    }
+                    AnimatedContent(
+                        targetState = listUiState,
+                        transitionSpec = { RevMotion.fadeThrough() },
+                        label = "apps_list_state_transition"
+                    ) { uiState ->
+                    if (uiState == 0) {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
@@ -725,7 +737,7 @@ fun AppsScreen(
                                 AppRowSkeleton()
                             }
                         }
-                    } else if (filtered.isEmpty()) {
+                    } else if (uiState == 1) {
                         val emptyTitle = when (state.filter) {
                             AppFilter.BACKED_UP -> "No saved backups yet"
                             AppFilter.NOT_BACKED_UP -> "Every user app is backed up"
@@ -1112,6 +1124,7 @@ fun AppsScreen(
                             itemLabels = filtered.map { it.label }
                         )
                         }
+                    }
                     }
                 }
             }

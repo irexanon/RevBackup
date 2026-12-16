@@ -91,6 +91,8 @@ class LaunchAndCrashRecoveryTest {
             for (sw in listOf(
                 "settings_dynamic_colors_switch",
                 "settings_amoled_switch",
+                "settings_haptics_switch",
+                "settings_reduce_motion_switch",
                 "settings_compact_storage_switch",
                 "settings_notif_sounds_switch"
             )) {
@@ -112,18 +114,17 @@ class LaunchAndCrashRecoveryTest {
             composeRule.onNodeWithTag("subscreen_back_button").performClick()
             composeRule.waitForIdle()
 
-            // Open Language screen and select Spanish, then back to System default
-            composeRule.onNodeWithTag("settings_screen_list").performScrollToNode(hasTestTag("settings_language"))
-            composeRule.onNodeWithTag("settings_language").performClick()
+            // Open Color theme card sheet, select Swift, and verify Home Swift dashboard renders without crash
+            composeRule.onNodeWithTag("settings_screen_list").performScrollToNode(hasTestTag("settings_color_theme"))
+            composeRule.onNodeWithTag("settings_color_theme").performClick()
             composeRule.waitForIdle()
-            composeRule.onNodeWithTag("language_settings_screen").performScrollToNode(hasTestTag("language_row_es"))
-            composeRule.onNodeWithTag("language_row_es").performClick()
+            composeRule.onNodeWithTag("color_theme_sheet").assertIsDisplayed()
+            composeRule.onNodeWithTag("theme_style_swift").performClick()
             composeRule.waitForIdle()
-            composeRule.onNodeWithTag("language_settings_screen").performScrollToNode(hasTestTag("language_row_system"))
-            composeRule.onNodeWithTag("language_row_system").performClick()
+            composeRule.onNodeWithTag("nav_home").performClick()
             composeRule.waitForIdle()
-            composeRule.onNodeWithTag("subscreen_back_button").performClick()
-            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("home_screen_list").performScrollToNode(hasTestTag("cat_apps"))
+            composeRule.onNodeWithTag("cat_apps").assertIsDisplayed()
 
             Thread.sleep(500)
             composeRule.waitForIdle()

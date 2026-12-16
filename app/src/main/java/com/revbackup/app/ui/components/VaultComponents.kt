@@ -17,6 +17,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -43,7 +44,17 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.animation.core.animateDpAsState
+import com.revbackup.app.ui.theme.AppThemeStyle
+import com.revbackup.app.ui.theme.LocalDynamicColor
+import com.revbackup.app.ui.theme.LocalMotionBudget
+import com.revbackup.app.ui.theme.LocalThemeStyle
+import com.revbackup.app.ui.theme.MotionBudget
 import com.revbackup.app.ui.theme.RevMotion
+import com.revbackup.app.ui.theme.pressBounce
+import com.revbackup.app.ui.theme.rememberPressMorphShape
+import com.revbackup.app.ui.theme.rememberRevHaptics
+import com.revbackup.app.ui.theme.tabular
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -144,7 +155,8 @@ fun WavyProgressBar(
         animationSpec = tween(durationMillis = 320),
         label = "wavy_progress"
     )
-    val phase = if (animated) {
+    val motionBudget = LocalMotionBudget.current
+    val phase = if (animated && motionBudget != MotionBudget.Paused) {
         val infiniteTransition = rememberInfiniteTransition(label = "wavy_phase")
         val animPhase by infiniteTransition.animateFloat(
             initialValue = 0f,
@@ -224,75 +236,119 @@ fun FloatingPillBottomBar(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberRevHaptics()
     val cs = MaterialTheme.colorScheme
     val vault = LocalVaultColors.current
-    val barColor = if (vault.navBarContainer != Color.Unspecified) vault.navBarContainer else cs.surfaceContainer
+    val isSwift = LocalThemeStyle.current == AppThemeStyle.SWIFT && !LocalDynamicColor.current
+    val barColor = when {
+        isSwift && vault.navBarContainer != Color.Unspecified -> vault.navBarContainer
+        else -> cs.surfaceContainerHigh
+    }
+    val borderColor = if (isSwift) vault.cardBorder.copy(alpha = 0.8f) else cs.outlineVariant.copy(alpha = 0.35f)
 
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        color = barColor,
-        tonalElevation = 0.dp
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.navigationBars)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center
     ) {
-        Row(
+        Surface(
             modifier = Modifier
-                .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.navigationBars)
-                .height(64.dp)
-                .padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .widthIn(max = 540.dp)
+                .fillMaxWidth(),
+            shape = RoundedCornerShape(28.dp),
+            color = barColor,
+            tonalElevation = 3.dp,
+            shadowElevation = 4.dp,
+            border = BorderStroke(1.dp, borderColor)
         ) {
-            tabs.forEach { tab ->
-                val selected = selectedIndex == tab.index
-                val iconScale by animateFloatAsState(
-                    targetValue = if (selected) 1.06f else 1f,
-                    animationSpec = RevMotion.fastSpatial(),
-                    label = "nav_icon_scale"
-                )
-                val interactionSource = remember { MutableInteractionSource() }
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clickable(
-                            interactionSource = interactionSource,
-                            indication = null,
-                            role = androidx.compose.ui.semantics.Role.Tab,
-                            onClick = {
-                                if (!selected) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onSelect(tab.index)
-                            }
-                        )
-                        .testTag(tab.tag),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Box(
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(64.dp)
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                tabs.forEach { tab ->
+                    val selected = selectedIndex == tab.index
+                    val interactionSource = remember { MutableInteractionSource() }
+                    val iconScale by animateFloatAsState(
+                        targetValue = if (selected) 1.07f else 1f,
+                        animationSpec = RevMotion.fastSpatial(),
+                        label = "nav_icon_scale"
+                    )
+                    val indicatorWidth by animateDpAsState(
+                        targetValue = if (selected) 56.dp else 0.dp,
+                        animationSpec = RevMotion.fastSpatial(),
+                        label = "nav_pill_w"
+                    )
+                    val pillBg by animateColorAsState(
+                        targetValue = if (selected) cs.secondaryContainer else Color.Transparent,
+                        animationSpec = RevMotion.fastEffects(),
+                        label = "nav_pill_bg"
+                    )
+                    val iconTint by animateColorAsState(
+                        targetValue = if (selected) cs.onSecondaryContainer else cs.onSurfaceVariant,
+                        animationSpec = RevMotion.fastEffects(),
+                        label = "nav_icon_tint"
+                    )
+                    val labelColor by animateColorAsState(
+                        targetValue = if (selected) cs.onSurface else cs.onSurfaceVariant,
+                        animationSpec = RevMotion.fastEffects(),
+                        label = "nav_label_color"
+                    )
+                    Column(
                         modifier = Modifier
-                            .width(56.dp)
-                            .height(30.dp)
-                            .clip(CircleShape)
-                            .background(if (selected) cs.secondaryContainer else Color.Transparent),
-                        contentAlignment = Alignment.Center
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .pressBounce(interactionSource, scaleDown = 0.92f)
+                            .clickable(
+                                interactionSource = interactionSource,
+                                indication = null,
+                                role = androidx.compose.ui.semantics.Role.Tab,
+                                onClick = {
+                                    if (!selected) haptics.tick()
+                                    onSelect(tab.index)
+                                }
+                            )
+                            .testTag(tab.tag),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
                     ) {
-                        Icon(
-                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                            contentDescription = tab.label,
-                            tint = if (selected) cs.onSecondaryContainer else cs.onSurfaceVariant,
+                        Box(
                             modifier = Modifier
-                                .size(21.dp)
-                                .scale(iconScale)
+                                .width(56.dp)
+                                .height(30.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(indicatorWidth)
+                                    .height(30.dp)
+                                    .clip(CircleShape)
+                                    .background(pillBg)
+                            )
+                            Icon(
+                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                contentDescription = tab.label,
+                                tint = iconTint,
+                                modifier = Modifier
+                                    .size(21.dp)
+                                    .scale(iconScale)
+                            )
+                        }
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = tab.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = labelColor,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        text = tab.label,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (selected) cs.onSurface else cs.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
             }
         }
@@ -306,7 +362,7 @@ fun ExpressiveCheckCircle(
     size: Dp = 24.dp,
     onToggle: (() -> Unit)? = null
 ) {
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberRevHaptics()
     val bg by animateColorAsState(
         targetValue = if (checked) MaterialTheme.colorScheme.primary else Color.Transparent,
         animationSpec = tween(durationMillis = 170),
@@ -327,7 +383,7 @@ fun ExpressiveCheckCircle(
             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .clip(CircleShape)
             .clickable {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                haptics.tick()
                 onToggle()
             }
     } else {
@@ -377,9 +433,13 @@ fun VaultCard(
 ) {
     val border = borderColor?.let { BorderStroke(1.dp, it) }
     if (onClick != null) {
+        val haptics = rememberRevHaptics()
         val source = remember { MutableInteractionSource() }
         Surface(
-            onClick = onClick,
+            onClick = {
+                haptics.click()
+                onClick()
+            },
             interactionSource = source,
             modifier = modifier.pressScale(source).fillMaxWidth(),
             shape = shape,
@@ -425,11 +485,26 @@ fun GroupedListRow(
     trailing: (@Composable () -> Unit)? = null,
     onClick: (() -> Unit)? = null
 ) {
+    val haptics = rememberRevHaptics()
+    val source = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 60.dp)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .then(
+                if (onClick != null) {
+                    Modifier
+                        .pressBounce(source, 0.98f)
+                        .clickable(
+                            interactionSource = source,
+                            indication = LocalIndication.current,
+                            onClick = {
+                                haptics.click()
+                                onClick()
+                            }
+                        )
+                } else Modifier
+            )
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -573,25 +648,19 @@ fun SwiftTonalPillButton(
     tint: Color = MaterialTheme.colorScheme.onPrimary,
     containerColor: Color = MaterialTheme.colorScheme.primary
 ) {
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberRevHaptics()
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.965f else 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-        label = "pill_btn_scale"
-    )
     Surface(
         onClick = {
-            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            haptics.click()
             onClick()
         },
         interactionSource = interaction,
-        shape = CircleShape,
+        shape = rememberPressMorphShape(interaction, restRadius = 24.dp, pressedRadius = 14.dp),
         color = containerColor,
         modifier = modifier
             .height(46.dp)
-            .scale(scale)
+            .pressBounce(interaction, 0.94f)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 18.dp),
@@ -634,11 +703,19 @@ fun SwiftSelectablePartPill(
         MaterialTheme.colorScheme.onSurfaceVariant
     }
 
+    val haptics = rememberRevHaptics()
+    val source = remember { MutableInteractionSource() }
     Surface(
-        onClick = onClick,
-        shape = CircleShape,
+        onClick = {
+            haptics.tick()
+            onClick()
+        },
+        interactionSource = source,
+        shape = rememberPressMorphShape(source, restRadius = 22.dp, pressedRadius = 14.dp),
         color = container,
-        modifier = modifier.defaultMinSize(minHeight = 42.dp)
+        modifier = modifier
+            .defaultMinSize(minHeight = 44.dp)
+            .pressBounce(source, 0.94f)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
@@ -1068,7 +1145,7 @@ fun VaultModeSegmentedBar(
     restoreTag: String = "mode_tab_restore"
 ) {
     val cs = MaterialTheme.colorScheme
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberRevHaptics()
     val options = listOf(
         Triple(0, backupLabel, Icons.Rounded.CloudUpload),
         Triple(1, restoreLabel, Icons.Rounded.Restore)
@@ -1082,7 +1159,7 @@ fun VaultModeSegmentedBar(
                 selected = selected,
                 onClick = {
                     if (!selected) {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        haptics.tick()
                     }
                     onSelect(idx)
                 },

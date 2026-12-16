@@ -87,7 +87,10 @@ import com.revbackup.app.service.DefaultSmsRoleHelper
 import com.revbackup.app.ui.components.ExpressiveShapeBadge
 import com.revbackup.core.engine.FriendlyErrorTranslator
 import com.revbackup.app.ui.components.VaultCard
+import com.revbackup.app.ui.theme.CelebrationBurst
 import com.revbackup.app.ui.theme.LocalVaultColors
+import com.revbackup.app.ui.theme.rememberRevHaptics
+import com.revbackup.app.ui.theme.tabular
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import com.revbackup.app.ui.theme.MonoFontFamily
@@ -122,6 +125,7 @@ fun OperationProgressScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val cs = MaterialTheme.colorScheme
+    val haptics = rememberRevHaptics()
     val vault = LocalVaultColors.current
     BackHandler { onDone() }
 
@@ -326,9 +330,12 @@ fun OperationProgressScreen(
                             }
                         }
                     } else {
-                        val badgeScale = remember { Animatable(0.78f) }
-                        LaunchedEffect(allDone, allOk) {
-                            badgeScale.snapTo(0.78f)
+                        val badgeScale = remember { Animatable(0.72f) }
+                        LaunchedEffect(allDone, allOk, anyFailed) {
+                            if (allDone) {
+                                if (anyFailed) haptics.reject() else haptics.confirm()
+                            }
+                            badgeScale.snapTo(0.72f)
                             badgeScale.animateTo(
                                 targetValue = 1f,
                                 animationSpec = spring(
@@ -347,19 +354,31 @@ fun OperationProgressScreen(
                             anyWarnings -> cs.onPrimary
                             else -> cs.onPrimary
                         }
-                        ExpressiveShapeBadge(
-                            icon = when {
-                                anyFailed -> Icons.Rounded.ErrorOutline
-                                anyWarnings -> Icons.Rounded.WarningAmber
-                                else -> Icons.Rounded.Check
-                            },
-                            containerColor = badgeBg,
-                            iconTint = badgeOn,
-                            size = 64.dp,
-                            iconSize = 30.dp,
-                            lobes = 10,
-                            modifier = Modifier.scale(badgeScale.value)
-                        )
+                        Box(
+                            modifier = Modifier.size(96.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CelebrationBurst(
+                                trigger = allDone && allOk && !anyFailed,
+                                primaryColor = cs.primary,
+                                secondaryColor = cs.tertiary,
+                                tertiaryColor = vault.verified,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            ExpressiveShapeBadge(
+                                icon = when {
+                                    anyFailed -> Icons.Rounded.ErrorOutline
+                                    anyWarnings -> Icons.Rounded.WarningAmber
+                                    else -> Icons.Rounded.Check
+                                },
+                                containerColor = badgeBg,
+                                iconTint = badgeOn,
+                                size = 64.dp,
+                                iconSize = 30.dp,
+                                lobes = if (anyFailed) 6 else 10,
+                                modifier = Modifier.scale(badgeScale.value)
+                            )
+                        }
                     }
 
                     Text(
@@ -400,13 +419,13 @@ fun OperationProgressScreen(
                             ) {
                                 Text(
                                     text = if (!allDone) "${categoryMeta.label} · $pct%" else categoryMeta.label,
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold).tabular(),
                                     color = cs.onSurfaceVariant
                                 )
                                 if (primaryOp.of > 1) {
                                     Text(
                                         text = "${primaryOp.n.coerceAtMost(primaryOp.of)}/${primaryOp.of}",
-                                        style = MaterialTheme.typography.labelMedium,
+                                        style = MaterialTheme.typography.labelMedium.tabular(),
                                         color = cs.onSurfaceVariant
                                     )
                                 }
@@ -524,7 +543,7 @@ fun OperationProgressScreen(
                             if (!op.done) {
                                 Text(
                                     text = "${op.percent.coerceIn(0, 100)}%",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold).tabular(),
                                     color = cs.primary
                                 )
                             } else {
@@ -558,7 +577,7 @@ fun OperationProgressScreen(
                             ) {
                                 Text(
                                     text = "LIVE SLOG (${diagnosticLogs.size})",
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = MaterialTheme.typography.labelMedium.tabular(),
                                     fontWeight = FontWeight.Bold,
                                     color = cs.primary
                                 )
@@ -654,7 +673,7 @@ fun OperationProgressScreen(
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = "${err.item.ifBlank { err.opTitle }} · ${err.opType}",
-                                            style = MaterialTheme.typography.labelMedium,
+                                            style = MaterialTheme.typography.labelMedium.tabular(),
                                             fontWeight = FontWeight.SemiBold,
                                             color = cs.onErrorContainer,
                                             maxLines = 1,

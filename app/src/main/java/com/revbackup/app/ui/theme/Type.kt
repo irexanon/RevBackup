@@ -33,6 +33,9 @@ val MonoFontFamily = FontFamily(
     Font(R.font.jetbrains_mono, FontWeight.Normal)
 )
 
+/** Enforce tabular (fixed-width) numerals so counters, percentages, and timers never jitter horizontally. */
+fun TextStyle.tabular(): TextStyle = copy(fontFeatureSettings = "tnum")
+
 private fun role(
     family: FontFamily,
     weight: FontWeight,
@@ -47,22 +50,29 @@ private fun role(
     letterSpacing = tracking.sp
 )
 
+/**
+ * Typography scale matched 1:1 to Swift Backup's readable visual hierarchy:
+ * - Card titles: 16.5sp SemiBold (titleMedium) / 15.5sp (titleSmall)
+ * - Card subtitles & body: 14sp Regular (bodyMedium) / 13sp (bodySmall)
+ * - Section headers (OVERVIEW, QUICK ACTIONS): 12sp Medium (labelMedium)
+ * - Nav / button labels: 14sp (labelLarge) / 12sp (labelMedium)
+ */
 private fun buildRevTypography(display: FontFamily, body: FontFamily) = Typography(
     displayLarge = role(display, FontWeight.Normal, 48f, 54f, -0.25f),
     displayMedium = role(display, FontWeight.Normal, 38f, 44f),
     displaySmall = role(display, FontWeight.Medium, 32f, 38f),
     headlineLarge = role(display, FontWeight.SemiBold, 26f, 32f),
-    headlineMedium = role(display, FontWeight.SemiBold, 23f, 29f),
-    headlineSmall = role(display, FontWeight.SemiBold, 20f, 26f),
-    titleLarge = role(display, FontWeight.SemiBold, 19.5f, 25f),
-    titleMedium = role(body, FontWeight.SemiBold, 15.5f, 21f, 0.1f),
-    titleSmall = role(body, FontWeight.SemiBold, 13.5f, 18.5f, 0.1f),
-    bodyLarge = role(body, FontWeight.Normal, 15f, 21f, 0.15f),
-    bodyMedium = role(body, FontWeight.Normal, 13.5f, 19f, 0.15f),
-    bodySmall = role(body, FontWeight.Normal, 12f, 16.5f, 0.2f),
-    labelLarge = role(body, FontWeight.Medium, 13.5f, 18f, 0.1f),
-    labelMedium = role(body, FontWeight.Medium, 11.5f, 15.5f, 0.35f),
-    labelSmall = role(body, FontWeight.Medium, 10.5f, 14f, 0.45f)
+    headlineMedium = role(display, FontWeight.SemiBold, 24f, 30f),
+    headlineSmall = role(display, FontWeight.SemiBold, 21f, 27f),
+    titleLarge = role(display, FontWeight.SemiBold, 20.5f, 26f),
+    titleMedium = role(body, FontWeight.SemiBold, 16.5f, 22.5f, 0.1f),
+    titleSmall = role(body, FontWeight.SemiBold, 15f, 20.5f, 0.1f),
+    bodyLarge = role(body, FontWeight.Normal, 15.5f, 22f, 0.15f),
+    bodyMedium = role(body, FontWeight.Normal, 14f, 19.5f, 0.15f),
+    bodySmall = role(body, FontWeight.Normal, 13f, 18f, 0.2f),
+    labelLarge = role(body, FontWeight.Medium, 14f, 18.5f, 0.1f),
+    labelMedium = role(body, FontWeight.Medium, 12f, 16f, 0.35f),
+    labelSmall = role(body, FontWeight.Medium, 11f, 14.5f, 0.45f)
 )
 
 /** Unified RevBackup typography matched to Swift Backup's crisp proportions. */

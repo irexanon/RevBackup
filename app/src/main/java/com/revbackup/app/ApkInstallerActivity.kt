@@ -99,7 +99,9 @@ class ApkInstallerActivity : ComponentActivity() {
                 themePreference = uiPrefs.theme,
                 themeStyle = uiPrefs.themeStyle,
                 dynamicColor = uiPrefs.dynamicColor,
-                amoledBlack = uiPrefs.amoledBlack
+                amoledBlack = uiPrefs.amoledBlack,
+                reduceMotion = uiPrefs.reduceMotion,
+                hapticsEnabled = uiPrefs.hapticsEnabled
             ) {
                 val shizukuReady = remember(overview) {
                     com.revbackup.core.privilege.ShizukuBridge.probeStatus(applicationContext).permissionGranted

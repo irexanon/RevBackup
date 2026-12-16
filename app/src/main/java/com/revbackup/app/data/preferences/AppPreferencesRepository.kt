@@ -90,7 +90,8 @@ data class UiPreferences(
     val suppressIncompleteMessagesReminder: Boolean = false,
     val leftSwipeActions: List<AppSwipeAction> = listOf(AppSwipeAction.BACKUP, AppSwipeAction.LABELS),
     val rightSwipeActions: List<AppSwipeAction> = listOf(AppSwipeAction.RESTORE, AppSwipeAction.FAVORITE),
-    val appLanguageTag: String = "",
+    val reduceMotion: Boolean = false,
+    val hapticsEnabled: Boolean = true,
     val pinnedQuickActions: Set<String> = emptySet(),
     val loaded: Boolean = false
 )
@@ -151,7 +152,8 @@ class AppPreferencesRepository(private val context: Context) {
         val SUPPRESS_INCOMPLETE_MSG_REMINDER = booleanPreferencesKey("suppress_incomplete_msg_reminder")
         val LEFT_SWIPE_ACTIONS = stringPreferencesKey("left_swipe_actions")
         val RIGHT_SWIPE_ACTIONS = stringPreferencesKey("right_swipe_actions")
-        val APP_LANGUAGE_TAG = stringPreferencesKey("app_language_tag")
+        val REDUCE_MOTION = booleanPreferencesKey("reduce_motion")
+        val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
         val PINNED_QUICK_ACTIONS = stringPreferencesKey("pinned_quick_actions")
     }
 
@@ -204,7 +206,8 @@ class AppPreferencesRepository(private val context: Context) {
             suppressIncompleteMessagesReminder = prefs[Keys.SUPPRESS_INCOMPLETE_MSG_REMINDER] ?: false,
             leftSwipeActions = leftSwipes,
             rightSwipeActions = rightSwipes,
-            appLanguageTag = prefs[Keys.APP_LANGUAGE_TAG] ?: "",
+            reduceMotion = prefs[Keys.REDUCE_MOTION] ?: false,
+            hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
             pinnedQuickActions = prefs[Keys.PINNED_QUICK_ACTIONS]
                 ?.split(",")
                 ?.map { it.trim() }
@@ -277,8 +280,12 @@ class AppPreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun setAppLanguageTag(tag: String) {
-        context.revBackupDataStore.edit { it[Keys.APP_LANGUAGE_TAG] = tag.trim() }
+    suspend fun setReduceMotion(enabled: Boolean) {
+        context.revBackupDataStore.edit { it[Keys.REDUCE_MOTION] = enabled }
+    }
+
+    suspend fun setHapticsEnabled(enabled: Boolean) {
+        context.revBackupDataStore.edit { it[Keys.HAPTICS_ENABLED] = enabled }
     }
 
     suspend fun togglePinnedQuickAction(key: String): Boolean {

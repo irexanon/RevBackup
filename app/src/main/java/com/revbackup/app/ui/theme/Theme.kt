@@ -12,6 +12,7 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -610,6 +611,9 @@ private fun colorSchemeFor(style: AppThemeStyle, useDark: Boolean): ColorScheme 
 }
 
 /** Material 3 shape scale. */
+val LocalThemeStyle = staticCompositionLocalOf { AppThemeStyle.REVWIND }
+val LocalDynamicColor = staticCompositionLocalOf { false }
+
 val RevShapes = Shapes(
     extraSmall = RoundedCornerShape(4.dp),
     small = RoundedCornerShape(8.dp),
@@ -624,6 +628,8 @@ fun RevBackupTheme(
     themeStyle: AppThemeStyle = AppThemeStyle.REVWIND,
     dynamicColor: Boolean = false,
     amoledBlack: Boolean = false,
+    reduceMotion: Boolean = false,
+    hapticsEnabled: Boolean = true,
     content: @Composable () -> Unit
 ) {
     val systemDark = isSystemInDarkTheme()
@@ -658,10 +664,19 @@ fun RevBackupTheme(
 
     val extendedColors = extendedColorsFor(themeStyle, useDark)
 
-    CompositionLocalProvider(LocalVaultColors provides extendedColors) {
+    val motionBudget = if (reduceMotion) MotionBudget.Paused else MotionBudget.Full
+    val useSwiftTypo = themeStyle == AppThemeStyle.SWIFT && !dynamicColor
+
+    CompositionLocalProvider(
+        LocalVaultColors provides extendedColors,
+        LocalThemeStyle provides themeStyle,
+        LocalDynamicColor provides dynamicColor,
+        LocalMotionBudget provides motionBudget,
+        LocalHapticsEnabled provides hapticsEnabled
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = if (themeStyle == AppThemeStyle.SWIFT) SwiftTypography else Typography,
+            typography = if (useSwiftTypo) SwiftTypography else Typography,
             shapes = RevShapes,
             content = content
         )

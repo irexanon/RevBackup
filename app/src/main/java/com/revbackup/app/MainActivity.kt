@@ -87,7 +87,6 @@ private enum class ActiveSubScreen {
     APP_LABEL_CONFIGS,
     DIAGNOSTIC_LOGS,
     LABS_TOOLS,
-    SETTINGS_LANGUAGE,
     MANAGE_APP_LABELS,
     BLACKLIST_SETTINGS
 }
@@ -244,7 +243,9 @@ class MainActivity : ComponentActivity() {
                 themePreference = uiPrefs.theme,
                 themeStyle = uiPrefs.themeStyle,
                 dynamicColor = uiPrefs.dynamicColor,
-                amoledBlack = uiPrefs.amoledBlack
+                amoledBlack = uiPrefs.amoledBlack,
+                reduceMotion = uiPrefs.reduceMotion,
+                hapticsEnabled = uiPrefs.hapticsEnabled
             ) {
                 RevBackupAppShell(
                     vm = vm,
@@ -1324,16 +1325,6 @@ private fun RevBackupAppShell(
                             onImportSettingsJson = vm::importPortableSettingsJson,
                             onBack = { popSub() }
                         )
-                        ActiveSubScreen.SETTINGS_LANGUAGE -> LanguageSettingsScreen(
-                            currentLanguageTag = uiPrefs.appLanguageTag,
-                            onSelectLanguage = { tag ->
-                                vm.setAppLanguageTag(tag)
-                                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                                    (context as? android.app.Activity)?.let { act -> act.window?.decorView?.post { act.recreate() } }
-                                }
-                            },
-                            onBack = { popSub() }
-                        )
                         ActiveSubScreen.MANAGE_APP_LABELS -> ManageAppLabelsScreen(
                             customLabels = uiPrefs.customLabels,
                             appTags = uiPrefs.appTags,
@@ -1641,7 +1632,8 @@ when (tab) {
                                                         onOpenEncryptionKeyring = { navigate(ActiveSubScreen.ENCRYPTION_KEYRING) },
                                                         onOpenDiagnosticLogs = { navigate(ActiveSubScreen.DIAGNOSTIC_LOGS) },
                                                         onOpenLabsTools = { navigate(ActiveSubScreen.LABS_TOOLS) },
-                                                        onOpenLanguageSettings = { navigate(ActiveSubScreen.SETTINGS_LANGUAGE) }
+                                                        onSetReduceMotion = vm::setReduceMotion,
+                                                        onSetHapticsEnabled = vm::setHapticsEnabled
                                                     )
                                                 }
 }

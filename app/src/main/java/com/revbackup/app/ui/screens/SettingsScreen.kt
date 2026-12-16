@@ -13,7 +13,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -43,11 +43,14 @@ import com.revbackup.app.ui.theme.AppThemeStyle
 import com.revbackup.app.ui.theme.LocalVaultColors
 import com.revbackup.app.ui.theme.MonoFontFamily
 import com.revbackup.app.ui.theme.ThemePreference
+import com.revbackup.app.ui.theme.pressBounce
+import com.revbackup.app.ui.theme.rememberRevHaptics
 
 /**
  * Clean, responsive Material 3 Expressive Settings screen with 5 visual themes,
  * AMOLED black toggle, dedicated per-category backup settings, and direct Telegram contact.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     overview: EnvironmentOverview,
@@ -118,7 +121,8 @@ fun SettingsScreen(
     onOpenEncryptionKeyring: () -> Unit = {},
     onOpenDiagnosticLogs: () -> Unit = {},
     onOpenLabsTools: () -> Unit = {},
-    onOpenLanguageSettings: () -> Unit = {}
+    onSetReduceMotion: (Boolean) -> Unit = {},
+    onSetHapticsEnabled: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val vault = LocalVaultColors.current
@@ -129,7 +133,9 @@ fun SettingsScreen(
         ThemePreference.SYSTEM -> systemDark
     }
 
+    val haptics = rememberRevHaptics()
     var showThemeModeDialog by remember { mutableStateOf(false) }
+    var showColorThemeSheet by remember { mutableStateOf(false) }
     var showAccessModeDialog by remember { mutableStateOf(false) }
     var showConfigPortabilityDialog by remember { mutableStateOf(false) }
 
@@ -179,104 +185,71 @@ fun SettingsScreen(
             }
         }
 
-        // 1. Appearance (connected M3E section + 5-theme selector)
+        // 1. Appearance (Color theme card + tactile motion/theme controls)
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                SettingsGroupHeader("Appearance and language")
+            val activeStyle = uiPreferences.themeStyle
+            val curP1 = if (uiPreferences.dynamicColor) MaterialTheme.colorScheme.primary else if (previewDark) activeStyle.previewPrimaryDark else activeStyle.previewPrimaryLight
+            val curP2 = if (uiPreferences.dynamicColor) MaterialTheme.colorScheme.secondary else if (previewDark) activeStyle.previewSecondaryDark else activeStyle.previewSecondaryLight
+            val curP3 = if (uiPreferences.dynamicColor) MaterialTheme.colorScheme.tertiary else if (previewDark) activeStyle.previewTertiaryDark else activeStyle.previewTertiaryLight
+            val curSurface = if (uiPreferences.dynamicColor) MaterialTheme.colorScheme.surfaceContainerHigh else if (previewDark) activeStyle.previewSurfaceDark else activeStyle.previewSurfaceLight
 
-                // 5-Theme Expressive Swatch Strip
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(vertical = 4.dp)
-                ) {
-                    items(AppThemeStyle.entries) { style ->
-                        val selected = !uiPreferences.dynamicColor && uiPreferences.themeStyle == style
-                        val p1 = if (previewDark) style.previewPrimaryDark else style.previewPrimaryLight
-                        val p2 = if (previewDark) style.previewSecondaryDark else style.previewSecondaryLight
-                        val p3 = if (previewDark) style.previewTertiaryDark else style.previewTertiaryLight
-                        val pSurface = if (previewDark) style.previewSurfaceDark else style.previewSurfaceLight
-                        Surface(
-                            modifier = Modifier
-                                .width(134.dp)
-                                .clip(RoundedCornerShape(22.dp))
-                                .clickable { onSetThemeStyle(style) }
-                                .testTag("theme_style_${style.name.lowercase()}"),
-                            shape = RoundedCornerShape(22.dp),
-                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = if (selected) BorderStroke(1.6.dp, MaterialTheme.colorScheme.primary)
-                            else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(9.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(pSurface)
-                                            .padding(horizontal = 7.dp, vertical = 5.dp)
-                                    ) {
-                                        Row(
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Box(Modifier.size(11.dp).clip(CircleShape).background(p1))
-                                            Box(Modifier.size(9.dp).clip(CircleShape).background(p2))
-                                            Box(Modifier.size(9.dp).clip(CircleShape).background(p3))
-                                        }
-                                    }
-                                    if (selected) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.CheckCircle,
-                                            contentDescription = "${style.displayName} selected",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
-                                Column {
-                                    Text(
-                                        text = style.displayName,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = style.subtitle,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                SettingsGroupHeader("Appearance")
 
                 ConnectedGroupItem(
-                    title = "App theme",
-                    subtitle = "$themeModeLabel · ${if (uiPreferences.dynamicColor) "Dynamic" else uiPreferences.themeStyle.displayName}",
+                    title = "Color theme",
+                    subtitle = if (uiPreferences.dynamicColor) "Dynamic colors · Wallpaper palette" else "${activeStyle.displayName} · ${activeStyle.subtitle}",
                     icon = Icons.Rounded.Palette,
                     iconBg = MaterialTheme.colorScheme.primaryContainer,
                     iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
                     position = ConnectedGroupPosition.TOP,
+                    trailing = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(curSurface)
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(Modifier.size(10.dp).clip(CircleShape).background(curP1))
+                                    Box(Modifier.size(8.dp).clip(CircleShape).background(curP2))
+                                    Box(Modifier.size(8.dp).clip(CircleShape).background(curP3))
+                                }
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    },
+                    onClick = { showColorThemeSheet = true },
+                    modifier = Modifier.testTag("settings_color_theme")
+                )
+                ConnectedGroupItem(
+                    title = "App theme mode",
+                    subtitle = themeModeLabel,
+                    icon = Icons.Rounded.BrightnessMedium,
+                    iconBg = MaterialTheme.colorScheme.secondaryContainer,
+                    iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    position = ConnectedGroupPosition.MIDDLE,
                     onClick = { showThemeModeDialog = true },
                     modifier = Modifier.testTag("settings_app_theme")
                 )
                 ConnectedGroupItem(
                     title = "Dynamic colors",
-                    subtitle = "System theme colors (Android 12+)",
+                    subtitle = "System wallpaper colors (Android 12+)",
                     icon = Icons.Rounded.ColorLens,
-                    iconBg = MaterialTheme.colorScheme.secondaryContainer,
-                    iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    iconBg = MaterialTheme.colorScheme.tertiaryContainer,
+                    iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
                     position = ConnectedGroupPosition.MIDDLE,
                     toggleChecked = uiPreferences.dynamicColor,
                     onToggleChange = onSetDynamicColor,
@@ -294,14 +267,26 @@ fun SettingsScreen(
                     modifier = Modifier.testTag("settings_amoled_switch")
                 )
                 ConnectedGroupItem(
-                    title = "Language",
-                    subtitle = displayLanguageName(uiPreferences.appLanguageTag),
-                    icon = Icons.Rounded.Translate,
-                    iconBg = MaterialTheme.colorScheme.tertiaryContainer,
-                    iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                    title = "Tactile haptics",
+                    subtitle = "Crisp haptic feedback on cards, toggles & completion",
+                    icon = Icons.Rounded.Vibration,
+                    iconBg = MaterialTheme.colorScheme.primaryContainer,
+                    iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
                     position = ConnectedGroupPosition.MIDDLE,
-                    onClick = onOpenLanguageSettings,
-                    modifier = Modifier.testTag("settings_language")
+                    toggleChecked = uiPreferences.hapticsEnabled,
+                    onToggleChange = onSetHapticsEnabled,
+                    modifier = Modifier.testTag("settings_haptics_switch")
+                )
+                ConnectedGroupItem(
+                    title = "Reduce motion",
+                    subtitle = "Pause continuous waves, shimmers & spring bounces",
+                    icon = Icons.Rounded.Animation,
+                    iconBg = MaterialTheme.colorScheme.secondaryContainer,
+                    iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    position = ConnectedGroupPosition.MIDDLE,
+                    toggleChecked = uiPreferences.reduceMotion,
+                    onToggleChange = onSetReduceMotion,
+                    modifier = Modifier.testTag("settings_reduce_motion_switch")
                 )
                 ConnectedGroupItem(
                     title = "Compact home storage bar",
@@ -642,6 +627,133 @@ fun SettingsScreen(
                     position = ConnectedGroupPosition.BOTTOM,
                     onClick = onOpenUpdatesAbout,
                     modifier = Modifier.testTag("settings_about")
+                )
+            }
+        }
+    }
+
+    if (showColorThemeSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showColorThemeSheet = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp)
+                    .testTag("color_theme_sheet"),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Color theme",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                    )
+                    Text(
+                        text = "Pick a palette across Home, Apps, Schedules & Settings",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                AppThemeStyle.entries.chunked(2).forEach { rowStyles ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        rowStyles.forEach { style ->
+                            val selected = !uiPreferences.dynamicColor && uiPreferences.themeStyle == style
+                            val p1 = if (previewDark) style.previewPrimaryDark else style.previewPrimaryLight
+                            val p2 = if (previewDark) style.previewSecondaryDark else style.previewSecondaryLight
+                            val p3 = if (previewDark) style.previewTertiaryDark else style.previewTertiaryLight
+                            val pSurface = if (previewDark) style.previewSurfaceDark else style.previewSurfaceLight
+                            val cardSource = remember { MutableInteractionSource() }
+                            Surface(
+                                onClick = {
+                                    haptics.confirm()
+                                    onSetThemeStyle(style)
+                                    showColorThemeSheet = false
+                                },
+                                interactionSource = cardSource,
+                                shape = RoundedCornerShape(22.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = if (selected) BorderStroke(1.8.dp, MaterialTheme.colorScheme.primary)
+                                else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .pressBounce(cardSource, 0.96f)
+                                    .testTag("theme_style_${style.name.lowercase()}")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(pSurface)
+                                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                        ) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Box(Modifier.size(12.dp).clip(CircleShape).background(p1))
+                                                Box(Modifier.size(10.dp).clip(CircleShape).background(p2))
+                                                Box(Modifier.size(10.dp).clip(CircleShape).background(p3))
+                                            }
+                                        }
+                                        if (selected) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.CheckCircle,
+                                                contentDescription = "${style.displayName} selected",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = style.displayName,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = style.subtitle,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                ConnectedGroupItem(
+                    title = "Dynamic colors",
+                    subtitle = "Match your system wallpaper palette",
+                    icon = Icons.Rounded.ColorLens,
+                    iconBg = MaterialTheme.colorScheme.secondaryContainer,
+                    iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    position = ConnectedGroupPosition.SINGLE,
+                    toggleChecked = uiPreferences.dynamicColor,
+                    onToggleChange = { checked ->
+                        onSetDynamicColor(checked)
+                        if (checked) showColorThemeSheet = false
+                    }
                 )
             }
         }

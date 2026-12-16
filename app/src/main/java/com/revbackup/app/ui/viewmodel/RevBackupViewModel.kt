@@ -2102,6 +2102,14 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         safeLaunch { prefsRepo.setNotificationSounds(enabled) }
     }
 
+    fun setReduceMotion(enabled: Boolean) {
+        safeLaunch { prefsRepo.setReduceMotion(enabled) }
+    }
+
+    fun setHapticsEnabled(enabled: Boolean) {
+        safeLaunch { prefsRepo.setHapticsEnabled(enabled) }
+    }
+
     fun previewAccessMode(accessMode: String) {
         PrivilegeManager.setPreferredMode(accessMode)
         safeLaunch {
@@ -2265,32 +2273,6 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         safeLaunch {
             prefsRepo.setSwipeActions(left, right)
             engine.emitMessage("Updated app swipe actions")
-        }
-    }
-
-    fun setAppLanguageTag(tag: String) {
-        safeLaunch {
-            prefsRepo.setAppLanguageTag(tag)
-            withContext(Dispatchers.Main) {
-                val appCtx = getApplication<Application>().applicationContext
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                    val lm = appCtx.getSystemService(android.app.LocaleManager::class.java)
-                    lm?.applicationLocales = if (tag.isBlank()) {
-                        android.os.LocaleList.getEmptyLocaleList()
-                    } else {
-                        android.os.LocaleList.forLanguageTags(tag)
-                    }
-                } else {
-                    val locale = if (tag.isBlank()) java.util.Locale.getDefault() else java.util.Locale.forLanguageTag(tag)
-                    java.util.Locale.setDefault(locale)
-                    val res = appCtx.resources
-                    val config = android.content.res.Configuration(res.configuration)
-                    config.setLocale(locale)
-                    @Suppress("DEPRECATION")
-                    res.updateConfiguration(config, res.displayMetrics)
-                }
-                engine.emitMessage(if (tag.isBlank()) "Language set to System Default" else "Language updated ($tag)")
-            }
         }
     }
 

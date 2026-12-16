@@ -37,7 +37,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.SolidColor
+import com.revbackup.app.ui.theme.LocalMotionBudget
+import com.revbackup.app.ui.theme.MotionBudget
+import com.revbackup.app.ui.theme.MorphingPolygonBadge
 import com.revbackup.app.ui.theme.RevMotion
+import com.revbackup.app.ui.theme.pressBounce
+import com.revbackup.app.ui.theme.rememberRevHaptics
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -283,18 +288,8 @@ fun WavyDivider(
 
 /** Spring "squish" while a surface is held down; pass the same source to the clickable. */
 @Composable
-fun Modifier.pressScale(source: MutableInteractionSource): Modifier {
-    val pressed by source.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.97f else 1f,
-        animationSpec = RevMotion.fastSpatial(),
-        label = "press_scale"
-    )
-    return graphicsLayer {
-        scaleX = scale
-        scaleY = scale
-    }
-}
+fun Modifier.pressScale(source: MutableInteractionSource): Modifier =
+    pressBounce(source = source, scaleDown = 0.968f)
 
 /**
  * Tactile connected group item with circular tinted icon badge, press spring feedback,
@@ -322,7 +317,7 @@ fun ConnectedGroupItem(
     onClick: (() -> Unit)? = null
 ) {
     val shape = connectedGroupShape(position)
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberRevHaptics()
     val switchChecked = toggleChecked
     val switchCallback = onToggleChange
     val isSwitchRow = switchChecked != null && switchCallback != null
@@ -399,14 +394,14 @@ fun ConnectedGroupItem(
             Surface(
                 checked = switchChecked,
                 onCheckedChange = { next ->
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    haptics.tick()
                     switchCallback(next)
                 },
                 enabled = enabled,
                 shape = shape,
                 color = containerColor,
                 interactionSource = source,
-                modifier = modifier.fillMaxWidth()
+                modifier = modifier.pressBounce(source, 0.98f).fillMaxWidth()
             ) {
                 rowContent()
             }
@@ -414,7 +409,10 @@ fun ConnectedGroupItem(
         onClick != null -> {
             val source = remember { MutableInteractionSource() }
             Surface(
-                onClick = onClick,
+                onClick = {
+                    haptics.click()
+                    onClick()
+                },
                 enabled = enabled,
                 shape = shape,
                 color = containerColor,
@@ -446,12 +444,12 @@ fun RevBackupSwitch(
     modifier: Modifier = Modifier,
     enabled: Boolean = true
 ) {
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberRevHaptics()
     Switch(
         checked = checked,
         onCheckedChange = onCheckedChange?.let { cb ->
             { next ->
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                haptics.tick()
                 cb(next)
             }
         },
@@ -490,7 +488,7 @@ fun ConnectedSplitButtons(
     rightWeight: Float = 1f,
     buttonHeight: Dp = 48.dp
 ) {
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberRevHaptics()
     val leftInteraction = remember { MutableInteractionSource() }
     val rightInteraction = remember { MutableInteractionSource() }
     val leftPressed by leftInteraction.collectIsPressedAsState()
@@ -513,7 +511,7 @@ fun ConnectedSplitButtons(
     ) {
         Surface(
             onClick = {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                haptics.click()
                 onLeftClick()
             },
             interactionSource = leftInteraction,
@@ -552,7 +550,7 @@ fun ConnectedSplitButtons(
 
         Surface(
             onClick = {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                haptics.click()
                 onRightClick()
             },
             interactionSource = rightInteraction,
@@ -756,23 +754,16 @@ fun ExpressiveShapeBadge(
     iconSize: Dp = 28.dp,
     lobes: Int = 8
 ) {
-    Box(
-        modifier = modifier.size(size),
-        contentAlignment = Alignment.Center
-    ) {
-        ScallopShapeCanvas(
-            color = containerColor,
-            lobes = lobes,
-            depthFraction = if (lobes <= 4) 0.16f else 0.11f,
-            modifier = Modifier.fillMaxSize()
-        )
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = iconTint,
-            modifier = Modifier.size(iconSize)
-        )
-    }
+    MorphingPolygonBadge(
+        icon = icon,
+        containerColor = containerColor,
+        iconTint = iconTint,
+        modifier = modifier,
+        size = size,
+        iconSize = iconSize,
+        lobes = lobes,
+        morphActive = true
+    )
 }
 
 /**
@@ -783,6 +774,16 @@ fun SoftShimmerBox(
     modifier: Modifier = Modifier,
     shape: RoundedCornerShape = RoundedCornerShape(14.dp)
 ) {
+    val budget = LocalMotionBudget.current
+    val base = MaterialTheme.colorScheme.surfaceContainerHigh
+    if (budget == MotionBudget.Paused) {
+        Box(
+            modifier = modifier
+                .clip(shape)
+                .background(base)
+        )
+        return
+    }
     val transition = rememberInfiniteTransition(label = "soft_shimmer")
     val shift by transition.animateFloat(
         initialValue = -300f,
@@ -793,7 +794,6 @@ fun SoftShimmerBox(
         ),
         label = "shimmer_shift"
     )
-    val base = MaterialTheme.colorScheme.surfaceContainerHigh
     val highlight = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f)
     val brush = Brush.linearGradient(
         colors = listOf(base, highlight, base),

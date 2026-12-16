@@ -16,8 +16,8 @@ android {
     applicationId = "com.revbackup.app"
     minSdk = 24
     targetSdk = 36
-    versionCode = 282
-    versionName = "2.7.12"
+    versionCode = 283
+    versionName = "2.7.13"
 
     val rawChannel = (project.findProperty("REVBACKUP_CHANNEL") as? String)
       ?: System.getenv("REVBACKUP_CHANNEL")
@@ -117,6 +117,7 @@ dependencies {
   implementation(libs.androidx.compose.ui.graphics)
   implementation(libs.androidx.compose.ui.tooling.preview)
   implementation(libs.androidx.core.ktx)
+  implementation(libs.androidx.graphics.shapes)
   implementation(libs.androidx.datastore.preferences)
   implementation(libs.androidx.lifecycle.runtime.compose)
   implementation(libs.androidx.lifecycle.runtime.ktx)
