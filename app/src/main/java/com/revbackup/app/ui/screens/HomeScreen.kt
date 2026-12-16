@@ -7,9 +7,20 @@ import android.os.Build
 import android.os.Environment
 import android.os.StatFs
 import android.provider.Settings
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
@@ -25,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -45,6 +57,7 @@ import com.revbackup.core.model.SpecialBackupRecord
 import com.revbackup.core.model.SpecialCategoryInfo
 import com.revbackup.app.ui.components.*
 import com.revbackup.app.ui.theme.LocalVaultColors
+import com.revbackup.app.ui.theme.RevMotion
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -87,7 +100,7 @@ enum class HomeDestination {
     SETTINGS
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(
     overview: EnvironmentOverview,
@@ -172,6 +185,7 @@ fun HomeScreen(
             item {
                 Row(
                     modifier = Modifier
+                        .animateItem()
                         .fillMaxWidth()
                         .padding(top = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -216,17 +230,22 @@ fun HomeScreen(
                     val primaryOp = activeOps.first()
                     val isFailed = primaryOp.done && !primaryOp.ok
                     val isSuccess = primaryOp.done && primaryOp.ok
-                    val accent = when {
-                        isFailed -> vault.danger
-                        isSuccess -> vault.verified
-                        else -> cs.primary
-                    }
+                    val accent by animateColorAsState(
+                        targetValue = when {
+                            isFailed -> vault.danger
+                            isSuccess -> vault.verified
+                            else -> cs.primary
+                        },
+                        animationSpec = RevMotion.defaultEffects(),
+                        label = "home_operation_accent"
+                    )
                     Surface(
                         onClick = onInspectProgress,
                         shape = RoundedCornerShape(24.dp),
                         color = cs.surfaceContainer,
                         border = BorderStroke(1.dp, accent.copy(alpha = 0.65f)),
                         modifier = Modifier
+                            .animateItem()
                             .fillMaxWidth()
                             .testTag("home_active_op_banner")
                     ) {
@@ -241,19 +260,25 @@ fun HomeScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                if (primaryOp.done) {
-                                    Icon(
-                                        imageVector = if (isSuccess) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
-                                        contentDescription = null,
-                                        tint = accent,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                } else {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
-                                        strokeWidth = 2.2.dp,
-                                        color = accent
-                                    )
+                                AnimatedContent(
+                                    targetState = primaryOp.done,
+                                    transitionSpec = { RevMotion.fadeThrough() },
+                                    label = "home_operation_status"
+                                ) { done ->
+                                    if (done) {
+                                        Icon(
+                                            imageVector = if (isSuccess) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
+                                            contentDescription = null,
+                                            tint = accent,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    } else {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.2.dp,
+                                            color = accent
+                                        )
+                                    }
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
@@ -285,7 +310,13 @@ fun HomeScreen(
                                     }
                                 }
                             }
-                            if (!primaryOp.done) {
+                            AnimatedVisibility(
+                                visible = !primaryOp.done,
+                                enter = expandVertically(animationSpec = RevMotion.defaultSpatial()) +
+                                    fadeIn(animationSpec = RevMotion.defaultEffects()),
+                                exit = shrinkVertically(animationSpec = RevMotion.defaultSpatial()) +
+                                    fadeOut(animationSpec = RevMotion.fastEffects())
+                            ) {
                                 WavyProgressBar(
                                     progress = (primaryOp.percent.coerceIn(0, 100)) / 100f,
                                     waveColor = accent,
@@ -300,7 +331,10 @@ fun HomeScreen(
 
             // 2. OVERVIEW Expressive Card (Stitch RevBackupHome)
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.animateItem(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Text(
                         text = "OVERVIEW",
                         style = MaterialTheme.typography.labelSmall.copy(
@@ -626,7 +660,7 @@ fun HomeScreen(
                     )
                 )
 
-                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth().animateItem()) {
                     val columns = if (maxWidth >= 680.dp) 6 else 3
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         tiles.chunked(columns).forEach { rowTiles ->
@@ -635,15 +669,32 @@ fun HomeScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 rowTiles.forEach { tile ->
+                                    val interactionSource = remember(tile.tag) { MutableInteractionSource() }
+                                    val isPressed by interactionSource.collectIsPressedAsState()
+                                    val tileColor by animateColorAsState(
+                                        targetValue = if (isPressed) cs.surfaceContainerHighest else cs.surfaceContainerHigh,
+                                        animationSpec = RevMotion.fastEffects(),
+                                        label = "home_tile_color"
+                                    )
+                                    val tileScale by animateFloatAsState(
+                                        targetValue = if (isPressed) 0.97f else 1f,
+                                        animationSpec = RevMotion.fastSpatial(),
+                                        label = "home_tile_scale"
+                                    )
                                     Surface(
                                         onClick = {
                                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             onNavigate(tile.dest)
                                         },
                                         shape = RoundedCornerShape(24.dp),
-                                        color = cs.surfaceContainerHigh,
+                                        color = tileColor,
+                                        interactionSource = interactionSource,
                                         modifier = Modifier
                                             .weight(1f)
+                                            .graphicsLayer {
+                                                scaleX = tileScale
+                                                scaleY = tileScale
+                                            }
                                             .testTag(tile.tag)
                                     ) {
                                         Column(
