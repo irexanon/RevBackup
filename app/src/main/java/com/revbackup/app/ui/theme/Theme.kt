@@ -34,30 +34,6 @@ enum class AppThemeStyle(
     val previewTertiaryLight: Color,
     val previewSurfaceLight: Color
 ) {
-    OBSIDIAN_MINT(
-        displayName = "Emerald Mint",
-        subtitle = "Obsidian & mint",
-        previewPrimaryDark = MintDarkPrimary,
-        previewSecondaryDark = MintDarkSecondary,
-        previewTertiaryDark = MintDarkTertiary,
-        previewSurfaceDark = MintDarkSurfaceContainer,
-        previewPrimaryLight = MintLightPrimary,
-        previewSecondaryLight = MintLightSecondary,
-        previewTertiaryLight = MintLightTertiary,
-        previewSurfaceLight = MintLightSurfaceContainer
-    ),
-    SWIFTVAULT(
-        displayName = "SwiftVault",
-        subtitle = "Slate-navy & sky",
-        previewPrimaryDark = SwiftDarkPrimary,
-        previewSecondaryDark = SwiftDarkSecondary,
-        previewTertiaryDark = SwiftDarkTertiary,
-        previewSurfaceDark = SwiftDarkSurfaceContainer,
-        previewPrimaryLight = SwiftLightPrimary,
-        previewSecondaryLight = SwiftLightSecondary,
-        previewTertiaryLight = SwiftLightTertiary,
-        previewSurfaceLight = SwiftLightSurfaceContainer
-    ),
     REVWIND(
         displayName = "RevBackup",
         subtitle = "Obsidian & azure",
@@ -107,150 +83,6 @@ enum class AppThemeStyle(
         previewSurfaceLight = NoirLightSurfaceContainer
     )
 }
-
-// --- 0. Emerald Mint (Stitch Redesign Default — Obsidian & Mint) ---
-private val MintDarkColorScheme = darkColorScheme(
-    primary = MintDarkPrimary,
-    onPrimary = MintDarkOnPrimary,
-    primaryContainer = MintDarkPrimaryContainer,
-    onPrimaryContainer = MintDarkOnPrimaryContainer,
-    secondary = MintDarkSecondary,
-    onSecondary = MintDarkOnSecondary,
-    secondaryContainer = MintDarkSecondaryContainer,
-    onSecondaryContainer = MintDarkOnSecondaryContainer,
-    tertiary = MintDarkTertiary,
-    onTertiary = MintDarkOnTertiary,
-    tertiaryContainer = MintDarkTertiaryContainer,
-    onTertiaryContainer = MintDarkOnTertiaryContainer,
-    background = MintDarkBackground,
-    onBackground = MintDarkOnSurface,
-    surface = MintDarkSurface,
-    onSurface = MintDarkOnSurface,
-    surfaceDim = MintDarkSurfaceDim,
-    surfaceBright = MintDarkSurfaceBright,
-    surfaceVariant = MintDarkSurfaceVariant,
-    onSurfaceVariant = MintDarkOnSurfaceVariant,
-    surfaceContainerLowest = MintDarkSurfaceLowest,
-    surfaceContainerLow = MintDarkSurfaceLow,
-    surfaceContainer = MintDarkSurfaceContainer,
-    surfaceContainerHigh = MintDarkSurfaceHigh,
-    surfaceContainerHighest = MintDarkSurfaceHighest,
-    outline = MintDarkOutline,
-    outlineVariant = MintDarkOutlineVariant,
-    error = MintDarkError,
-    onError = MintDarkOnError,
-    errorContainer = MintDarkErrorContainer,
-    onErrorContainer = MintDarkOnErrorContainer,
-    inverseSurface = MintDarkInverseSurface,
-    inverseOnSurface = MintDarkInverseOnSurface,
-    inversePrimary = MintDarkInversePrimary
-)
-
-private val MintLightColorScheme = lightColorScheme(
-    primary = MintLightPrimary,
-    onPrimary = MintLightOnPrimary,
-    primaryContainer = MintLightPrimaryContainer,
-    onPrimaryContainer = MintLightOnPrimaryContainer,
-    secondary = MintLightSecondary,
-    onSecondary = MintLightOnSecondary,
-    secondaryContainer = MintLightSecondaryContainer,
-    onSecondaryContainer = MintLightOnSecondaryContainer,
-    tertiary = MintLightTertiary,
-    onTertiary = MintLightOnTertiary,
-    tertiaryContainer = MintLightTertiaryContainer,
-    onTertiaryContainer = MintLightOnTertiaryContainer,
-    background = MintLightBackground,
-    onBackground = MintLightOnSurface,
-    surface = MintLightSurface,
-    onSurface = MintLightOnSurface,
-    surfaceDim = MintLightSurfaceDim,
-    surfaceBright = MintLightSurfaceBright,
-    surfaceVariant = MintLightSurfaceVariant,
-    onSurfaceVariant = MintLightOnSurfaceVariant,
-    surfaceContainerLowest = MintLightSurfaceLowest,
-    surfaceContainerLow = MintLightSurfaceLow,
-    surfaceContainer = MintLightSurfaceContainer,
-    surfaceContainerHigh = MintLightSurfaceHigh,
-    surfaceContainerHighest = MintLightSurfaceHighest,
-    outline = MintLightOutline,
-    outlineVariant = MintLightOutlineVariant,
-    error = MintLightError,
-    onError = MintLightOnError,
-    errorContainer = MintLightErrorContainer,
-    onErrorContainer = MintLightOnErrorContainer,
-    inverseSurface = MintLightInverseSurface,
-    inverseOnSurface = MintLightInverseOnSurface,
-    inversePrimary = MintLightInversePrimary
-)
-
-// --- 1. SwiftVault (Expressive Slate-Navy) ---
-private val SwiftVaultDarkColorScheme = darkColorScheme(
-    primary = SwiftDarkPrimary,
-    onPrimary = SwiftDarkOnPrimary,
-    primaryContainer = SwiftDarkPrimaryContainer,
-    onPrimaryContainer = SwiftDarkOnPrimaryContainer,
-    secondary = SwiftDarkSecondary,
-    onSecondary = SwiftDarkOnSecondary,
-    secondaryContainer = SwiftDarkSecondaryContainer,
-    onSecondaryContainer = SwiftDarkOnSecondaryContainer,
-    tertiary = SwiftDarkTertiary,
-    onTertiary = SwiftDarkOnTertiary,
-    tertiaryContainer = SwiftDarkTertiaryContainer,
-    onTertiaryContainer = SwiftDarkOnTertiaryContainer,
-    background = SwiftDarkBackground,
-    onBackground = SwiftDarkOnSurface,
-    surface = SwiftDarkSurface,
-    onSurface = SwiftDarkOnSurface,
-    surfaceDim = SwiftDarkSurfaceDim,
-    surfaceBright = SwiftDarkSurfaceBright,
-    surfaceVariant = SwiftDarkSurfaceVariant,
-    onSurfaceVariant = SwiftDarkOnSurfaceVariant,
-    surfaceContainerLowest = SwiftDarkSurfaceLowest,
-    surfaceContainerLow = SwiftDarkSurfaceLow,
-    surfaceContainer = SwiftDarkSurfaceContainer,
-    surfaceContainerHigh = SwiftDarkSurfaceHigh,
-    surfaceContainerHighest = SwiftDarkSurfaceHighest,
-    outline = SwiftDarkOutline,
-    outlineVariant = SwiftDarkOutlineVariant,
-    error = SwiftDarkError,
-    onError = SwiftDarkOnError,
-    errorContainer = SwiftDarkErrorContainer,
-    onErrorContainer = SwiftDarkOnErrorContainer
-)
-
-private val SwiftVaultLightColorScheme = lightColorScheme(
-    primary = SwiftLightPrimary,
-    onPrimary = SwiftLightOnPrimary,
-    primaryContainer = SwiftLightPrimaryContainer,
-    onPrimaryContainer = SwiftLightOnPrimaryContainer,
-    secondary = SwiftLightSecondary,
-    onSecondary = SwiftLightOnSecondary,
-    secondaryContainer = SwiftLightSecondaryContainer,
-    onSecondaryContainer = SwiftLightOnSecondaryContainer,
-    tertiary = SwiftLightTertiary,
-    onTertiary = SwiftLightOnTertiary,
-    tertiaryContainer = SwiftLightTertiaryContainer,
-    onTertiaryContainer = SwiftLightOnTertiaryContainer,
-    background = SwiftLightBackground,
-    onBackground = SwiftLightOnSurface,
-    surface = SwiftLightSurface,
-    onSurface = SwiftLightOnSurface,
-    surfaceDim = SwiftLightSurfaceDim,
-    surfaceBright = SwiftLightSurfaceBright,
-    surfaceVariant = SwiftLightSurfaceVariant,
-    onSurfaceVariant = SwiftLightOnSurfaceVariant,
-    surfaceContainerLowest = SwiftLightSurfaceLowest,
-    surfaceContainerLow = SwiftLightSurfaceLow,
-    surfaceContainer = SwiftLightSurfaceContainer,
-    surfaceContainerHigh = SwiftLightSurfaceHigh,
-    surfaceContainerHighest = SwiftLightSurfaceHighest,
-    outline = SwiftLightOutline,
-    outlineVariant = SwiftLightOutlineVariant,
-    error = SwiftLightError,
-    onError = Color.White,
-    errorContainer = SwiftLightErrorContainer,
-    onErrorContainer = SwiftLightOnErrorContainer
-)
 
 // --- 2. Revwind (Workspace revwind_design_system.md — Obsidian, Sky Azure & Teal) ---
 private val RevwindDarkColorScheme = darkColorScheme(
@@ -528,99 +360,6 @@ private fun extendedColorsFor(
     style: AppThemeStyle,
     useDark: Boolean
 ): VaultExtendedColors = when (style) {
-    AppThemeStyle.OBSIDIAN_MINT -> if (useDark) {
-        VaultExtendedColors(
-            verified = MintDarkSuccess,
-            onVerified = MintDarkOnSuccess,
-            verifiedContainer = MintDarkSuccessContainer,
-            onVerifiedContainer = MintDarkOnSuccessContainer,
-            warning = MintDarkTertiary,
-            warningContainer = MintDarkTertiaryContainer,
-            onWarningContainer = MintDarkOnTertiaryContainer,
-            danger = MintDarkError,
-            onDanger = MintDarkOnError,
-            dangerContainer = MintDarkErrorContainer,
-            onDangerContainer = MintDarkOnErrorContainer,
-            cloudAccent = MintDarkPrimary,
-            cloudContainer = MintDarkSecondaryContainer,
-            onCloudContainer = MintDarkOnSecondaryContainer,
-            rootAccent = MintDarkPrimary,
-            cardSelected = MintDarkSecondaryContainer,
-            cardBorder = MintDarkOutlineVariant,
-            subtleDivider = MintDarkOutlineVariant,
-            tintApps = MintCatApps,
-            tintMessages = MintCatMessages,
-            tintContacts = MintCatCalls,
-            tintPaths = MintCatFolders,
-            tintWallpaper = MintCatWallpapers,
-            tintWifi = MintCatWifi,
-            tintCloud = MintDarkPrimary,
-            tintAdb = MintDarkPrimary
-        )
-    } else {
-        VaultExtendedColors(
-            verified = SwiftLightSuccess,
-            onVerified = Color.White,
-            verifiedContainer = SwiftLightSuccessContainer,
-            onVerifiedContainer = SwiftLightOnSuccessContainer,
-            warning = MintLightTertiary,
-            warningContainer = MintLightTertiaryContainer,
-            onWarningContainer = MintLightOnTertiaryContainer,
-            danger = MintLightError,
-            onDanger = MintLightOnError,
-            dangerContainer = MintLightErrorContainer,
-            onDangerContainer = MintLightOnErrorContainer,
-            cloudAccent = MintLightPrimary,
-            cloudContainer = MintLightSecondaryContainer,
-            onCloudContainer = MintLightOnSecondaryContainer,
-            rootAccent = MintLightPrimary,
-            cardSelected = MintLightSecondaryContainer,
-            cardBorder = MintLightOutlineVariant,
-            subtleDivider = MintLightOutlineVariant,
-            tintApps = MintCatAppsLight,
-            tintMessages = MintCatMessagesLight,
-            tintContacts = MintCatCallsLight,
-            tintPaths = MintCatFoldersLight,
-            tintWallpaper = MintCatWallpapersLight,
-            tintWifi = MintCatWifiLight,
-            tintCloud = MintLightPrimary,
-            tintAdb = MintLightPrimary
-        )
-    }
-
-    AppThemeStyle.SWIFTVAULT -> if (useDark) {
-        VaultExtendedColors()
-    } else {
-        VaultExtendedColors(
-            verified = SwiftLightSuccess,
-            onVerified = Color.White,
-            verifiedContainer = SwiftLightSuccessContainer,
-            onVerifiedContainer = SwiftLightOnSuccessContainer,
-            warning = SwiftLightWarning,
-            warningContainer = SwiftLightWarningContainer,
-            onWarningContainer = SwiftLightOnWarningContainer,
-            danger = SwiftLightError,
-            onDanger = Color.White,
-            dangerContainer = SwiftLightErrorContainer,
-            onDangerContainer = SwiftLightOnErrorContainer,
-            cloudAccent = SwiftLightTertiary,
-            cloudContainer = SwiftLightTertiaryContainer,
-            onCloudContainer = SwiftLightOnTertiaryContainer,
-            rootAccent = SwiftLightWarning,
-            cardSelected = SwiftLightPrimaryContainer,
-            cardBorder = SwiftLightOutlineVariant,
-            subtleDivider = SwiftLightOutlineVariant,
-            tintApps = SwiftLightPrimary,
-            tintMessages = SwiftLightSuccess,
-            tintContacts = SwiftLightSecondary,
-            tintPaths = SwiftLightWarning,
-            tintWallpaper = SwiftLightTertiary,
-            tintWifi = SwiftLightTertiary,
-            tintCloud = SwiftLightTertiary,
-            tintAdb = SwiftLightWarning
-        )
-    }
-
     AppThemeStyle.REVWIND -> if (useDark) {
         VaultExtendedColors(
             verified = RevDarkSuccess,
@@ -864,8 +603,6 @@ private fun extendedColorsFor(
 }
 
 private fun colorSchemeFor(style: AppThemeStyle, useDark: Boolean): ColorScheme = when (style) {
-    AppThemeStyle.OBSIDIAN_MINT -> if (useDark) MintDarkColorScheme else MintLightColorScheme
-    AppThemeStyle.SWIFTVAULT -> if (useDark) SwiftVaultDarkColorScheme else SwiftVaultLightColorScheme
     AppThemeStyle.REVWIND -> if (useDark) RevwindDarkColorScheme else RevwindLightColorScheme
     AppThemeStyle.CRIMSON -> if (useDark) CrimsonDarkColorScheme else CrimsonLightColorScheme
     AppThemeStyle.SWIFT -> if (useDark) SwiftOrigDarkColorScheme else SwiftOrigLightColorScheme
@@ -884,7 +621,7 @@ val RevShapes = Shapes(
 @Composable
 fun RevBackupTheme(
     themePreference: ThemePreference = ThemePreference.DARK,
-    themeStyle: AppThemeStyle = AppThemeStyle.OBSIDIAN_MINT,
+    themeStyle: AppThemeStyle = AppThemeStyle.REVWIND,
     dynamicColor: Boolean = false,
     amoledBlack: Boolean = false,
     content: @Composable () -> Unit

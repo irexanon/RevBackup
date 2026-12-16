@@ -5,107 +5,8 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
 // ============================================================================
-// 0. Emerald Mint (Stitch Redesign Default — Obsidian & Mint)
-// ============================================================================
-val MintDarkBackground = Color(0xFF0E1513)
-val MintDarkSurface = Color(0xFF0E1513)
-val MintDarkSurfaceDim = Color(0xFF0E1513)
-val MintDarkSurfaceBright = Color(0xFF343B38)
-val MintDarkSurfaceLowest = Color(0xFF090E0C)
-val MintDarkSurfaceLow = Color(0xFF1A2421)
-val MintDarkSurfaceContainer = Color(0xFF202B28)
-val MintDarkSurfaceHigh = Color(0xFF293632)
-val MintDarkSurfaceHighest = Color(0xFF33433E)
-val MintDarkSurfaceVariant = Color(0xFF3C4A46)
-
-val MintDarkOnSurface = Color(0xFFF1F7F5)
-val MintDarkOnSurfaceVariant = Color(0xFFB8C7C1)
-val MintDarkOutline = Color(0xFF85948F)
-val MintDarkOutlineVariant = Color(0xFF4B5E58)
-val MintDarkInverseSurface = Color(0xFFE8EFEC)
-val MintDarkInverseOnSurface = Color(0xFF1E2523)
-val MintDarkInversePrimary = Color(0xFF006B5B)
-
-val MintDarkPrimary = Color(0xFF5CECD0)
-val MintDarkOnPrimary = Color(0xFF00382F)
-val MintDarkPrimaryContainer = Color(0xFF00B49B)
-val MintDarkOnPrimaryContainer = Color(0xFF00241E)
-
-val MintDarkSecondary = Color(0xFF93D3C6)
-val MintDarkOnSecondary = Color(0xFF003731)
-val MintDarkSecondaryContainer = Color(0xFF1E443C)
-val MintDarkOnSecondaryContainer = Color(0xFF9DF7E5)
-
-val MintDarkTertiary = Color(0xFFF0D21A)
-val MintDarkOnTertiary = Color(0xFF2E2600)
-val MintDarkTertiaryContainer = Color(0xFF3A2F0A)
-val MintDarkOnTertiaryContainer = Color(0xFFF5C842)
-
-val MintDarkError = Color(0xFFFFB4AB)
-val MintDarkOnError = Color(0xFF690005)
-val MintDarkErrorContainer = Color(0xFF3B1D1F)
-val MintDarkOnErrorContainer = Color(0xFFFF8A80)
-
-val MintDarkSuccess = Color(0xFF4ADE80)
-val MintDarkOnSuccess = Color(0xFF052E16)
-val MintDarkSuccessContainer = Color(0xFF14532D)
-val MintDarkOnSuccessContainer = Color(0xFFBBF7D0)
-
-val MintLightBackground = Color(0xFFF4FBF7)
-val MintLightSurface = Color(0xFFF4FBF7)
-val MintLightSurfaceDim = Color(0xFFD5DCD8)
-val MintLightSurfaceBright = Color(0xFFF4FBF7)
-val MintLightSurfaceLowest = Color(0xFFFFFFFF)
-val MintLightSurfaceLow = Color(0xFFEEF5F1)
-val MintLightSurfaceContainer = Color(0xFFE9EFEC)
-val MintLightSurfaceHigh = Color(0xFFE3EAE6)
-val MintLightSurfaceHighest = Color(0xFFDDE4E0)
-val MintLightSurfaceVariant = Color(0xFFD7E6E0)
-
-val MintLightOnSurface = Color(0xFF161D1B)
-val MintLightOnSurfaceVariant = Color(0xFF3C4A46)
-val MintLightOutline = Color(0xFF6C7A76)
-val MintLightOutlineVariant = Color(0xFFBBCAC4)
-val MintLightInverseSurface = Color(0xFF2B3230)
-val MintLightInverseOnSurface = Color(0xFFECF2EF)
-val MintLightInversePrimary = Color(0xFF4FDCC1)
-
-val MintLightPrimary = Color(0xFF006B5B)
-val MintLightOnPrimary = Color(0xFFFFFFFF)
-val MintLightPrimaryContainer = Color(0xFF00B49B)
-val MintLightOnPrimaryContainer = Color(0xFF003F35)
-
-val MintLightSecondary = Color(0xFF27685F)
-val MintLightOnSecondary = Color(0xFFFFFFFF)
-val MintLightSecondaryContainer = Color(0xFFAEEFE2)
-val MintLightOnSecondaryContainer = Color(0xFF2E6F65)
-
-val MintLightTertiary = Color(0xFF6D5E00)
-val MintLightOnTertiary = Color(0xFFFFFFFF)
-val MintLightTertiaryContainer = Color(0xFFB89F00)
-val MintLightOnTertiaryContainer = Color(0xFF403600)
-
-val MintLightError = Color(0xFFBA1A1A)
-val MintLightOnError = Color(0xFFFFFFFF)
-val MintLightErrorContainer = Color(0xFFFFDAD6)
-val MintLightOnErrorContainer = Color(0xFF93000A)
-
-val MintCatApps = Color(0xFF38BDF8)
-val MintCatMessages = Color(0xFF4ADE80)
-val MintCatCalls = Color(0xFFFB923C)
-val MintCatFolders = Color(0xFFF87171)
-val MintCatWallpapers = Color(0xFFFACC15)
-val MintCatWifi = Color(0xFFC084FC)
-
-val MintCatAppsLight = Color(0xFF0284C7)
-val MintCatMessagesLight = Color(0xFF15803D)
-val MintCatCallsLight = Color(0xFFEA580C)
-val MintCatFoldersLight = Color(0xFFDC2626)
-val MintCatWallpapersLight = Color(0xFFCA8A04)
-val MintCatWifiLight = Color(0xFF7C3AED)
-
-// ============================================================================
-// 1. SwiftVault / Material 3 Expressive Palette (Slate-Navy Tonal Layering)
+// 1. Shared Slate-Navy Palette (success/warning/error fallback tokens reused
+//    by Revwind & Crimson themes; the standalone "SwiftVault" theme was removed)
 // ============================================================================
 val SwiftDarkBackground = Color(0xFF0F1117)
 val SwiftDarkSurface = Color(0xFF0F1117)
@@ -259,12 +160,12 @@ val RevLightOnSurfaceVariant = Color(0xFF44474F)
 val RevLightOutline = Color(0xFF74777F)
 val RevLightOutlineVariant = Color(0xFFC4C7D0)
 
-val RevLightPrimary = Color(0xFF0284C7)
+val RevLightPrimary = Color(0xFF027CBB) // M3 AA fix: darkened from #0284C7 (was 4.10:1 vs white, now 4.56:1)
 val RevLightOnPrimary = Color(0xFFFFFFFF)
 val RevLightPrimaryContainer = Color(0xFFE0F2FE)
 val RevLightOnPrimaryContainer = Color(0xFF0C4A6E)
 
-val RevLightSecondary = Color(0xFF0D9488)
+val RevLightSecondary = Color(0xFF0C857A) // M3 AA fix: darkened from #0D9488 (was 3.74:1 vs white, now 4.51:1)
 val RevLightOnSecondary = Color(0xFFFFFFFF)
 val RevLightSecondaryContainer = Color(0xFFCCFBF1)
 val RevLightOnSecondaryContainer = Color(0xFF134E4A)
