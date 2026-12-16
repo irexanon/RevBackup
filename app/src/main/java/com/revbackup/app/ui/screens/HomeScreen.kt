@@ -877,6 +877,7 @@ fun HomeScreen(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .height(42.dp)
+                                            .minimumInteractiveComponentSize()
                                             .testTag("home_restore_button")
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
@@ -1345,6 +1346,7 @@ private fun HomeQuickCategorySection(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(42.dp)
+                                .minimumInteractiveComponentSize()
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Text(

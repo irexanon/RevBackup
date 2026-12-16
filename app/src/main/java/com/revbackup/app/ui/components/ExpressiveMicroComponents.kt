@@ -525,6 +525,7 @@ fun ConnectedSplitButtons(
                 .defaultMinSize(minHeight = buttonHeight)
                 .height(buttonHeight)
                 .scale(leftScale)
+                .minimumInteractiveComponentSize()
                 .then(if (leftTag.isNotBlank()) Modifier.testTag(leftTag) else Modifier)
         ) {
             Row(
@@ -563,6 +564,7 @@ fun ConnectedSplitButtons(
                 .defaultMinSize(minHeight = buttonHeight)
                 .height(buttonHeight)
                 .scale(rightScale)
+                .minimumInteractiveComponentSize()
                 .then(if (rightTag.isNotBlank()) Modifier.testTag(rightTag) else Modifier)
         ) {
             Row(
