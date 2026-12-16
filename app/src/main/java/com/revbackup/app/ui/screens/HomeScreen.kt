@@ -239,11 +239,12 @@ fun HomeScreen(
                         animationSpec = RevMotion.defaultEffects(),
                         label = "home_operation_accent"
                     )
-                    Surface(
+                    OutlinedCard(
                         onClick = onInspectProgress,
-                        shape = RoundedCornerShape(24.dp),
-                        color = cs.surfaceContainer,
+                        shape = MaterialTheme.shapes.extraLarge,
+                        colors = CardDefaults.outlinedCardColors(containerColor = cs.surfaceContainer),
                         border = BorderStroke(1.dp, accent.copy(alpha = 0.65f)),
+                        elevation = CardDefaults.outlinedCardElevation(),
                         modifier = Modifier
                             .animateItem()
                             .fillMaxWidth()
@@ -345,10 +346,13 @@ fun HomeScreen(
                         modifier = Modifier.padding(horizontal = 4.dp)
                     )
 
-                    Surface(
-                        shape = RoundedCornerShape(24.dp),
-                        color = cs.secondaryContainer,
-                        contentColor = cs.onSecondaryContainer,
+                    Card(
+                        shape = MaterialTheme.shapes.extraLarge,
+                        colors = CardDefaults.cardColors(
+                            containerColor = cs.secondaryContainer,
+                            contentColor = cs.onSecondaryContainer
+                        ),
+                        elevation = CardDefaults.cardElevation(),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
