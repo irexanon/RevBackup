@@ -155,6 +155,13 @@ class RevPrivilegedAppEngine(
         val encryptData = request.encryptData && effectivePass.isNotBlank()
 
         var skipDataForLimit = false
+        var preMeasuredCeBytes = -1L
+        var preMeasuredDeBytes = -1L
+        val abundantVaultSpace = runCatching {
+            android.os.StatFs(store.backupsRoot.absolutePath).availableBytes >= 4L * 1024L * 1024L * 1024L
+        }.getOrDefault(false)
+        val needStrictSpaceEstimate = !cfg.skipSpaceChecks && cfg.spacePreflight && !abundantVaultSpace
+
         if (backend == RevDaemonClient.Backend.ROOT &&
             (BackupItemType.DATA in request.items || BackupItemType.DATA_DE in request.items)
         ) {
@@ -162,9 +169,9 @@ class RevPrivilegedAppEngine(
             if (maxSizeMb > 0 || dataLimitMb > 0) {
                 val cePath = if (BackupItemType.DATA in request.items) "/data/user/${request.userId}/${app.packageName}" else ""
                 val dePath = if (BackupItemType.DATA_DE in request.items) "/data/user_de/${request.userId}/${app.packageName}" else ""
-                val dataBytes =
-                    (if (cePath.isNotBlank()) RevDaemonClient.measurePathBytes(context, backend, cePath) else 0L) +
-                        (if (dePath.isNotBlank()) RevDaemonClient.measurePathBytes(context, backend, dePath) else 0L)
+                preMeasuredCeBytes = if (cePath.isNotBlank()) RevDaemonClient.measurePathBytes(context, backend, cePath) else 0L
+                preMeasuredDeBytes = if (dePath.isNotBlank()) RevDaemonClient.measurePathBytes(context, backend, dePath) else 0L
+                val dataBytes = preMeasuredCeBytes + preMeasuredDeBytes
                 val estBytes = app.apkSizeBytes + dataBytes
                 if (maxSizeMb > 0 && estBytes > maxSizeMb.toLong() * 1024L * 1024L) {
                     return@withContext Result.failure(
@@ -318,8 +325,18 @@ class RevPrivilegedAppEngine(
                 val cePath = if (BackupItemType.DATA in request.items) "/data/user/${request.userId}/${app.packageName}" else ""
                 val dePath = if (BackupItemType.DATA_DE in request.items) "/data/user_de/${request.userId}/${app.packageName}" else ""
 
-                val ceBytesEst = if (cePath.isNotBlank()) RevDaemonClient.measurePathBytes(context, backend, cePath) else 0L
-                val deBytesEst = if (dePath.isNotBlank()) RevDaemonClient.measurePathBytes(context, backend, dePath) else 0L
+                val ceBytesEst = when {
+                    cePath.isBlank() -> 0L
+                    preMeasuredCeBytes >= 0L -> preMeasuredCeBytes
+                    needStrictSpaceEstimate -> RevDaemonClient.measurePathBytes(context, backend, cePath)
+                    else -> 0L
+                }
+                val deBytesEst = when {
+                    dePath.isBlank() -> 0L
+                    preMeasuredDeBytes >= 0L -> preMeasuredDeBytes
+                    needStrictSpaceEstimate -> RevDaemonClient.measurePathBytes(context, backend, dePath)
+                    else -> 0L
+                }
 
                 when (request.mode) {
                     BackupMode.SNAPSHOT -> {
@@ -689,7 +706,9 @@ class RevPrivilegedAppEngine(
                         isRooted = (backend == RevDaemonClient.Backend.ROOT)
                     )
                     val partLimitMb = partLimits.limitMbForPart(itemType.apiKey)
-                    val estExtBytes = RevDaemonClient.measurePathBytes(context, backend, resolvedSubDir)
+                    val estExtBytes = if (partLimitMb > 0 || needStrictSpaceEstimate) {
+                        RevDaemonClient.measurePathBytes(context, backend, resolvedSubDir)
+                    } else 0L
                     if (partLimitMb > 0 && estExtBytes > partLimitMb.toLong() * 1024L * 1024L) {
                         recordPart(
                             UnifiedBackupPart(
@@ -769,6 +788,58 @@ class RevPrivilegedAppEngine(
                             )
                         )
                     }
+                }
+            }
+
+            // Capture ART Dex Profiles (/data/misc/profiles/cur/<userId>/<pkg> & ref/<pkg>) for zero-JIT fast launch
+            if (BackupItemType.PROFILES in request.items &&
+                backend == RevDaemonClient.Backend.ROOT &&
+                BackupItemType.PROFILES.apiKey !in existingTypes
+            ) {
+                val t0 = System.currentTimeMillis()
+                val profExt = RevArchiveEngine.archiveExtensionForCodec(request.compression.apiKey, encryptData)
+                val profArchiveName = "profiles.$profExt"
+                val profArchiveFile = File(backupDir, profArchiveName)
+                val profRes = RevDaemonClient.backupArtProfiles(
+                    context = context,
+                    backend = backend,
+                    packageName = app.packageName,
+                    userId = request.userId,
+                    outArchivePath = profArchiveFile.absolutePath,
+                    passphrase = if (encryptData) effectivePass else ""
+                )
+                val dt = System.currentTimeMillis() - t0
+                val profSize = profRes.optLong("archiveSize", -1L).let {
+                    if (it > 0L) it else if (profArchiveFile.exists()) profArchiveFile.length() else 0L
+                }
+                if (profRes.optBoolean("ok", false) && profSize > 0L) {
+                    totalSize += profSize
+                    val profSha = profRes.optString("sha256", "").ifBlank {
+                        if (profArchiveFile.exists()) sha256OfFile(profArchiveFile) else ""
+                    }
+                    recordPart(
+                        UnifiedBackupPart(
+                            partId = BackupItemType.PROFILES.apiKey,
+                            archiveFile = profArchiveName,
+                            sha256 = profSha,
+                            sizeBytes = profSize,
+                            status = PartStatus.SUCCESS,
+                            durationMs = dt,
+                            sourcePath = "/data/misc/profiles/cur/${request.userId}/${app.packageName}"
+                        )
+                    )
+                } else {
+                    runCatching { profArchiveFile.delete() }
+                    val isEmptyProf = profRes.optBoolean("empty", false) || profRes.optString("code") == "ERR_EMPTY"
+                    recordPart(
+                        UnifiedBackupPart(
+                            partId = BackupItemType.PROFILES.apiKey,
+                            status = if (isEmptyProf) PartStatus.SKIPPED else PartStatus.FAILED,
+                            errorCode = profRes.optString("code", "ERR_PROFILES"),
+                            errorMessage = profRes.optString("message", if (isEmptyProf) "No ART profile generated yet" else "ART profile backup failed"),
+                            durationMs = dt
+                        )
+                    )
                 }
             }
 
@@ -1317,7 +1388,7 @@ class RevPrivilegedAppEngine(
                 val daemonKind = io.optString("daemon", when {
                     io.optString("snapshot_id").isNotBlank() -> "revcore-snapshot"
                     io.optString("mirror_dir").isNotBlank() -> "revcore-mirror"
-                    type in setOf("data", "data_de", "external", "obb", "media") -> "revcore"
+                    type in setOf("data", "data_de", "external", "obb", "media", "profiles") -> "revcore"
                     else -> ""
                 })
 
@@ -1573,6 +1644,42 @@ class RevPrivilegedAppEngine(
                                 extraSummary.add(type)
                                 timingSpans[type] = dt
                                 partOutcomes.add(PartOutcome(type, type.uppercase(), PartOutcomeStatus.SUCCESS, bytesOut, dt))
+                            } else if (type == "profiles" && backend == RevDaemonClient.Backend.ROOT) {
+                                if (currentUid <= 0) {
+                                    error("ERR_UID_NOT_FOUND: Cannot resolve current UID for $pkg")
+                                }
+                                val passForProf = if (RevVaultCrypto.isEncryptedContainer(arcFile)) {
+                                    RevPasswordKeyring.resolveWorkingPassphrase(arcFile, candidatePasswords)?.first ?: effectivePass
+                                } else ""
+                                val daemonProfArcPath = RevPathResolver.resolvePrivilegedPath(
+                                    rawPath = arcFile.absolutePath,
+                                    userId = userId,
+                                    isRooted = true
+                                )
+                                val res = RevDaemonClient.restoreArtProfiles(
+                                    context = context,
+                                    backend = backend,
+                                    packageName = pkg,
+                                    userId = userId,
+                                    targetUid = currentUid,
+                                    archivePath = daemonProfArcPath,
+                                    passphrase = passForProf
+                                )
+                                val dt = System.currentTimeMillis() - partStart
+                                if (!res.optBoolean("ok", false)) {
+                                    error(res.optString("message", "ART profile restore failed"))
+                                }
+                                extraSummary.add("ART profiles")
+                                timingSpans["profiles"] = dt
+                                partOutcomes.add(
+                                    PartOutcome(
+                                        partId = "profiles",
+                                        label = BackupItemType.PROFILES.label,
+                                        status = PartOutcomeStatus.SUCCESS,
+                                        bytesProcessed = res.optLong("bytes", arcFile.length()),
+                                        durationMs = dt
+                                    )
+                                )
                             }
                         }
                     }

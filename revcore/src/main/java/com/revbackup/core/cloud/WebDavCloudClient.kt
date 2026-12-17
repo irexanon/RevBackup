@@ -259,8 +259,33 @@ class WebDavCloudClient(private val context: Context) {
             val mfFile = File(localInstDir, "manifest.json")
             downloadUrlToFile(manifestUrl, auth, mfFile)
             val mf = JSONObject(mfFile.readText())
-            val archiveName = mf.optString("archive_file", "apk.zip")
-            downloadUrlToFile("$instUrl/$archiveName", auth, File(localInstDir, archiveName))
+
+            // Collect all archive parts referenced in manifest (UnifiedManifest parts[] + legacy archive_file)
+            val filesToFetch = linkedSetOf<String>()
+            val legacyArchive = mf.optString("archive_file", "").trim()
+            if (legacyArchive.isNotBlank()) filesToFetch.add(legacyArchive)
+            val partsArr = mf.optJSONArray("parts")
+            if (partsArr != null) {
+                for (i in 0 until partsArr.length()) {
+                    val pObj = partsArr.optJSONObject(i) ?: continue
+                    val arch = pObj.optString("archive_file", pObj.optString("archiveFile", "")).trim()
+                    if (arch.isNotBlank() && !arch.contains('/') && !arch.contains("..")) {
+                        filesToFetch.add(arch)
+                    }
+                }
+            }
+            if (filesToFetch.isEmpty()) {
+                filesToFetch.add("apk.zip")
+            }
+            for (fileName in filesToFetch) {
+                downloadUrlToFile("$instUrl/$fileName", auth, File(localInstDir, fileName))
+            }
+            // Pull optional sealed metadata & cached icon if present on remote
+            for (optionalName in listOf(".manifest.rvb2", "icon.png")) {
+                runCatching {
+                    downloadUrlToFile("$instUrl/$optionalName", auth, File(localInstDir, optionalName))
+                }
+            }
             localInstDir
         }
     }
@@ -281,19 +306,13 @@ class WebDavCloudClient(private val context: Context) {
         }.getOrDefault(false)
     }
 
-    private fun downloadUrlToFile(urlStr: String, auth: String?, outFile: File) {
-        val conn = openConn(urlStr, "GET", auth, timeoutMs = 45000)
-        val code = conn.responseCode
-        if (code !in 200..299) {
-            conn.disconnect()
-            error("HTTP $code downloading $urlStr")
-        }
-        BufferedInputStream(conn.inputStream).use { input ->
-            BufferedOutputStream(FileOutputStream(outFile)).use { output ->
-                input.copyTo(output, 64 * 1024)
-            }
-        }
-        conn.disconnect()
+    private suspend fun downloadUrlToFile(urlStr: String, auth: String?, outFile: File) {
+        SegmentedCloudDownloader.downloadToFile(
+            urlStr = urlStr,
+            outFile = outFile,
+            authHeader = auth,
+            timeoutMs = 45_000
+        )
     }
 
     private fun ensureRemoteDir(dirUrl: String, auth: String?) {

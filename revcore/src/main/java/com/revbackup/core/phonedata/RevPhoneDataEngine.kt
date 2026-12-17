@@ -11,6 +11,7 @@ import android.provider.ContactsContract
 import android.provider.Telephony
 import androidx.core.content.ContextCompat
 import com.revbackup.core.crypto.RevPasswordKeyring
+import com.revbackup.core.daemon.RevDaemonClient
 import com.revbackup.core.engine.RevVaultStore
 import com.revbackup.core.model.CallLogPreviewItem
 import com.revbackup.core.model.MessagePreviewItem
@@ -56,11 +57,28 @@ class RevPhoneDataEngine(
         ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
 
     /**
-     * Root users: lift Android's "restricted settings" block for this app and grant the runtime
-     * permissions needed for the selected categories (sideloaded apps cannot get READ_SMS /
-     * READ_CALL_LOG otherwise). Best-effort; failures are ignored and the normal prompt still works.
+     * Privileged (Root / Shizuku) users: lift Android 13–15 Enhanced Confirmation Mode
+     * (`ACCESS_RESTRICTED_SETTINGS` / op 119), grant SMS/CallLog/Contacts/Calendar runtime
+     * permissions, and enable `WRITE_SMS` AppOp so telephony backup & restore work without prompts.
      */
-    private suspend fun grantViaRootIfPossible(categories: Collection<String>, write: Boolean = false) {
+    private suspend fun grantViaRootIfPossible(categories: Collection<String>, write: Boolean = false): Boolean {
+        val pkg = context.packageName
+        var smsAllowlisted = false
+        if ("messages" in categories || "call_logs" in categories) {
+            smsAllowlisted = runCatching {
+                RevDaemonClient.ensureSmsPermissionAllowlisted(context, RevDaemonClient.Backend.ROOT, pkg, 0)
+            }.getOrDefault(false)
+            if (!smsAllowlisted) {
+                smsAllowlisted = runCatching {
+                    if (rikka.shizuku.Shizuku.pingBinder() &&
+                        rikka.shizuku.Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+                    ) {
+                        RevDaemonClient.ensureSmsPermissionAllowlisted(context, RevDaemonClient.Backend.SHIZUKU, pkg, 0)
+                    } else false
+                }.getOrDefault(false)
+            }
+        }
+
         val perms = LinkedHashSet<String>()
         for (c in categories) when (c) {
             "messages" -> { perms += "android.permission.READ_SMS"; if (write) perms += "android.permission.SEND_SMS" }
@@ -68,18 +86,31 @@ class RevPhoneDataEngine(
             "contacts" -> { perms += "android.permission.READ_CONTACTS"; if (write) perms += "android.permission.WRITE_CONTACTS" }
             "calendar" -> { perms += "android.permission.READ_CALENDAR"; if (write) perms += "android.permission.WRITE_CALENDAR" }
         }
-        if (perms.isEmpty()) return
-        val pkg = context.packageName
         val missing = perms.filter { !hasPerm(it) }
-        if (missing.isEmpty()) return
-        runCatching {
-            val cmd = buildString {
-                append("cmd appops set $pkg ACCESS_RESTRICTED_SETTINGS allow; ")
-                missing.forEach { append("pm grant $pkg $it; ") }
-                append("true")
+        if (missing.isNotEmpty()) {
+            var allGrantedViaDaemon = true
+            for (perm in missing) {
+                val ok = runCatching {
+                    RevDaemonClient.grantPermission(context, RevDaemonClient.Backend.ROOT, pkg, perm) == 0
+                }.getOrDefault(false)
+                if (!ok) allGrantedViaDaemon = false
             }
-            com.revbackup.core.privilege.RootShell.execRoot(cmd)
+            if (!allGrantedViaDaemon) {
+                runCatching {
+                    val cmd = buildString {
+                        append("cmd appops set $pkg ACCESS_RESTRICTED_SETTINGS allow; ")
+                        if (write && "messages" in categories) {
+                            append("appops set $pkg WRITE_SMS allow; ")
+                        }
+                        missing.forEach { append("pm grant $pkg $it; ") }
+                        append("true")
+                    }
+                    val rootRes = com.revbackup.core.privilege.RootShell.execRoot(cmd)
+                    if (rootRes.ok && write && "messages" in categories) smsAllowlisted = true
+                }
+            }
         }
+        return smsAllowlisted
     }
 
     suspend fun listSpecialBackupsLocal(): List<SpecialBackupRecord> =
@@ -477,7 +508,13 @@ class RevPhoneDataEngine(
         isRooted: Boolean = false
     ): Result<SpecialRestoreOutcome> = withContext(Dispatchers.IO) {
         runCatching {
-            if (isRooted) grantViaRootIfPossible(categories, write = true)
+            val smsWriteAllowlisted = if (isRooted || runCatching {
+                    rikka.shizuku.Shizuku.pingBinder() &&
+                        rikka.shizuku.Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+                }.getOrDefault(false)
+            ) {
+                grantViaRootIfPossible(categories, write = true)
+            } else false
             val dir = File(ref)
             val mf = unified.inspectBackupWithStoredKeys(dir, BackupKind.PHONE_DATA, passphrase)
                 ?: error("ERR_BAD_REF: Special backup manifest missing")
@@ -610,11 +647,17 @@ class RevPhoneDataEngine(
                             } ?: JSONArray()
                             val count = smsArr.length() + mmsArr.length()
 
-                            if (isDefaultSmsApp()) {
-                                val (smsAdded, smsSkipped) = messagingStore.importSmsMessages(smsArr)
-                                val (mmsAdded, mmsSkipped) = messagingStore.importMmsMessages(mmsArr, stageDir)
-                                val mmsNote = if (mmsAdded > 0 || mmsSkipped > 0) ", $mmsAdded MMS ($mmsSkipped skipped)" else ""
-                                summary.add("$smsAdded SMS restored ($smsSkipped duplicates skipped)$mmsNote — restore your default messaging app now")
+                            val defaultRole = isDefaultSmsApp()
+                            if (defaultRole || smsWriteAllowlisted) {
+                                try {
+                                    val (smsAdded, smsSkipped) = messagingStore.importSmsMessages(smsArr)
+                                    val (mmsAdded, mmsSkipped) = messagingStore.importMmsMessages(mmsArr, stageDir)
+                                    val mmsNote = if (mmsAdded > 0 || mmsSkipped > 0) ", $mmsAdded MMS ($mmsSkipped skipped)" else ""
+                                    val roleSuffix = if (defaultRole) " — restore your default messaging app now" else ""
+                                    summary.add("$smsAdded SMS restored ($smsSkipped duplicates skipped)$mmsNote$roleSuffix")
+                                } catch (_: SecurityException) {
+                                    error("ERR_DEFAULT_SMS_ROLE: $count message(s) verified, but Android requires setting RevBackup temporarily as Default SMS app to write inbox")
+                                }
                             } else {
                                 error("ERR_DEFAULT_SMS_ROLE: $count message(s) verified, but Android requires setting RevBackup temporarily as Default SMS app to write inbox")
                             }

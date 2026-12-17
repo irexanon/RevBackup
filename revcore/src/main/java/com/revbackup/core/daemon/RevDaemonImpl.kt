@@ -1,6 +1,7 @@
 package com.revbackup.core.daemon
 
 import android.os.Binder
+import android.os.ParcelFileDescriptor
 import android.os.Process
 import com.revbackup.core.archive.RevArchiveEngine
 import com.revbackup.core.archive.RevPosixFs
@@ -74,6 +75,7 @@ class RevDaemonImpl(
     override fun forceStop(packageName: String): Int {
         enforceCallerAuthorized()
         if (!RevSecurityGuards.isValidPackageName(packageName)) return -1
+        if (RevDaemonBinderFastOps.forceStopPackageFast(packageName, 0)) return 0
         return RevDaemonSystemOps.runFixedProcess(listOf("am", "force-stop", packageName), 10).first
     }
 
@@ -581,6 +583,7 @@ class RevDaemonImpl(
         enforceCallerAuthorized()
         if (!RevSecurityGuards.isValidPackageName(packageName)) return -1
         if (!permission.matches(Regex("^[A-Za-z0-9_.]+$"))) return -1
+        if (RevDaemonBinderFastOps.grantRuntimePermissionFast(packageName, permission, 0)) return 0
         return RevDaemonSystemOps.runFixedProcess(listOf("pm", "grant", packageName, permission), 8).first
     }
 
@@ -588,6 +591,7 @@ class RevDaemonImpl(
         enforceCallerAuthorized()
         if (!RevSecurityGuards.isValidPackageName(packageName)) return -1
         if (!permission.matches(Regex("^[A-Za-z0-9_.]+$"))) return -1
+        if (RevDaemonBinderFastOps.revokeRuntimePermissionFast(packageName, permission, 0)) return 0
         return RevDaemonSystemOps.runFixedProcess(listOf("pm", "revoke", packageName, permission), 8).first
     }
 
@@ -596,6 +600,7 @@ class RevDaemonImpl(
         if (!RevSecurityGuards.isValidPackageName(packageName)) return -1
         if (!op.matches(Regex("^[A-Za-z0-9_:]+$"))) return -1
         if (mode !in setOf("allow", "ignore", "deny", "default", "foreground")) return -1
+        if (RevDaemonBinderFastOps.setAppOpModeFast(packageName, op, mode, 0)) return 0
         return RevDaemonSystemOps.runFixedProcess(listOf("appops", "set", packageName, op, mode), 8).first
     }
 
@@ -849,6 +854,281 @@ class RevDaemonImpl(
     override fun setNotificationBubblePreference(packageName: String, userId: Int, bubblePref: Int): Boolean {
         enforceCallerAuthorized()
         return RevDaemonSystemOps.setNotificationBubblePreference(packageName, userId, bubblePref)
+    }
+
+    override fun openFileDescriptor(path: String, mode: String): ParcelFileDescriptor? {
+        enforceCallerAuthorized()
+        val resolved = resolveBypassPath(path)
+        val cleanMode = mode.trim().lowercase()
+        val pfdMode = when (cleanMode) {
+            "r" -> {
+                if (!RevSecurityGuards.isAllowedReadPath(resolved)) return null
+                ParcelFileDescriptor.MODE_READ_ONLY
+            }
+            "w", "wt" -> {
+                if (!RevSecurityGuards.isAllowedWritePath(resolved)) return null
+                File(resolved).parentFile?.mkdirs()
+                ParcelFileDescriptor.MODE_WRITE_ONLY or
+                    ParcelFileDescriptor.MODE_CREATE or
+                    ParcelFileDescriptor.MODE_TRUNCATE
+            }
+            "wa" -> {
+                if (!RevSecurityGuards.isAllowedWritePath(resolved)) return null
+                File(resolved).parentFile?.mkdirs()
+                ParcelFileDescriptor.MODE_WRITE_ONLY or
+                    ParcelFileDescriptor.MODE_CREATE or
+                    ParcelFileDescriptor.MODE_APPEND
+            }
+            "rw" -> {
+                if (!RevSecurityGuards.isAllowedReadPath(resolved) || !RevSecurityGuards.isAllowedWritePath(resolved)) {
+                    return null
+                }
+                File(resolved).parentFile?.mkdirs()
+                ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_CREATE
+            }
+            else -> return null
+        }
+        return runCatching { ParcelFileDescriptor.open(File(resolved), pfdMode) }.getOrNull()
+    }
+
+    override fun packArchiveToFd(
+        requestJson: String,
+        outFd: ParcelFileDescriptor?,
+        callback: IRevProgressCallback?
+    ): String {
+        enforceCallerAuthorized()
+        if (outFd == null) return errorJson("ERR_INVALID_FD", "Missing output ParcelFileDescriptor")
+        return runCatching {
+            val req = JSONObject(requestJson)
+            val passphrase = req.optString("passphrase", "")
+            val zstdLevel = req.optInt("zstdLevel", 3)
+            val srcArray = req.optJSONArray("sources") ?: JSONArray()
+            val sources = mutableListOf<RevArchiveEngine.TreeSource>()
+            for (i in 0 until srcArray.length()) {
+                val item = srcArray.getJSONObject(i)
+                val resolvedRoot = resolveBypassPath(item.getString("rootDir"))
+                if (!RevSecurityGuards.isAllowedReadPath(resolvedRoot)) {
+                    outFd.close()
+                    return errorJson("ERR_PATH_REJECTED", "Source path outside allowed read boundaries")
+                }
+                val dir = File(resolvedRoot)
+                if (!dir.exists() || !dir.isDirectory) continue
+                val incArr = item.optJSONArray("includeGlobs")
+                val excArr = item.optJSONArray("excludeGlobs")
+                val inc = buildList {
+                    if (incArr != null) for (j in 0 until incArr.length()) add(incArr.getString(j))
+                }
+                val exc = buildList {
+                    if (excArr != null) for (j in 0 until excArr.length()) add(excArr.getString(j))
+                }
+                val isAppData = item.optBoolean(
+                    "isAppData",
+                    resolvedRoot.startsWith("/data/user/") ||
+                        resolvedRoot.startsWith("/data/user_de/") ||
+                        resolvedRoot.startsWith("/data/data/")
+                )
+                sources.add(
+                    RevArchiveEngine.TreeSource(
+                        rootDir = dir,
+                        archivePrefix = item.optString("archivePrefix", ""),
+                        excludeCache = item.optBoolean("excludeCache", true),
+                        includeGlobs = inc,
+                        excludeGlobs = exc,
+                        isAppData = isAppData
+                    )
+                )
+            }
+            if (sources.isEmpty()) {
+                outFd.close()
+                return JSONObject().put("ok", false).put("empty", true).put("code", "ERR_NOT_FOUND").toString()
+            }
+            val stats = ParcelFileDescriptor.AutoCloseOutputStream(outFd).use { rawOut ->
+                RevArchiveEngine.packTreesToStream(
+                    sources = sources,
+                    rawOutputStream = rawOut,
+                    passphrase = passphrase,
+                    zstdLevel = zstdLevel,
+                    onProgress = { pct, item, done, total ->
+                        runCatching { callback?.onProgress(pct, "packing-fd", item, done, total) }
+                    }
+                )
+            }
+            JSONObject()
+                .put("ok", true)
+                .put("empty", stats.entriesProcessed == 0)
+                .put("entries", stats.entriesProcessed)
+                .put("bytes", stats.bytesProcessed)
+                .put("encrypted", stats.encrypted)
+                .put("sha256", stats.archiveSha256)
+                .put("skippedSpecial", stats.skippedSpecial)
+                .put("warnings", JSONArray(stats.warnings))
+                .toString()
+        }.getOrElse { err ->
+            runCatching { outFd.close() }
+            errorJson("ERR_PACK_FD", err.message ?: "FD archive pack failed")
+        }
+    }
+
+    override fun unpackArchiveFromFd(
+        inFd: ParcelFileDescriptor?,
+        requestJson: String,
+        callback: IRevProgressCallback?
+    ): String {
+        enforceCallerAuthorized()
+        if (inFd == null) return errorJson("ERR_INVALID_FD", "Missing input ParcelFileDescriptor")
+        return runCatching {
+            val req = JSONObject(requestJson)
+            val passphrase = req.optString("passphrase", "")
+            val cleanRestore = req.optBoolean("cleanRestore", false)
+            val skipExisting = req.optBoolean("skipExisting", false)
+            val dstArray = req.optJSONArray("targets") ?: JSONArray()
+            val targets = mutableListOf<RevArchiveEngine.RestoreTarget>()
+            for (i in 0 until dstArray.length()) {
+                val item = dstArray.getJSONObject(i)
+                val resolvedTarget = resolveBypassPath(item.getString("targetDir"))
+                if (!RevSecurityGuards.isAllowedWritePath(resolvedTarget)) {
+                    inFd.close()
+                    return errorJson("ERR_PATH_REJECTED", "Target path outside allowed write boundaries")
+                }
+                val isPrivate = resolvedTarget.startsWith("/data/user/") ||
+                    resolvedTarget.startsWith("/data/user_de/") ||
+                    resolvedTarget.startsWith("/data/data/")
+                targets.add(
+                    RevArchiveEngine.RestoreTarget(
+                        archivePrefix = item.optString("archivePrefix", ""),
+                        targetDir = File(resolvedTarget),
+                        targetUid = item.optInt("targetUid", -1),
+                        targetGid = item.optInt("targetGid", -1),
+                        cacheGid = item.optInt("cacheGid", -1),
+                        restoreSelinux = item.optBoolean("restoreSelinux", isPrivate),
+                        requireExplicitOwnership = item.optBoolean("requireExplicitOwnership", isPrivate)
+                    )
+                )
+            }
+            if (targets.isEmpty()) {
+                inFd.close()
+                return errorJson("ERR_INVALID_TARGET", "No restore targets specified")
+            }
+            val stats = ParcelFileDescriptor.AutoCloseInputStream(inFd).use { rawIn ->
+                RevArchiveEngine.unpackStreamToTargets(
+                    rawInputStream = rawIn,
+                    targets = targets,
+                    passphrase = passphrase,
+                    cleanRestore = cleanRestore,
+                    skipExisting = skipExisting,
+                    onProgress = { pct, item, done, total ->
+                        runCatching { callback?.onProgress(pct, "unpacking-fd", item, done, total) }
+                    }
+                )
+            }
+            JSONObject()
+                .put("ok", true)
+                .put("entries", stats.entriesProcessed)
+                .put("bytes", stats.bytesProcessed)
+                .put("skippedSpecial", stats.skippedSpecial)
+                .put("warnings", JSONArray(stats.warnings))
+                .toString()
+        }.getOrElse { err ->
+            runCatching { inFd.close() }
+            val msg = err.message ?: "FD archive unpack failed"
+            val code = when {
+                msg.contains("ERR_UID_NOT_FOUND") -> "ERR_UID_NOT_FOUND"
+                msg.contains("ERR_WRONG_PASSWORD") -> "ERR_WRONG_PASSWORD"
+                else -> "ERR_UNPACK_FD"
+            }
+            errorJson(code, msg)
+        }
+    }
+
+    override fun listArchiveEntriesPage(
+        archivePath: String,
+        passphrase: String,
+        offset: Int,
+        limit: Int
+    ): String {
+        enforceCallerAuthorized()
+        val resolved = resolveBypassPath(archivePath)
+        if (!RevSecurityGuards.isAllowedReadPath(resolved)) {
+            return errorJson("ERR_PATH_REJECTED", "Archive path outside allowed read boundaries")
+        }
+        val file = File(resolved)
+        if (!file.exists() || !file.isFile) {
+            return errorJson("ERR_NOT_FOUND", "Archive not found: $archivePath")
+        }
+        return runCatching {
+            val page = RevArchiveEngine.listArchiveEntriesPage(
+                archiveFile = file,
+                passphrase = passphrase,
+                offset = offset,
+                limit = limit.coerceIn(1, 1000)
+            )
+            val arr = JSONArray()
+            for (e in page.entries) {
+                arr.put(
+                    JSONObject()
+                        .put("path", e.path)
+                        .put("size", e.sizeBytes)
+                        .put("isDir", e.isDir)
+                        .put("isSymlink", e.isSymlink)
+                )
+            }
+            JSONObject()
+                .put("ok", true)
+                .put("totalCount", page.totalCount)
+                .put("offset", page.offset)
+                .put("limit", page.limit)
+                .put("hasMore", page.hasMore)
+                .put("entries", arr)
+                .toString()
+        }.getOrElse { err ->
+            val msg = err.message ?: "Archive listing failed"
+            val code = if (msg.contains("ERR_WRONG_PASSWORD") || err is javax.crypto.AEADBadTagException) {
+                "ERR_WRONG_PASSWORD"
+            } else {
+                "ERR_LIST_ARCHIVE"
+            }
+            errorJson(code, msg)
+        }
+    }
+
+    override fun ensureSmsPermissionAllowlisted(packageName: String, userId: Int): Boolean {
+        enforceCallerAuthorized()
+        return RevDaemonBinderFastOps.ensureSmsPermissionAllowlisted(packageName, userId)
+    }
+
+    override fun inspectInstallVerifierState(): String {
+        enforceCallerAuthorized()
+        return RevDaemonBinderFastOps.inspectInstallVerifierState().toString()
+    }
+
+    override fun readNotificationPolicyPackage(packageName: String): String {
+        enforceCallerAuthorized()
+        return RevDaemonSystemOps.readNotificationPolicyPackage(packageName)
+    }
+
+    override fun backupArtProfiles(
+        packageName: String,
+        userId: Int,
+        outArchivePath: String,
+        passphrase: String
+    ): String {
+        enforceCallerAuthorized()
+        val resolvedOut = resolveBypassPath(outArchivePath)
+        val res = RevDaemonSystemOps.backupArtProfiles(packageName, userId, resolvedOut, passphrase)
+        RevPosixFs.alignMediaOwnership(File(resolvedOut))
+        return res.toString()
+    }
+
+    override fun restoreArtProfiles(
+        packageName: String,
+        userId: Int,
+        targetUid: Int,
+        archivePath: String,
+        passphrase: String
+    ): String {
+        enforceCallerAuthorized()
+        val resolvedIn = resolveBypassPath(archivePath)
+        return RevDaemonSystemOps.restoreArtProfiles(packageName, userId, targetUid, resolvedIn, passphrase).toString()
     }
 
     private fun errorJson(code: String, message: String): String =

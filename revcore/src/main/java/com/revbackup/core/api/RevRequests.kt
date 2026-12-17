@@ -5,6 +5,7 @@ import com.revbackup.core.model.AppEntry
 import com.revbackup.core.model.BackupItemType
 import com.revbackup.core.model.BackupRecord
 import com.revbackup.core.model.BackupRequest
+import com.revbackup.core.model.FolderRestoreStrategy
 import com.revbackup.core.model.ImportCandidate
 import com.revbackup.core.model.RestoreRequest
 import com.revbackup.core.privilege.Capability
@@ -96,7 +97,8 @@ sealed interface EngineRestoreRequest {
     data class LocalPath(
         val ref: String,
         val password: String = "",
-        val customTargetPath: String = ""
+        val customTargetPath: String = "",
+        val strategy: FolderRestoreStrategy = FolderRestoreStrategy.OVERWRITE
     ) : EngineRestoreRequest
 
     data class SafTree(

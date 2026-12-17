@@ -1,5 +1,6 @@
 package com.revbackup.core.ipc;
 
+import android.os.ParcelFileDescriptor;
 import com.revbackup.core.ipc.IRevProgressCallback;
 
 interface IRevDaemon {
@@ -198,4 +199,14 @@ interface IRevDaemon {
     boolean setNotificationBubblePreference(String packageName, int userId, int bubblePref);
     int grantPermission(String packageName, String permission);
     int revokePermission(String packageName, String permission);
+
+    ParcelFileDescriptor openFileDescriptor(String path, String mode);
+    String packArchiveToFd(String requestJson, in ParcelFileDescriptor outFd, IRevProgressCallback callback);
+    String unpackArchiveFromFd(in ParcelFileDescriptor inFd, String requestJson, IRevProgressCallback callback);
+    String listArchiveEntriesPage(String archivePath, String passphrase, int offset, int limit);
+    boolean ensureSmsPermissionAllowlisted(String packageName, int userId);
+    String inspectInstallVerifierState();
+    String readNotificationPolicyPackage(String packageName);
+    String backupArtProfiles(String packageName, int userId, String outArchivePath, String passphrase);
+    String restoreArtProfiles(String packageName, int userId, int targetUid, String archivePath, String passphrase);
 }

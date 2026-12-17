@@ -76,7 +76,8 @@ object RevSealedMetadata {
         val encBytes = RevVaultCrypto.encryptBytes(
             plaintext = secretPayload.toString().toByteArray(Charsets.UTF_8),
             passphrase = passphrase,
-            role = RevVaultCrypto.ROLE_METADATA
+            role = RevVaultCrypto.ROLE_METADATA,
+            useSessionSubkey = true
         )
         File(backupDir, SEALED_META_FILE).writeBytes(encBytes)
 

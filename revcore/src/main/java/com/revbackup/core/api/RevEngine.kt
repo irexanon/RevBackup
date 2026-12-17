@@ -29,6 +29,7 @@ interface RevEngine {
     suspend fun probeEnvironment(reattachOps: Boolean = true): RevResult<EnvironmentOverview>
 
     suspend fun listApps(userId: Int = 0): RevResult<Pair<List<AppEntry>, List<BackupRecord>>>
+    suspend fun loadCachedApps(userId: Int = 0): RevResult<Pair<List<AppEntry>, List<BackupRecord>>>
     suspend fun plan(request: BackupPlanRequest): RevResult<BackupPlan>
     suspend fun startBackup(request: EngineBackupRequest): RevResult<String>
     suspend fun startRestore(request: EngineRestoreRequest): RevResult<String>

@@ -700,3 +700,21 @@ data class FolderIncrementalChainResult(
     val deletedTracked: Int,
     val sizeBytes: Long
 )
+
+/**
+ * Swift-parity folder restore strategies:
+ * - [OVERWRITE]: Overwrite existing files while preserving extra local files (default).
+ * - [CLEAN_SYNC]: Wipe target directory first so restored state matches the backup 1:1.
+ * - [MISSING_ONLY]: Restore only files that do not currently exist on disk (`skipExisting = true`).
+ */
+enum class FolderRestoreStrategy(val apiKey: String) {
+    OVERWRITE("overwrite"),
+    CLEAN_SYNC("clean_sync"),
+    MISSING_ONLY("missing_only");
+
+    companion object {
+        fun fromKey(key: String?): FolderRestoreStrategy =
+            entries.firstOrNull { it.apiKey.equals(key?.trim(), ignoreCase = true) } ?: OVERWRITE
+    }
+}
+

@@ -1,6 +1,7 @@
 package com.revbackup.core.engine
 
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import com.revbackup.core.api.EngineEnvironment
 import com.revbackup.core.archive.RevFolderIncrementalEngine
 import com.revbackup.core.archive.RevMirrorEngine
@@ -26,6 +27,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
@@ -665,7 +667,12 @@ internal class RevSpecialAndPathCoordinator(
         return opid
     }
 
-    fun startPathRestore(ref: String, password: String, customTargetPath: String = ""): String {
+    fun startPathRestore(
+        ref: String,
+        password: String,
+        customTargetPath: String = "",
+        strategy: FolderRestoreStrategy = FolderRestoreStrategy.OVERWRITE
+    ): String {
         val opid = "prest-${UUID.randomUUID().toString().take(8)}"
         val title = "Folder Restore"
         tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-restore", percent = 10))
@@ -699,6 +706,8 @@ internal class RevSpecialAndPathCoordinator(
             }
             val srcPath = customTargetPath.ifBlank { origSrcPath }
             val primaryPart = unifiedMf?.parts?.firstOrNull()
+            val cleanSync = strategy == FolderRestoreStrategy.CLEAN_SYNC
+            val skipExisting = strategy == FolderRestoreStrategy.MISSING_ONLY
             val res = when {
                 hasSafUri -> phoneDataEngine.restoreSafFolderTree(ref, null, effectivePass) { pct, phase, item ->
                     tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-restore", percent = pct, phase = phase, item = item))
@@ -708,7 +717,11 @@ internal class RevSpecialAndPathCoordinator(
                     if (!validation.valid) {
                         error("ERR_CHAIN_INVALID: ${validation.message}")
                     }
-                    val count = RevFolderIncrementalEngine.restoreIncrementalChain(ref, File(srcPath), effectivePass) { pct, item ->
+                    val dstDir = File(srcPath)
+                    if (cleanSync && dstDir.exists()) {
+                        dstDir.listFiles()?.forEach { it.deleteRecursively() }
+                    }
+                    val count = RevFolderIncrementalEngine.restoreIncrementalChain(ref, dstDir, effectivePass) { pct, item ->
                         tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-restore", percent = pct, phase = "restoring", item = item))
                     }
                     "Restored incremental folder chain (${validation.chain.size} steps, $count entries) to $srcPath"
@@ -723,12 +736,15 @@ internal class RevSpecialAndPathCoordinator(
                     } else effectivePass
                     val dstFile = File(srcPath)
                     if (dstFile.canWrite() || (dstFile.parentFile?.canWrite() == true)) {
+                        if (cleanSync && dstFile.exists()) {
+                            dstFile.listFiles()?.forEach { it.deleteRecursively() }
+                        }
                         val count = RevSnapshotEngine.restoreSnapshot(File(repoDir), snapId, dstFile, passForSnap)
                         "Restored snapshot ($count entries) to $srcPath"
                     } else if (backend != null) {
                         val resolvedTarget = RevPathResolver.resolvePrivilegedPath(srcPath, userId = 0, isRooted = (backend == RevDaemonClient.Backend.ROOT))
                         val d = RevDaemonClient.restoreDaemonSnapshot(
-                            env.appContext, backend, repoDir, snapId, resolvedTarget, -1, -1, false, false, passForSnap
+                            env.appContext, backend, repoDir, snapId, resolvedTarget, -1, -1, false, cleanSync, passForSnap
                         )
                         if (!d.optBoolean("ok", false)) error(d.optString("message", "Snapshot restore failed"))
                         "Restored snapshot (${d.optInt("entries")} entries) to $srcPath"
@@ -740,13 +756,13 @@ internal class RevSpecialAndPathCoordinator(
                     val mirrorDir = File(primaryPart?.mirrorDir.orEmpty().ifBlank { ref })
                     val dstFile = File(srcPath)
                     if (dstFile.canWrite() || (dstFile.parentFile?.canWrite() == true)) {
-                        val stats = RevMirrorEngine.syncTree(mirrorDir, dstFile, excludeGlobs = listOf("manifest.json"), deleteExtraneous = false)
+                        val stats = RevMirrorEngine.syncTree(mirrorDir, dstFile, excludeGlobs = listOf("manifest.json"), deleteExtraneous = cleanSync)
                         "Restored mirror (${stats.copiedFiles} copied, ${stats.skippedUnchanged} unchanged) to $srcPath"
                     } else if (backend != null) {
                         val resolvedTarget = RevPathResolver.resolvePrivilegedPath(srcPath, userId = 0, isRooted = (backend == RevDaemonClient.Backend.ROOT))
                         val d = RevDaemonClient.syncDaemonMirror(
                             env.appContext, backend, mirrorDir.absolutePath, resolvedTarget,
-                            excludeGlobs = listOf("manifest.json"), deleteExtraneous = false, restoreSelinux = false
+                            excludeGlobs = listOf("manifest.json"), deleteExtraneous = cleanSync, restoreSelinux = false
                         )
                         if (!d.optBoolean("ok", false)) error(d.optString("message", "Mirror restore failed"))
                         "Restored mirror (${d.optInt("copiedFiles")} files) to $srcPath"
@@ -765,12 +781,37 @@ internal class RevSpecialAndPathCoordinator(
                     } else ""
                     val isRootBackend = (backend == RevDaemonClient.Backend.ROOT)
                     val resolvedTarget = RevPathResolver.resolvePrivilegedPath(srcPath, userId = 0, isRooted = isRootBackend)
-                    val resolvedArc = RevPathResolver.resolvePrivilegedPath(archFile.absolutePath, userId = 0, isRooted = isRootBackend)
-                    val d = RevDaemonClient.unpackDirectory(env.appContext, backend, resolvedArc, resolvedTarget, passForUnpack)
+                    val d = if ((cleanSync || skipExisting) && archFile.exists() && archFile.canRead()) {
+                        val reqJson = JSONObject()
+                            .put("passphrase", passForUnpack)
+                            .put("cleanRestore", cleanSync)
+                            .put("skipExisting", skipExisting)
+                            .put(
+                                "targets",
+                                JSONArray().put(
+                                    JSONObject()
+                                        .put("archivePrefix", "")
+                                        .put("targetDir", resolvedTarget)
+                                        .put("targetUid", -1)
+                                        .put("targetGid", -1)
+                                        .put("restoreSelinux", false)
+                                        .put("requireExplicitOwnership", false)
+                                )
+                            )
+                            .toString()
+                        ParcelFileDescriptor.open(archFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                            RevDaemonClient.unpackArchiveFromFd(env.appContext, backend, pfd, reqJson) { pct, phase, item, _, _ ->
+                                tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-restore", percent = pct, phase = phase, item = item))
+                            }
+                        }
+                    } else {
+                        val resolvedArc = RevPathResolver.resolvePrivilegedPath(archFile.absolutePath, userId = 0, isRooted = isRootBackend)
+                        RevDaemonClient.unpackDirectory(env.appContext, backend, resolvedArc, resolvedTarget, passForUnpack)
+                    }
                     if (!d.optBoolean("ok", false)) error(d.optString("message", "RevCore folder restore failed"))
-                    "Restored folder to $srcPath"
+                    "Restored folder to $srcPath (${strategy.apiKey})"
                 }
-                else -> browser.restorePathBackup(ref, effectivePass, customTargetPath) { pct, phase, item ->
+                else -> browser.restorePathBackup(ref, effectivePass, customTargetPath, strategy) { pct, phase, item ->
                     tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-restore", percent = pct, phase = phase, item = item))
                 }
             }

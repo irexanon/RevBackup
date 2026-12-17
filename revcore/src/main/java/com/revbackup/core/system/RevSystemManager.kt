@@ -134,6 +134,8 @@ class RevSystemManager(
     }
 
     suspend fun captureNotificationPolicyXml(packageName: String): String? = withContext(Dispatchers.IO) {
+        val sliced = RevDaemonClient.readNotificationPolicyPackage(context, RevDaemonClient.Backend.ROOT, packageName)
+        if (sliced.isNotBlank()) return@withContext sliced
         val fullXml = RevDaemonClient.readNotificationPolicyXml(context, RevDaemonClient.Backend.ROOT)
         extractNotificationPolicyPackageBlock(fullXml, packageName)
     }

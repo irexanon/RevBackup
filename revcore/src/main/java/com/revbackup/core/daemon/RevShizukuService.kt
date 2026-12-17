@@ -1,6 +1,7 @@
 package com.revbackup.core.daemon
 
 import android.content.Context
+import android.os.ParcelFileDescriptor
 import androidx.annotation.Keep
 import com.revbackup.core.ipc.IRevDaemon
 import com.revbackup.core.ipc.IRevProgressCallback
@@ -243,6 +244,52 @@ class RevShizukuService : IRevDaemon.Stub {
 
     override fun revokePermission(packageName: String, permission: String): Int =
         delegate.revokePermission(packageName, permission)
+
+    override fun openFileDescriptor(path: String, mode: String): ParcelFileDescriptor? =
+        delegate.openFileDescriptor(path, mode)
+
+    override fun packArchiveToFd(
+        requestJson: String,
+        outFd: ParcelFileDescriptor?,
+        callback: IRevProgressCallback?
+    ): String = delegate.packArchiveToFd(requestJson, outFd, callback)
+
+    override fun unpackArchiveFromFd(
+        inFd: ParcelFileDescriptor?,
+        requestJson: String,
+        callback: IRevProgressCallback?
+    ): String = delegate.unpackArchiveFromFd(inFd, requestJson, callback)
+
+    override fun listArchiveEntriesPage(
+        archivePath: String,
+        passphrase: String,
+        offset: Int,
+        limit: Int
+    ): String = delegate.listArchiveEntriesPage(archivePath, passphrase, offset, limit)
+
+    override fun ensureSmsPermissionAllowlisted(packageName: String, userId: Int): Boolean =
+        delegate.ensureSmsPermissionAllowlisted(packageName, userId)
+
+    override fun inspectInstallVerifierState(): String =
+        delegate.inspectInstallVerifierState()
+
+    override fun readNotificationPolicyPackage(packageName: String): String =
+        delegate.readNotificationPolicyPackage(packageName)
+
+    override fun backupArtProfiles(
+        packageName: String,
+        userId: Int,
+        outArchivePath: String,
+        passphrase: String
+    ): String = delegate.backupArtProfiles(packageName, userId, outArchivePath, passphrase)
+
+    override fun restoreArtProfiles(
+        packageName: String,
+        userId: Int,
+        targetUid: Int,
+        archivePath: String,
+        passphrase: String
+    ): String = delegate.restoreArtProfiles(packageName, userId, targetUid, archivePath, passphrase)
 
     @Suppress("unused")
     fun destroy() {}

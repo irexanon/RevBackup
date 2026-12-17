@@ -61,10 +61,13 @@ object RevVaultCrypto {
 
     private const val FORMAT_VERSION_2: Byte = 2
     private const val FORMAT_VERSION_3: Byte = 3
+    const val FORMAT_VERSION_4: Byte = 4
     private const val SALT_LEN = 16
     private const val NONCE_PREFIX_LEN = 8
     private const val GCM_IV_LEN = 12
     private const val GCM_TAG_BITS = 128
+    private const val KDF_CACHE_MAX_ENTRIES = 16
+    private const val KDF_CACHE_TTL_MS = 15L * 60L * 1000L
 
     const val MIN_CHUNK_SIZE = 4 * 1024
     const val DEFAULT_CHUNK_SIZE = 256 * 1024
@@ -135,6 +138,147 @@ object RevVaultCrypto {
         if (argon2idDeriver != null) KdfAlgorithm.ARGON2ID else KdfAlgorithm.PBKDF2_HMAC_SHA256_600K
 
     private val secureRandom = SecureRandom()
+    private val cacheHmacSecret = ByteArray(32).also { secureRandom.nextBytes(it) }
+
+    private class CachedMasterKey(
+        val salt: ByteArray,
+        val keyBytes: ByteArray,
+        val createdAtMs: Long = System.currentTimeMillis()
+    ) {
+        fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean =
+            (nowMs - createdAtMs) > KDF_CACHE_TTL_MS
+
+        fun wipe() {
+            Arrays.fill(keyBytes, 0.toByte())
+        }
+    }
+
+    private val kdfReadCache = object : LinkedHashMap<String, CachedMasterKey>(24, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedMasterKey>?): Boolean {
+            if (size > KDF_CACHE_MAX_ENTRIES) {
+                eldest?.value?.wipe()
+                return true
+            }
+            return false
+        }
+    }
+
+    private val sessionWriteMasters = LinkedHashMap<String, CachedMasterKey>()
+    private val cacheLock = Any()
+
+    /** Wipes all cached session master keys from memory immediately. */
+    fun clearSessionCache() {
+        synchronized(cacheLock) {
+            kdfReadCache.values.forEach { it.wipe() }
+            kdfReadCache.clear()
+            sessionWriteMasters.values.forEach { it.wipe() }
+            sessionWriteMasters.clear()
+        }
+    }
+
+    private fun passphraseTagHex(passphrase: String): String {
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+        mac.init(javax.crypto.spec.SecretKeySpec(cacheHmacSecret, "HmacSHA256"))
+        val tag = mac.doFinal(passphrase.toByteArray(Charsets.UTF_8))
+        return tag.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun bytesToHex(bytes: ByteArray): String =
+        bytes.joinToString("") { "%02x".format(it) }
+
+    /**
+     * RFC 5869 HKDF-SHA256 (Extract + single-block 32-byte Expand) deriving a unique per-file
+     * 256-bit AES-GCM key from the Argon2id master key, per-file random [noncePrefix], and [role].
+     */
+    internal fun deriveHkdfSubkey(masterKey: ByteArray, noncePrefix: ByteArray, role: Byte): ByteArray {
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+        mac.init(javax.crypto.spec.SecretKeySpec(noncePrefix, "HmacSHA256"))
+        val prk = mac.doFinal(masterKey)
+        return try {
+            val expandMac = javax.crypto.Mac.getInstance("HmacSHA256")
+            expandMac.init(javax.crypto.spec.SecretKeySpec(prk, "HmacSHA256"))
+            expandMac.update("RVB2-v4-subkey".toByteArray(Charsets.US_ASCII))
+            expandMac.update(role)
+            expandMac.update(1.toByte())
+            expandMac.doFinal()
+        } finally {
+            Arrays.fill(prk, 0.toByte())
+        }
+    }
+
+    private fun getOrDeriveArgon2Master(
+        passphrase: String,
+        salt: ByteArray,
+        memoryKiB: Int,
+        iterations: Int,
+        parallelism: Int,
+        deriverOverride: ((CharArray, ByteArray) -> ByteArray)?
+    ): ByteArray {
+        val passTag = passphraseTagHex(passphrase)
+        val cacheKey = "a2:$passTag:${bytesToHex(salt)}:$memoryKiB:$iterations:$parallelism:${System.identityHashCode(deriverOverride)}"
+        val now = System.currentTimeMillis()
+        synchronized(cacheLock) {
+            val hit = kdfReadCache[cacheKey]
+            if (hit != null && !hit.isExpired(now)) {
+                return hit.keyBytes.copyOf()
+            } else if (hit != null) {
+                kdfReadCache.remove(cacheKey)?.wipe()
+            }
+        }
+        val pwdChars = passphrase.toCharArray()
+        val derived = try {
+            if (memoryKiB == DEFAULT_ARGON2_MEMORY_KIB &&
+                iterations == DEFAULT_ARGON2_ITERATIONS &&
+                parallelism == DEFAULT_ARGON2_PARALLELISM &&
+                deriverOverride != null
+            ) {
+                deriverOverride.invoke(pwdChars, salt)
+            } else {
+                Argon2id.derive(pwdChars, salt, memoryKiB, iterations, parallelism, 32)
+            }
+        } finally {
+            Arrays.fill(pwdChars, '\u0000')
+        }
+        require(derived.size == 32) { "ERR_CRYPTO: Argon2id deriver must return 32 bytes" }
+        synchronized(cacheLock) {
+            kdfReadCache[cacheKey]?.wipe()
+            kdfReadCache[cacheKey] = CachedMasterKey(salt.copyOf(), derived.copyOf(), now)
+        }
+        return derived
+    }
+
+    private fun getOrCreateSessionWriteMaster(
+        passphrase: String,
+        deriver: (CharArray, ByteArray) -> ByteArray
+    ): Pair<ByteArray, ByteArray> {
+        val passTag = "${passphraseTagHex(passphrase)}:${System.identityHashCode(deriver)}"
+        val now = System.currentTimeMillis()
+        synchronized(cacheLock) {
+            val hit = sessionWriteMasters[passTag]
+            if (hit != null && !hit.isExpired(now)) {
+                return hit.salt.copyOf() to hit.keyBytes.copyOf()
+            } else if (hit != null) {
+                sessionWriteMasters.remove(passTag)?.wipe()
+            }
+        }
+        val masterSalt = ByteArray(SALT_LEN).also { secureRandom.nextBytes(it) }
+        val masterKey = getOrDeriveArgon2Master(
+            passphrase = passphrase,
+            salt = masterSalt,
+            memoryKiB = DEFAULT_ARGON2_MEMORY_KIB,
+            iterations = DEFAULT_ARGON2_ITERATIONS,
+            parallelism = DEFAULT_ARGON2_PARALLELISM,
+            deriverOverride = deriver
+        )
+        synchronized(cacheLock) {
+            if (sessionWriteMasters.size >= KDF_CACHE_MAX_ENTRIES) {
+                val firstKey = sessionWriteMasters.keys.firstOrNull()
+                if (firstKey != null) sessionWriteMasters.remove(firstKey)?.wipe()
+            }
+            sessionWriteMasters[passTag] = CachedMasterKey(masterSalt.copyOf(), masterKey.copyOf(), now)
+        }
+        return masterSalt to masterKey
+    }
 
     fun isEncryptedVaultFile(file: File): Boolean = isEncryptedContainer(file)
 
@@ -160,24 +304,52 @@ object RevVaultCrypto {
         role: Byte = ROLE_APP_ARCHIVE,
         chunkSize: Int = DEFAULT_CHUNK_SIZE,
         iterations: Int = DEFAULT_PBKDF2_ITERATIONS,
-        magic: ByteArray = MAGIC_RVB2
+        magic: ByteArray = MAGIC_RVB2,
+        useSessionSubkey: Boolean = false
     ): EncryptingOutputStream {
         require(passphrase.isNotEmpty()) { "ERR_CRYPTO: Passphrase cannot be empty" }
         require(chunkSize in MIN_CHUNK_SIZE..(4 * 1024 * 1024)) { "ERR_CRYPTO: Invalid chunk size $chunkSize" }
         require(magic.size == 4) { "ERR_CRYPTO: Magic must be 4 bytes" }
-        val salt = ByteArray(SALT_LEN).also { secureRandom.nextBytes(it) }
         val noncePrefix = ByteArray(NONCE_PREFIX_LEN).also { secureRandom.nextBytes(it) }
         val dataOut = DataOutputStream(BufferedOutputStream(rawOut, chunkSize))
 
         val deriver = if (magic.contentEquals(MAGIC_RVB2)) argon2idDeriver else null
-        return if (deriver != null) {
-            val pwdChars = passphrase.toCharArray()
-            val rawKey = try {
-                deriver(pwdChars, salt)
+        return if (deriver != null && useSessionSubkey) {
+            val (masterSalt, masterKey) = getOrCreateSessionWriteMaster(passphrase, deriver)
+            val subKeyBytes = try {
+                deriveHkdfSubkey(masterKey, noncePrefix, role)
             } finally {
-                Arrays.fill(pwdChars, '\u0000')
+                Arrays.fill(masterKey, 0.toByte())
             }
-            require(rawKey.size == 32) { "ERR_CRYPTO: Argon2id deriver must return 32 bytes" }
+            val key = ZeroizableAesKey(subKeyBytes)
+            Arrays.fill(subKeyBytes, 0.toByte())
+            dataOut.write(magic)
+            dataOut.writeByte(FORMAT_VERSION_4.toInt())
+            dataOut.writeByte(role.toInt())
+            dataOut.writeInt(DEFAULT_ARGON2_MEMORY_KIB)
+            dataOut.writeInt((DEFAULT_ARGON2_PARALLELISM shl 16) or DEFAULT_ARGON2_ITERATIONS)
+            dataOut.writeInt(chunkSize)
+            dataOut.write(masterSalt)
+            dataOut.write(noncePrefix)
+            ChunkedAeadOutputStream(
+                out = dataOut,
+                key = key,
+                magicBytes = magic,
+                version = FORMAT_VERSION_4,
+                role = role,
+                noncePrefix = noncePrefix,
+                chunkSize = chunkSize
+            )
+        } else if (deriver != null) {
+            val salt = ByteArray(SALT_LEN).also { secureRandom.nextBytes(it) }
+            val rawKey = getOrDeriveArgon2Master(
+                passphrase = passphrase,
+                salt = salt,
+                memoryKiB = DEFAULT_ARGON2_MEMORY_KIB,
+                iterations = DEFAULT_ARGON2_ITERATIONS,
+                parallelism = DEFAULT_ARGON2_PARALLELISM,
+                deriverOverride = deriver
+            )
             val key = ZeroizableAesKey(rawKey)
             Arrays.fill(rawKey, 0.toByte())
             dataOut.write(magic)
@@ -198,6 +370,7 @@ object RevVaultCrypto {
                 chunkSize = chunkSize
             )
         } else {
+            val salt = ByteArray(SALT_LEN).also { secureRandom.nextBytes(it) }
             val key = deriveKey(passphrase, salt, iterations)
             dataOut.write(magic)
             dataOut.writeByte(FORMAT_VERSION_2.toInt())
@@ -244,7 +417,7 @@ object RevVaultCrypto {
                 magic.contentEquals(MAGIC_RVB2) || magic.contentEquals(MAGIC_VDB2) -> {
                     val version = dataIn.readByte()
                     when (version) {
-                        FORMAT_VERSION_3 -> {
+                        FORMAT_VERSION_3, FORMAT_VERSION_4 -> {
                             val role = dataIn.readByte()
                             if (expectedRole != null && role != expectedRole) {
                                 throw IllegalArgumentException("ERR_CRYPTO: Archive role mismatch (expected $expectedRole, got $role)")
@@ -261,27 +434,30 @@ object RevVaultCrypto {
                             }
                             val salt = ByteArray(SALT_LEN).also { dataIn.readFully(it) }
                             val noncePrefix = ByteArray(NONCE_PREFIX_LEN).also { dataIn.readFully(it) }
-                            val pwdChars = passphrase.toCharArray()
-                            val rawKey = try {
-                                if (memoryKiB == DEFAULT_ARGON2_MEMORY_KIB &&
-                                    iterations == DEFAULT_ARGON2_ITERATIONS &&
-                                    parallelism == DEFAULT_ARGON2_PARALLELISM &&
-                                    argon2idDeriver != null
-                                ) {
-                                    argon2idDeriver!!.invoke(pwdChars, salt)
-                                } else {
-                                    Argon2id.derive(pwdChars, salt, memoryKiB, iterations, parallelism, 32)
+                            val masterKey = getOrDeriveArgon2Master(
+                                passphrase = passphrase,
+                                salt = salt,
+                                memoryKiB = memoryKiB,
+                                iterations = iterations,
+                                parallelism = parallelism,
+                                deriverOverride = argon2idDeriver
+                            )
+                            val effectiveRaw = if (version == FORMAT_VERSION_4) {
+                                try {
+                                    deriveHkdfSubkey(masterKey, noncePrefix, role)
+                                } finally {
+                                    Arrays.fill(masterKey, 0.toByte())
                                 }
-                            } finally {
-                                Arrays.fill(pwdChars, '\u0000')
+                            } else {
+                                masterKey
                             }
-                            val key = ZeroizableAesKey(rawKey)
-                            Arrays.fill(rawKey, 0.toByte())
+                            val key = ZeroizableAesKey(effectiveRaw)
+                            Arrays.fill(effectiveRaw, 0.toByte())
                             ChunkedAeadInputStream(
                                 input = dataIn,
                                 key = key,
                                 magicBytes = magic,
-                                version = FORMAT_VERSION_3,
+                                version = version,
                                 role = role,
                                 noncePrefix = noncePrefix,
                                 maxChunkPlaintext = chunkSize
@@ -437,10 +613,18 @@ object RevVaultCrypto {
         plaintext: ByteArray,
         passphrase: String,
         role: Byte = ROLE_PHONE_DATA,
-        iterations: Int = DEFAULT_PBKDF2_ITERATIONS
+        iterations: Int = DEFAULT_PBKDF2_ITERATIONS,
+        useSessionSubkey: Boolean = false
     ): ByteArray {
         val baos = ByteArrayOutputStream(plaintext.size + 128)
-        val enc = openEncryptingStream(baos, passphrase, role, DEFAULT_CHUNK_SIZE, iterations)
+        val enc = openEncryptingStream(
+            rawOut = baos,
+            passphrase = passphrase,
+            role = role,
+            chunkSize = DEFAULT_CHUNK_SIZE,
+            iterations = iterations,
+            useSessionSubkey = useSessionSubkey
+        )
         try {
             enc.write(plaintext)
         } catch (t: Throwable) {
@@ -764,7 +948,7 @@ object RevVaultCrypto {
             val key: ZeroizableAesKey
             val noncePrefix = ByteArray(NONCE_PREFIX_LEN)
             when (version) {
-                FORMAT_VERSION_3 -> {
+                FORMAT_VERSION_3, FORMAT_VERSION_4 -> {
                     role = raf.readByte()
                     if (expectedRole != null && role != expectedRole) {
                         throw IllegalArgumentException("ERR_CRYPTO: Archive role mismatch")
@@ -781,22 +965,25 @@ object RevVaultCrypto {
                     }
                     val salt = ByteArray(SALT_LEN).also { raf.readFully(it) }
                     raf.readFully(noncePrefix)
-                    val pwdChars = passphrase.toCharArray()
-                    val rawKey = try {
-                        if (memoryKiB == DEFAULT_ARGON2_MEMORY_KIB &&
-                            iterations == DEFAULT_ARGON2_ITERATIONS &&
-                            parallelism == DEFAULT_ARGON2_PARALLELISM &&
-                            argon2idDeriver != null
-                        ) {
-                            argon2idDeriver!!.invoke(pwdChars, salt)
-                        } else {
-                            Argon2id.derive(pwdChars, salt, memoryKiB, iterations, parallelism, 32)
+                    val masterKey = getOrDeriveArgon2Master(
+                        passphrase = passphrase,
+                        salt = salt,
+                        memoryKiB = memoryKiB,
+                        iterations = iterations,
+                        parallelism = parallelism,
+                        deriverOverride = argon2idDeriver
+                    )
+                    val effectiveRaw = if (version == FORMAT_VERSION_4) {
+                        try {
+                            deriveHkdfSubkey(masterKey, noncePrefix, role)
+                        } finally {
+                            Arrays.fill(masterKey, 0.toByte())
                         }
-                    } finally {
-                        Arrays.fill(pwdChars, '\u0000')
+                    } else {
+                        masterKey
                     }
-                    key = ZeroizableAesKey(rawKey)
-                    Arrays.fill(rawKey, 0.toByte())
+                    key = ZeroizableAesKey(effectiveRaw)
+                    Arrays.fill(effectiveRaw, 0.toByte())
                 }
                 FORMAT_VERSION_2 -> {
                     role = raf.readByte()
@@ -872,6 +1059,17 @@ object RevVaultCrypto {
             .array()
 
     internal fun deriveKey(passphrase: String, salt: ByteArray, iterations: Int): ZeroizableAesKey {
+        val passTag = passphraseTagHex(passphrase)
+        val cacheKey = "pbkdf2:$passTag:${bytesToHex(salt)}:$iterations"
+        val now = System.currentTimeMillis()
+        synchronized(cacheLock) {
+            val hit = kdfReadCache[cacheKey]
+            if (hit != null && !hit.isExpired(now)) {
+                return ZeroizableAesKey(hit.keyBytes)
+            } else if (hit != null) {
+                kdfReadCache.remove(cacheKey)?.wipe()
+            }
+        }
         val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
         val pwdChars = passphrase.toCharArray()
         val spec = PBEKeySpec(pwdChars, salt, iterations, 256)
@@ -880,6 +1078,10 @@ object RevVaultCrypto {
             factory.generateSecret(spec).encoded
         } finally {
             spec.clearPassword()
+        }
+        synchronized(cacheLock) {
+            kdfReadCache[cacheKey]?.wipe()
+            kdfReadCache[cacheKey] = CachedMasterKey(salt.copyOf(), raw.copyOf(), now)
         }
         return try {
             ZeroizableAesKey(raw)

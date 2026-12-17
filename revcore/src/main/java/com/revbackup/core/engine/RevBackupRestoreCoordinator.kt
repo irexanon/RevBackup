@@ -17,12 +17,19 @@ import com.revbackup.core.usecase.VerifyBackupUseCase
 import com.revbackup.core.system.RevSystemManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Coordinates single/batch app backups & restores, verify-all, phone data,
@@ -291,164 +298,190 @@ internal class RevBackupRestoreCoordinator(
             val (privilege, backend) = resolvePrivilegeAndBackend()
             val cfg = store.readConfig()
             val totalEstBytes = apps.sumOf { it.apkSizeBytes.coerceAtLeast(1024L) }
-            var bytesDone = 0L
+            val bytesDoneAtomic = AtomicLong(0L)
+            val completedAppsAtomic = AtomicInteger(0)
             var okCount = 0
             var issueApps = 0
             val fails = mutableMapOf<String, Int>()
             val failedApps = mutableListOf<AppEntry>()
             val partOutcomes = mutableListOf<PartOutcome>()
             var lastErrMsg = ""
+            val stateMutex = Mutex()
             val startMs = System.currentTimeMillis()
 
-            apps.forEachIndexed { idx, app ->
-                ensureActive()
-                if (idx > 0) RevWorkerPool.applyThrottleIfNeeded(env.appContext)
-                val appStartMs = System.currentTimeMillis()
-                val pct = ((idx * 100) / apps.size.coerceAtLeast(1)).coerceIn(2, 96)
-                val elapsedSec = ((System.currentTimeMillis() - startMs) / 1000L).coerceAtLeast(1L)
-                val etaSec = if (idx > 0) ((elapsedSec.toDouble() / idx) * (apps.size - idx)).toLong() else 0L
-                val speedBps = if (bytesDone > 0L) bytesDone / elapsedSec else 0L
-                tracker.upsertOp(
-                    OperationProgress(
-                        opid = opid, title = title, type = "backup-batch", percent = pct,
-                        n = idx, of = apps.size, item = app.label, phase = "archiving",
-                        eta = if (etaSec > 0L) "${etaSec}s" else "",
-                        rate = if (speedBps > 0L) "${RevVaultStore.formatBytes(speedBps)}/s" else "",
-                        freeBytes = (totalEstBytes - bytesDone).coerceAtLeast(0L)
-                    )
-                )
-                val req = template.copy(packageName = app.packageName)
-                val progressCb: (Int, String, String) -> Unit = { _, phase, _ ->
-                    tracker.upsertOp(
-                        OperationProgress(
-                            opid = opid, title = title, type = "backup-batch", percent = pct,
-                            n = idx, of = apps.size, item = app.label, phase = phase,
-                            eta = if (etaSec > 0L) "${etaSec}s" else "",
-                            rate = if (speedBps > 0L) "${RevVaultStore.formatBytes(speedBps)}/s" else "",
-                            freeBytes = (totalEstBytes - bytesDone).coerceAtLeast(0L)
-                        )
-                    )
-                }
-                val effectiveStrategy = req.multipleBackupStrategy ?: cfg.multipleBackupStrategy
-                val existingForApp = browser.listLocalBackups(app.packageName)
-                val dataChangedForApp = if (effectiveStrategy == MultipleBackupStrategy.CONDITIONAL_DATA ||
-                    effectiveStrategy == MultipleBackupStrategy.CONDITIONAL_APK_OR_DATA
-                ) {
-                    privilegedAppEngine.hasAppChangedSinceBackup(app, existingForApp.maxByOrNull { it.createdAt }, req.userId, backend)
-                } else false
-                val placement = com.revbackup.core.store.RevMultipleBackupEngine.decidePlacement(
-                    strategy = effectiveStrategy,
-                    app = app,
-                    existingBackups = existingForApp,
-                    dataChangedSinceLatest = dataChangedForApp
-                )
-                val needsPrivileged = req.items.any {
-                    it == BackupItemType.DATA || it == BackupItemType.DATA_DE ||
-                        it == BackupItemType.PERMISSIONS || it == BackupItemType.SSAID ||
-                        it == BackupItemType.EXTERNAL || it == BackupItemType.OBB
-                } || req.includeSsaid || req.includeNetpolicy || req.compression == CompressionCodec.ZSTD || req.mode != BackupMode.FULL || req.dryRun
-                val res = if (backend != null && (isRooted || needsPrivileged)) {
-                    privilegedAppEngine.backupAppWithRevCore(app, req, backend, systemManager, progressCb)
-                } else {
-                    appEngine.backupAppApk(
-                        app = app,
-                        request = req,
-                        sealMetadata = true,
-                        skipExternalParts = false,
-                        privilegeProvider = privilege,
-                        finalizeCommit = true,
-                        onProgress = progressCb
-                    )
-                }
-                val appElapsedMs = System.currentTimeMillis() - appStartMs
-                res.onSuccess { rec ->
-                    bytesDone += rec.sizeBytes.coerceAtLeast(app.apkSizeBytes)
-                    if (placement.action == com.revbackup.core.store.RevMultipleBackupEngine.BackupPlacementAction.UPDATE_LATEST_IN_PLACE &&
-                        shouldReplaceOldBackup(placement.replaceRef, rec, existingForApp)
-                    ) {
-                        runCatching { appEngine.deleteBackup(placement.replaceRef!!) }
-                    }
-                    if (!req.manual && cfg.autoBackupKeep > 0 && rec.runStatus == OperationRunStatus.SUCCESS) {
-                        val retStrat = com.revbackup.core.store.RevMultipleBackupEngine.toRetentionStrategy(
-                            strategy = effectiveStrategy,
-                            maxBackups = cfg.autoBackupKeep,
-                            maxAgeDays = cfg.maxBackupAgeDays
-                        )
-                        store.unifiedStore.applyRetention(com.revbackup.core.store.BackupKind.APP, app.packageName, retStrat)
-                    }
-                    if (uploadTarget != null && rec.runStatus != OperationRunStatus.FAILED) {
-                        cloudCoordinator.uploadDirToDestination(uploadTarget.first, uploadTarget.second, app.packageName, File(rec.ref))
-                    }
-                    when (rec.runStatus) {
-                        OperationRunStatus.FAILED -> {
-                            failedApps.add(app)
-                            val failMsg = rec.partResults
-                                .firstOrNull { it.status == PartOutcomeStatus.FAILED }
-                                ?.errorMessage
-                                ?.ifBlank { "Backup failed" }
-                                ?: "Backup failed"
-                            lastErrMsg = FriendlyErrorTranslator.humanize("ERR_BACKUP", failMsg)
-                            fails["ERR_BACKUP"] = (fails["ERR_BACKUP"] ?: 0) + 1
-                            partOutcomes.add(
-                                PartOutcome(
-                                    partId = app.packageName,
-                                    label = app.label,
-                                    status = PartOutcomeStatus.FAILED,
-                                    bytesProcessed = rec.sizeBytes,
-                                    durationMs = appElapsedMs,
-                                    errorCode = "ERR_BACKUP",
-                                    errorMessage = lastErrMsg
+            // Load existing backups once upfront instead of N repeated Room/disk queries
+            val backupsByPkg = browser.listLocalBackups().groupBy { it.packageName }
+            val workerCount = RevWorkerPool.evaluateThermalAndBattery(env.appContext)
+                .maxConcurrentWorkers
+                .coerceIn(1, 4)
+            val semaphore = Semaphore(workerCount)
+
+            coroutineScope {
+                apps.mapIndexed { idx, app ->
+                    launch {
+                        semaphore.withPermit {
+                            ensureActive()
+                            if (idx > 0) RevWorkerPool.applyThrottleIfNeeded(env.appContext)
+                            val appStartMs = System.currentTimeMillis()
+                            val doneSoFar = completedAppsAtomic.get()
+                            val curBytes = bytesDoneAtomic.get()
+                            val pct = ((doneSoFar * 100) / apps.size.coerceAtLeast(1)).coerceIn(2, 96)
+                            val elapsedSec = ((System.currentTimeMillis() - startMs) / 1000L).coerceAtLeast(1L)
+                            val etaSec = if (doneSoFar > 0) ((elapsedSec.toDouble() / doneSoFar) * (apps.size - doneSoFar)).toLong() else 0L
+                            val speedBps = if (curBytes > 0L) curBytes / elapsedSec else 0L
+                            tracker.upsertOp(
+                                OperationProgress(
+                                    opid = opid, title = title, type = "backup-batch", percent = pct,
+                                    n = doneSoFar, of = apps.size, item = app.label, phase = "archiving",
+                                    eta = if (etaSec > 0L) "${etaSec}s" else "",
+                                    rate = if (speedBps > 0L) "${RevVaultStore.formatBytes(speedBps)}/s" else "",
+                                    freeBytes = (totalEstBytes - curBytes).coerceAtLeast(0L)
                                 )
                             )
-                        }
-                        OperationRunStatus.COMPLETED_WITH_ISSUES -> {
-                            issueApps++
-                            val issueDetail = rec.partResults
-                                .filter { it.status == PartOutcomeStatus.FAILED || (it.status == PartOutcomeStatus.SKIPPED && it.errorMessage.isNotBlank()) }
-                                .joinToString("; ") { "${it.partId}: ${it.errorMessage}" }
-                                .ifBlank { "Completed with part warnings" }
-                            if (lastErrMsg.isBlank()) lastErrMsg = "${app.label}: $issueDetail"
-                            partOutcomes.add(
-                                PartOutcome(
-                                    partId = app.packageName,
-                                    label = app.label,
-                                    status = PartOutcomeStatus.SKIPPED,
-                                    bytesProcessed = rec.sizeBytes,
-                                    durationMs = appElapsedMs,
-                                    errorCode = "ERR_PARTIAL",
-                                    errorMessage = issueDetail
+                            val req = template.copy(packageName = app.packageName)
+                            val progressCb: (Int, String, String) -> Unit = { _, phase, _ ->
+                                val curDone = completedAppsAtomic.get()
+                                val curB = bytesDoneAtomic.get()
+                                val curPct = ((curDone * 100) / apps.size.coerceAtLeast(1)).coerceIn(2, 96)
+                                tracker.upsertOp(
+                                    OperationProgress(
+                                        opid = opid, title = title, type = "backup-batch", percent = curPct,
+                                        n = curDone, of = apps.size, item = app.label, phase = phase,
+                                        eta = if (etaSec > 0L) "${etaSec}s" else "",
+                                        rate = if (speedBps > 0L) "${RevVaultStore.formatBytes(speedBps)}/s" else "",
+                                        freeBytes = (totalEstBytes - curB).coerceAtLeast(0L)
+                                    )
                                 )
+                            }
+                            val effectiveStrategy = req.multipleBackupStrategy ?: cfg.multipleBackupStrategy
+                            val existingForApp = backupsByPkg[app.packageName].orEmpty()
+                            val dataChangedForApp = if (effectiveStrategy == MultipleBackupStrategy.CONDITIONAL_DATA ||
+                                effectiveStrategy == MultipleBackupStrategy.CONDITIONAL_APK_OR_DATA
+                            ) {
+                                privilegedAppEngine.hasAppChangedSinceBackup(app, existingForApp.maxByOrNull { it.createdAt }, req.userId, backend)
+                            } else false
+                            val placement = com.revbackup.core.store.RevMultipleBackupEngine.decidePlacement(
+                                strategy = effectiveStrategy,
+                                app = app,
+                                existingBackups = existingForApp,
+                                dataChangedSinceLatest = dataChangedForApp
                             )
-                        }
-                        else -> {
-                            okCount++
-                            partOutcomes.add(
-                                PartOutcome(
-                                    partId = app.packageName,
-                                    label = app.label,
-                                    status = PartOutcomeStatus.SUCCESS,
-                                    bytesProcessed = rec.sizeBytes,
-                                    durationMs = appElapsedMs
+                            val needsPrivileged = req.items.any {
+                                it == BackupItemType.DATA || it == BackupItemType.DATA_DE ||
+                                    it == BackupItemType.PERMISSIONS || it == BackupItemType.SSAID ||
+                                    it == BackupItemType.EXTERNAL || it == BackupItemType.OBB ||
+                                    it == BackupItemType.PROFILES
+                            } || req.includeSsaid || req.includeNetpolicy || req.compression == CompressionCodec.ZSTD || req.mode != BackupMode.FULL || req.dryRun
+                            val res = if (backend != null && (isRooted || needsPrivileged)) {
+                                privilegedAppEngine.backupAppWithRevCore(app, req, backend, systemManager, progressCb)
+                            } else {
+                                appEngine.backupAppApk(
+                                    app = app,
+                                    request = req,
+                                    sealMetadata = true,
+                                    skipExternalParts = false,
+                                    privilegeProvider = privilege,
+                                    finalizeCommit = true,
+                                    onProgress = progressCb
                                 )
-                            )
+                            }
+                            val appElapsedMs = System.currentTimeMillis() - appStartMs
+                            completedAppsAtomic.incrementAndGet()
+                            res.onSuccess { rec ->
+                                bytesDoneAtomic.addAndGet(rec.sizeBytes.coerceAtLeast(app.apkSizeBytes))
+                                if (placement.action == com.revbackup.core.store.RevMultipleBackupEngine.BackupPlacementAction.UPDATE_LATEST_IN_PLACE &&
+                                    shouldReplaceOldBackup(placement.replaceRef, rec, existingForApp)
+                                ) {
+                                    runCatching { appEngine.deleteBackup(placement.replaceRef!!) }
+                                }
+                                if (!req.manual && cfg.autoBackupKeep > 0 && rec.runStatus == OperationRunStatus.SUCCESS) {
+                                    val retStrat = com.revbackup.core.store.RevMultipleBackupEngine.toRetentionStrategy(
+                                        strategy = effectiveStrategy,
+                                        maxBackups = cfg.autoBackupKeep,
+                                        maxAgeDays = cfg.maxBackupAgeDays
+                                    )
+                                    store.unifiedStore.applyRetention(com.revbackup.core.store.BackupKind.APP, app.packageName, retStrat)
+                                }
+                                if (uploadTarget != null && rec.runStatus != OperationRunStatus.FAILED) {
+                                    cloudCoordinator.uploadDirToDestination(uploadTarget.first, uploadTarget.second, app.packageName, File(rec.ref))
+                                }
+                                stateMutex.withLock {
+                                    when (rec.runStatus) {
+                                        OperationRunStatus.FAILED -> {
+                                            failedApps.add(app)
+                                            val failMsg = rec.partResults
+                                                .firstOrNull { it.status == PartOutcomeStatus.FAILED }
+                                                ?.errorMessage
+                                                ?.ifBlank { "Backup failed" }
+                                                ?: "Backup failed"
+                                            lastErrMsg = FriendlyErrorTranslator.humanize("ERR_BACKUP", failMsg)
+                                            fails["ERR_BACKUP"] = (fails["ERR_BACKUP"] ?: 0) + 1
+                                            partOutcomes.add(
+                                                PartOutcome(
+                                                    partId = app.packageName,
+                                                    label = app.label,
+                                                    status = PartOutcomeStatus.FAILED,
+                                                    bytesProcessed = rec.sizeBytes,
+                                                    durationMs = appElapsedMs,
+                                                    errorCode = "ERR_BACKUP",
+                                                    errorMessage = lastErrMsg
+                                                )
+                                            )
+                                        }
+                                        OperationRunStatus.COMPLETED_WITH_ISSUES -> {
+                                            issueApps++
+                                            val issueDetail = rec.partResults
+                                                .filter { it.status == PartOutcomeStatus.FAILED || (it.status == PartOutcomeStatus.SKIPPED && it.errorMessage.isNotBlank()) }
+                                                .joinToString("; ") { "${it.partId}: ${it.errorMessage}" }
+                                                .ifBlank { "Completed with part warnings" }
+                                            if (lastErrMsg.isBlank()) lastErrMsg = "${app.label}: $issueDetail"
+                                            partOutcomes.add(
+                                                PartOutcome(
+                                                    partId = app.packageName,
+                                                    label = app.label,
+                                                    status = PartOutcomeStatus.SKIPPED,
+                                                    bytesProcessed = rec.sizeBytes,
+                                                    durationMs = appElapsedMs,
+                                                    errorCode = "ERR_PARTIAL",
+                                                    errorMessage = issueDetail
+                                                )
+                                            )
+                                        }
+                                        else -> {
+                                            okCount++
+                                            partOutcomes.add(
+                                                PartOutcome(
+                                                    partId = app.packageName,
+                                                    label = app.label,
+                                                    status = PartOutcomeStatus.SUCCESS,
+                                                    bytesProcessed = rec.sizeBytes,
+                                                    durationMs = appElapsedMs
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            }.onFailure { err ->
+                                if (err is CancellationException) throw err
+                                stateMutex.withLock {
+                                    failedApps.add(app)
+                                    lastErrMsg = FriendlyErrorTranslator.humanize("ERR_BACKUP", err.message.orEmpty())
+                                    fails["ERR_BACKUP"] = (fails["ERR_BACKUP"] ?: 0) + 1
+                                    partOutcomes.add(
+                                        PartOutcome(
+                                            partId = app.packageName,
+                                            label = app.label,
+                                            status = PartOutcomeStatus.FAILED,
+                                            durationMs = appElapsedMs,
+                                            errorCode = "ERR_BACKUP",
+                                            errorMessage = lastErrMsg
+                                        )
+                                    )
+                                }
+                            }
                         }
                     }
-                }.onFailure { err ->
-                    if (err is CancellationException) throw err
-                    failedApps.add(app)
-                    lastErrMsg = FriendlyErrorTranslator.humanize("ERR_BACKUP", err.message.orEmpty())
-                    fails["ERR_BACKUP"] = (fails["ERR_BACKUP"] ?: 0) + 1
-                    partOutcomes.add(
-                        PartOutcome(
-                            partId = app.packageName,
-                            label = app.label,
-                            status = PartOutcomeStatus.FAILED,
-                            durationMs = appElapsedMs,
-                            errorCode = "ERR_BACKUP",
-                            errorMessage = lastErrMsg
-                        )
-                    )
-                }
+                }.forEach { it.join() }
             }
 
             tracker.lastFailedBatchApps.value = failedApps

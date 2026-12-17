@@ -158,19 +158,37 @@ internal class RevEngineImpl(private val env: EngineEnvironment) : RevEngine, Re
         withContext(Dispatchers.IO) {
             val prefs = runCatching { env.readHostPrefs() }.getOrNull()
             if (prefs != null) PrivilegeManager.setPreferredMode(prefs.preferredAccessMode)
-            val privState = PrivilegeManager.resolveState(env.appContext, forceRefresh = true, verifyDaemonPing = true)
+            val privState = PrivilegeManager.resolveState(
+                env.appContext,
+                forceRefresh = reattachOps,
+                verifyDaemonPing = reattachOps
+            )
             val backend = privState.rootBackend
             val rooted = privState.isRootActive
-            val tools = RootShell.discoverTools(rooted)
-            if (tracker.runningJobs.isEmpty()) {
+            val tools = RootShell.discoverTools(rooted, forceRefresh = false)
+            if (reattachOps && tracker.runningJobs.isEmpty()) {
                 runCatching { store.unifiedStore.cleanupIncompleteBackups() }
             }
             val backups = browser.listLocalBackups()
             val pathBackups = browser.listPathBackups()
+            val specialBackups = runCatching { phoneDataEngine.listSpecialBackupsLocal() }.getOrDefault(emptyList())
             val schedules = store.readSchedules()
             val (freeBytes, totalBytes) = store.getStorageStats()
-            val usedBytes = store.allBackupRoots().sumOf { store.calculateDirectorySize(it) }
-            val users = if (rooted) systemManager.listUsers() else listOf(AndroidUser(0, "Owner (User 0)"))
+            // Fast O(N) indexed size calculation instead of recursive stat() of every file in the vault
+            val indexedBytes = backups.sumOf { it.sizeBytes.coerceAtLeast(0L) } +
+                pathBackups.sumOf { it.sizeBytes.coerceAtLeast(0L) } +
+                specialBackups.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+            val usedBytes = if (indexedBytes > 0L || (backups.isEmpty() && pathBackups.isEmpty() && specialBackups.isEmpty())) {
+                indexedBytes
+            } else {
+                store.allBackupRoots().sumOf { store.calculateDirectorySize(it) }
+            }
+            val prevUsers = _overview.value.users
+            val users = when {
+                !rooted -> listOf(AndroidUser(0, "Owner (User 0)"))
+                !reattachOps && prevUsers.isNotEmpty() -> prevUsers
+                else -> systemManager.listUsers()
+            }
             val cfg = store.readConfig()
 
             val result = EnvironmentOverview(
@@ -241,6 +259,15 @@ internal class RevEngineImpl(private val env: EngineEnvironment) : RevEngine, Re
     override suspend fun listApps(userId: Int): RevResult<Pair<List<AppEntry>, List<BackupRecord>>> =
         RevResult.catching { listAppsInternal(userId) }
 
+    override suspend fun loadCachedApps(userId: Int): RevResult<Pair<List<AppEntry>, List<BackupRecord>>> =
+        RevResult.catching {
+            withContext(Dispatchers.IO) {
+                val cachedApps = store.indexRepository.getCachedApps(userId)
+                val cachedBackups = store.indexRepository.getCachedSnapshots()
+                cachedApps to cachedBackups
+            }
+        }
+
     override suspend fun plan(request: BackupPlanRequest): RevResult<BackupPlan> = RevResult.catching {
         val state = PrivilegeManager.resolveState(env.appContext, forceRefresh = false, verifyDaemonPing = false)
         val provider = PrivilegeManager.providerForState(env.appContext, state)
@@ -277,7 +304,7 @@ internal class RevEngineImpl(private val env: EngineEnvironment) : RevEngine, Re
             is EngineRestoreRequest.SpecialPhoneData ->
                 specialCoordinator.startSpecialRestore(request.ref, request.categories, request.password)
             is EngineRestoreRequest.LocalPath ->
-                specialCoordinator.startPathRestore(request.ref, request.password, request.customTargetPath)
+                specialCoordinator.startPathRestore(request.ref, request.password, request.customTargetPath, request.strategy)
             is EngineRestoreRequest.SafTree ->
                 specialCoordinator.startSafPathRestore(request.ref, request.targetTreeUri, request.password)
             is EngineRestoreRequest.AdbTree ->
@@ -459,14 +486,50 @@ internal class RevEngineImpl(private val env: EngineEnvironment) : RevEngine, Re
         withContext(Dispatchers.IO) {
             val latestByPkg = backups.groupBy { it.packageName }
                 .mapValues { (_, list) -> list.maxByOrNull { it.createdAt } }
-            val backend = if (checkDataDirs && isRooted) RevDaemonClient.Backend.ROOT else null
-            apps.filter { app ->
-                app.isInstalled && !app.excluded && runCatching {
-                    val latest = latestByPkg[app.packageName] ?: return@runCatching false
-                    if (app.versionCode > latest.versionCode && latest.versionCode > 0L) return@runCatching true
-                    privilegedAppEngine.hasAppChangedSinceBackup(app, latest, app.userId, backend)
-                }.getOrDefault(false)
-            }.map { it.packageName }.toSet()
+            val changed = LinkedHashSet<String>()
+            val deepDataCandidates = ArrayList<Triple<String, String, String>>()
+
+            for (app in apps) {
+                if (!app.isInstalled || app.excluded) continue
+                val latest = latestByPkg[app.packageName] ?: continue
+                if (app.versionCode > latest.versionCode && latest.versionCode > 0L) {
+                    changed.add(app.packageName)
+                    continue
+                }
+                val latestMs = com.revbackup.core.store.UnifiedManifestCodec.parseIsoToMs(latest.createdAt)
+                if (latestMs > 0L) {
+                    val apkMtime = File(app.sourceDir).takeIf { it.exists() }?.lastModified() ?: 0L
+                    if (apkMtime > latestMs) {
+                        changed.add(app.packageName)
+                        continue
+                    }
+                    val splitUpdated = app.splitSourceDirs.any { sp ->
+                        File(sp).takeIf(File::exists)?.lastModified()?.let { m -> m > latestMs } == true
+                    }
+                    if (splitUpdated) {
+                        changed.add(app.packageName)
+                        continue
+                    }
+                }
+                if (checkDataDirs && isRooted) {
+                    val marker = File(
+                        store.unifiedStore.scopeRoot(com.revbackup.core.store.BackupKind.APP, app.packageName),
+                        ".scan_marker"
+                    )
+                    if (!marker.exists()) {
+                        changed.add(app.packageName)
+                    } else {
+                        deepDataCandidates.add(
+                            Triple(app.packageName, "/data/user/${app.userId}/${app.packageName}", marker.absolutePath)
+                        )
+                    }
+                }
+            }
+
+            if (deepDataCandidates.isNotEmpty()) {
+                changed.addAll(RootShell.detectChangedDataDirsBatch(deepDataCandidates))
+            }
+            changed
         }
     }
 

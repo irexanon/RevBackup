@@ -191,16 +191,26 @@ object RevPosixFs {
             if (mtimeSec > 0L) {
                 runCatching { file.setLastModified(mtimeSec * 1000L) }
             }
-            if (!selinuxContext.isNullOrBlank() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                runCatching {
-                    val value = (selinuxContext + "\u0000").toByteArray(Charsets.UTF_8)
-                    Os.setxattr(file.absolutePath, "security.selinux", value, 0)
-                }
+            if (!selinuxContext.isNullOrBlank()) {
+                trySetSelinuxContext(file, selinuxContext)
             }
             if (xattrs.isNotEmpty()) {
                 applyXattrs(file, xattrs)
             }
         }
+    }
+
+    /**
+     * Attempts to write `security.selinux` directly via `Os.setxattr` without spawning `restorecon`.
+     * Returns `true` when the SELinux security context was accepted by the kernel.
+     */
+    fun trySetSelinuxContext(file: File, selinuxContext: String?): Boolean {
+        if (selinuxContext.isNullOrBlank() || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        return runCatching {
+            val value = (selinuxContext + "\u0000").toByteArray(Charsets.UTF_8)
+            Os.setxattr(file.absolutePath, "security.selinux", value, 0)
+            true
+        }.getOrDefault(false)
     }
 
     /**

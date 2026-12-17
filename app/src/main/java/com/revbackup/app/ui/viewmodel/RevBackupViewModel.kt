@@ -427,10 +427,11 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun refreshAll() {
+        // Start app list hydration immediately in parallel instead of waiting behind probeEnvironment()
+        refreshApps()
+        refreshShizukuStatus()
         safeLaunch {
             engine.probeEnvironment()
-            refreshShizukuStatus()
-            refreshApps()
             refreshSystemTools()
             refreshCloud()
             refreshAutomate()
@@ -475,14 +476,38 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
     // ---- Apps Actions ----
 
-    fun refreshApps(userId: Int = _appsState.value.selectedUserId) {
+    fun refreshApps(
+        userId: Int = _appsState.value.selectedUserId,
+        deepScanDataDirs: Boolean = false
+    ) {
         safeLaunch {
-            _appsState.update { it.copy(isLoading = true, selectedUserId = userId) }
+            val hadNoApps = _appsState.value.apps.isEmpty() || _appsState.value.selectedUserId != userId
+            if (hadNoApps) {
+                // 0ms Room cache-first emission so the app list renders immediately before PackageManager sync
+                val (cachedApps, cachedBackups) = engine.loadCachedApps(userId)
+                    .getOrDefault(emptyList<AppEntry>() to emptyList())
+                if (cachedApps.isNotEmpty()) {
+                    _appsState.update { st ->
+                        st.copy(
+                            isLoading = false,
+                            selectedUserId = userId,
+                            apps = cachedApps,
+                            backups = if (st.backups.isEmpty()) cachedBackups else st.backups
+                        )
+                    }
+                } else {
+                    _appsState.update { it.copy(isLoading = true, selectedUserId = userId) }
+                }
+            } else {
+                _appsState.update { it.copy(selectedUserId = userId) }
+            }
+
             val (apps, backups) = engine.listApps(userId).getOrDefault(emptyList<AppEntry>() to emptyList())
+            // Fast in-memory versionCode / APK-mtime diff on routine refresh; batched root data scan only when requested
             val changedPkgs = engine.vault.detectChangedPackages(
                 apps = apps,
                 backups = backups,
-                checkDataDirs = overview.value.isRooted
+                checkDataDirs = deepScanDataDirs && overview.value.isRooted
             ).getOrDefault(emptySet())
             _appsState.update { state ->
                 val updatedInspected = state.inspectedApp?.let { curr ->
@@ -493,7 +518,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
                     apps = apps,
                     backups = backups,
                     inspectedApp = updatedInspected,
-                    detectedChangedPackages = changedPkgs
+                    detectedChangedPackages = if (deepScanDataDirs) changedPkgs else (state.detectedChangedPackages + changedPkgs)
                 )
             }
         }
@@ -503,7 +528,20 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
     fun setSearchBarOpen(open: Boolean) = _appsState.update {
         it.copy(searchBarOpen = open, searchQuery = if (!open) "" else it.searchQuery)
     }
-    fun updateAppFilter(filter: AppFilter) = _appsState.update { it.copy(filter = filter) }
+    fun updateAppFilter(filter: AppFilter) {
+        _appsState.update { it.copy(filter = filter) }
+        if (filter == AppFilter.UPDATED && overview.value.isRooted) {
+            safeLaunch {
+                val cur = _appsState.value
+                val deepChanged = engine.vault.detectChangedPackages(
+                    apps = cur.apps,
+                    backups = cur.backups,
+                    checkDataDirs = true
+                ).getOrDefault(emptySet())
+                _appsState.update { it.copy(detectedChangedPackages = deepChanged) }
+            }
+        }
+    }
     fun updateSortOrder(order: AppSortOrder) = _appsState.update { it.copy(sortOrder = order) }
 
     fun enterAppsMode(mode: AppsScreenMode, openSearch: Boolean = false) {
@@ -1017,7 +1055,16 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun startPathRestore(ref: String, password: String, customTargetPath: String = "") {
-        safeLaunch { engine.startRestore(EngineRestoreRequest.LocalPath(ref, password, customTargetPath)) }
+        startPathRestore(ref, password, customTargetPath, FolderRestoreStrategy.OVERWRITE)
+    }
+
+    fun startPathRestore(
+        ref: String,
+        password: String,
+        customTargetPath: String,
+        strategy: FolderRestoreStrategy
+    ) {
+        safeLaunch { engine.startRestore(EngineRestoreRequest.LocalPath(ref, password, customTargetPath, strategy)) }
         _showOpProgressOverlay.value = true
     }
 

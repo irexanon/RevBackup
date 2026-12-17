@@ -61,14 +61,16 @@ internal object RevDaemonSystemOps {
     }
 
     /**
-     * Queries installed/hidden state and current UID for [packageName] in [userId] via
-     * `pm list packages -U --user <userId>` and `pm list packages -u -U --user <userId>`.
+     * Queries installed/hidden state and current UID for [packageName] in [userId].
+     * Uses ~0.5ms in-process IPackageManager Binder call first, falling back to `pm list packages`.
      */
     fun queryPackageState(packageName: String, userId: Int): JSONObject {
         val out = JSONObject()
         if (!RevSecurityGuards.isValidPackageName(packageName) || userId < 0 || userId > 9999) {
             return out.put("ok", false).put("installed", false).put("hidden", false).put("uid", -1)
         }
+        RevDaemonBinderFastOps.queryPackageStateFast(packageName, userId)?.let { return it }
+
         val activeRes = runFixedProcess(listOf("pm", "list", "packages", "-U", "--user", userId.toString(), packageName), 12)
         val activeUid = parsePmPackageUid(activeRes.second, packageName)
         if (activeUid > 0) {
@@ -104,6 +106,9 @@ internal object RevDaemonSystemOps {
             !RevSecurityGuards.isValidPackageName(installerPackage)
         ) {
             return JSONObject().put("ok", false).put("message", "Invalid package name")
+        }
+        if (RevDaemonBinderFastOps.setInstallerPackageNameFast(packageName, installerPackage)) {
+            return JSONObject().put("ok", true).put("exitCode", 0).put("output", "fast-binder")
         }
         val (code, out) = runFixedProcess(listOf("pm", "set-installer", packageName, installerPackage), 10)
         return JSONObject().put("ok", code == 0).put("exitCode", code).put("output", out)
@@ -229,6 +234,9 @@ internal object RevDaemonSystemOps {
     fun setNotificationPolicy(packageName: String, allowed: Boolean): Boolean {
         if (!RevSecurityGuards.isValidPackageName(packageName)) return false
         val mode = if (allowed) "allow" else "ignore"
+        if (RevDaemonBinderFastOps.setAppOpModeFast(packageName, "POST_NOTIFICATION", mode)) {
+            return true
+        }
         val (code, _) = runFixedProcess(listOf("appops", "set", packageName, "POST_NOTIFICATION", mode), 8)
         return code == 0
     }
@@ -713,25 +721,69 @@ internal object RevDaemonSystemOps {
         }
     }
 
+    @Volatile private var cachedNotifXmlText: String = ""
+    @Volatile private var cachedNotifXmlMtime: Long = -1L
+    @Volatile private var cachedNotifXmlLen: Long = -1L
+    @Volatile private var cachedNotifXmlReadAtMs: Long = 0L
+
     fun readNotificationPolicyXml(): String {
         val file = File(NOTIFICATION_POLICY_PATH)
         if (!file.exists()) return ""
-        val abxRes = runFixedProcess(listOf("abx2xml", NOTIFICATION_POLICY_PATH, "-"), 10)
-        if (abxRes.first == 0 && abxRes.second.contains("<notification-policy")) {
-            return abxRes.second
+        val now = System.currentTimeMillis()
+        val mtime = file.lastModified()
+        val len = file.length()
+        if (cachedNotifXmlText.isNotEmpty() &&
+            mtime == cachedNotifXmlMtime &&
+            len == cachedNotifXmlLen &&
+            (now - cachedNotifXmlReadAtMs) < 15_000L
+        ) {
+            return cachedNotifXmlText
         }
-        return runCatching { file.readText() }.getOrDefault("")
+        val abxRes = runFixedProcess(listOf("abx2xml", NOTIFICATION_POLICY_PATH, "-"), 10)
+        val xml = if (abxRes.first == 0 && abxRes.second.contains("<notification-policy")) {
+            abxRes.second
+        } else {
+            runCatching { file.readText() }.getOrDefault("")
+        }
+        if (xml.isNotEmpty()) {
+            cachedNotifXmlText = xml
+            cachedNotifXmlMtime = mtime
+            cachedNotifXmlLen = len
+            cachedNotifXmlReadAtMs = now
+        }
+        return xml
     }
 
-    fun writeNotificationPolicyPackage(packageName: String, packageBlockXml: String): Boolean {
+    /**
+     * Daemon-side package slice extraction: avoids transferring the entire 1+ MiB
+     * `/data/system/notification_policy.xml` across Android's 1 MiB Binder IPC buffer.
+     */
+    fun readNotificationPolicyPackage(packageName: String): String {
+        if (!RevSecurityGuards.isValidPackageName(packageName)) return ""
+        val fullXml = readNotificationPolicyXml()
+        if (fullXml.isBlank()) return ""
+        return extractNotificationPolicyPackageBlock(fullXml, packageName).orEmpty()
+    }
+
+    fun writeNotificationPolicyPackage(packageName: String, packageBlockXml: String, userId: Int = 0): Boolean {
         if (!RevSecurityGuards.isValidPackageName(packageName) || packageBlockXml.isBlank()) return false
-        if (packageBlockXml.length > 512 * 1024 || packageBlockXml.indexOf('\u0000') >= 0) return false
+        if (packageBlockXml.length > com.revbackup.core.system.NotificationPolicySlicer.MAX_PACKAGE_BLOCK_CHARS ||
+            packageBlockXml.indexOf('\u0000') >= 0
+        ) return false
         val file = File(NOTIFICATION_POLICY_PATH)
         if (!file.exists()) return false
         val abxRes = runFixedProcess(listOf("abx2xml", NOTIFICATION_POLICY_PATH, "-"), 10)
         val isAbx = abxRes.first == 0 && abxRes.second.contains("<notification-policy")
         val fullXml = if (isAbx) abxRes.second else runCatching { file.readText() }.getOrNull() ?: return false
-        val merged = mergeNotificationPolicyPackageBlock(fullXml, packageName, packageBlockXml) ?: return false
+
+        val targetUid = RevDaemonBinderFastOps.resolvePackageUidFast(packageName, userId)
+            .let { if (it > 0) it else queryPackageState(packageName, userId).optInt("uid", -1) }
+        val merged = com.revbackup.core.system.NotificationPolicySlicer.mergePackageBlock(
+            fullXml = fullXml,
+            packageName = packageName,
+            packageBlockXml = packageBlockXml,
+            targetUid = targetUid
+        ) ?: return false
 
         // Keep atomic .xml.bak safety backup before mutating system notification policy
         runCatching { file.copyTo(File("$NOTIFICATION_POLICY_PATH.bak"), overwrite = true) }
@@ -746,43 +798,144 @@ internal object RevDaemonSystemOps {
                 file.writeText(merged)
                 true
             }
-            if (ok) RevPosixFs.restoreconRecursive(file)
+            if (ok) {
+                cachedNotifXmlText = ""
+                cachedNotifXmlReadAtMs = 0L
+                RevPosixFs.restoreconRecursive(file)
+            }
             ok
         } finally {
             tmpXml.delete()
         }
     }
 
-    fun extractNotificationPolicyPackageBlock(fullXml: String, packageName: String): String? {
-        if (fullXml.isBlank() || !RevSecurityGuards.isValidPackageName(packageName)) return null
-        val esc = Regex.escape(packageName)
-        val fullTag = Regex("""<package\b[^>]*name="$esc"[^>]*>.*?</package>""", setOf(RegexOption.DOT_MATCHES_ALL))
-        fullTag.find(fullXml)?.value?.let { return it }
-        val selfTag = Regex("""<package\b[^>]*name="$esc"[^>]*/>""")
-        return selfTag.find(fullXml)?.value
-    }
+    fun extractNotificationPolicyPackageBlock(fullXml: String, packageName: String): String? =
+        com.revbackup.core.system.NotificationPolicySlicer.extractPackageBlock(fullXml, packageName)
 
     fun mergeNotificationPolicyPackageBlock(
         fullXml: String,
         packageName: String,
         packageBlockXml: String
-    ): String? {
-        if (fullXml.isBlank() || packageBlockXml.isBlank() || !RevSecurityGuards.isValidPackageName(packageName)) return null
-        val esc = Regex.escape(packageName)
-        val fullTag = Regex("""<package\b[^>]*name="$esc"[^>]*>.*?</package>""", setOf(RegexOption.DOT_MATCHES_ALL))
-        fullTag.find(fullXml)?.let { m ->
-            return fullXml.replaceRange(m.range, packageBlockXml)
+    ): String? = com.revbackup.core.system.NotificationPolicySlicer.mergePackageBlock(
+        fullXml = fullXml,
+        packageName = packageName,
+        packageBlockXml = packageBlockXml,
+        targetUid = -1
+    )
+
+    /**
+     * Parameterized ART Dex Profile backup (`/data/misc/profiles/cur/<userId>/<pkg>` and
+     * `/data/misc/profiles/ref/<pkg>`) so restored apps launch immediately without JIT warmup lag.
+     */
+    fun backupArtProfiles(
+        packageName: String,
+        userId: Int,
+        outArchivePath: String,
+        passphrase: String
+    ): JSONObject {
+        if (!RevSecurityGuards.isValidPackageName(packageName) || userId < 0 || userId > 9999) {
+            return JSONObject().put("ok", false).put("code", "ERR_INVALID_PACKAGE").put("message", "Invalid package/user")
         }
-        val selfTag = Regex("""<package\b[^>]*name="$esc"[^>]*/>""")
-        selfTag.find(fullXml)?.let { m ->
-            return fullXml.replaceRange(m.range, packageBlockXml)
+        if (!RevSecurityGuards.isAllowedWritePath(outArchivePath)) {
+            return JSONObject().put("ok", false).put("code", "ERR_PATH_REJECTED").put("message", "Invalid archive path")
         }
-        val closeIdx = fullXml.lastIndexOf("</notification-policy>")
-        if (closeIdx <= 0) return null
-        return buildString {
-            append(fullXml, 0, closeIdx)
-            append('\n').append(packageBlockXml).append('\n')
-            append(fullXml, closeIdx, fullXml.length)
+        val curDir = File("/data/misc/profiles/cur/$userId/$packageName")
+        val refDir = File("/data/misc/profiles/ref/$packageName")
+        val sources = buildList {
+            if (curDir.exists() && curDir.isDirectory && curDir.listFiles()?.isNotEmpty() == true) {
+                add(RevArchiveEngine.TreeSource(curDir, "cur", excludeCache = false))
+            }
+            if (refDir.exists() && refDir.isDirectory && refDir.listFiles()?.isNotEmpty() == true) {
+                add(RevArchiveEngine.TreeSource(refDir, "ref", excludeCache = false))
+            }
+        }
+        if (sources.isEmpty()) {
+            return JSONObject().put("ok", false).put("empty", true).put("code", "ERR_EMPTY").put("message", "No ART profiles present")
+        }
+        return runCatching {
+            val outFile = File(outArchivePath)
+            val stats = RevArchiveEngine.packTreesToArchive(
+                sources = sources,
+                outArchiveFile = outFile,
+                passphrase = passphrase
+            )
+            if (stats.entriesProcessed <= 0) {
+                outFile.delete()
+                return@runCatching JSONObject().put("ok", false).put("empty", true).put("code", "ERR_EMPTY")
+            }
+            JSONObject()
+                .put("ok", true)
+                .put("entries", stats.entriesProcessed)
+                .put("bytes", stats.bytesProcessed)
+                .put("archiveSize", outFile.length())
+                .put("sha256", stats.archiveSha256)
+        }.getOrElse { err ->
+            JSONObject().put("ok", false).put("code", "ERR_PACK").put("message", err.message ?: "ART profile backup failed")
+        }
+    }
+
+    /**
+     * Restores ART Dex Profiles into `/data/misc/profiles/cur/<userId>/<pkg>` (owned by [targetUid])
+     * and `/data/misc/profiles/ref/<pkg>` (owned by `system`/1000:targetUid, mode 0640) + triggers
+     * `cmd package compile -m speed-profile <pkg>` asynchronously/fast so ART compiles native oat code.
+     */
+    fun restoreArtProfiles(
+        packageName: String,
+        userId: Int,
+        targetUid: Int,
+        archivePath: String,
+        passphrase: String
+    ): JSONObject {
+        if (!RevSecurityGuards.isValidPackageName(packageName) || userId < 0 || userId > 9999) {
+            return JSONObject().put("ok", false).put("code", "ERR_INVALID_PACKAGE").put("message", "Invalid package/user")
+        }
+        if (!RevSecurityGuards.isAllowedReadPath(archivePath)) {
+            return JSONObject().put("ok", false).put("code", "ERR_PATH_REJECTED").put("message", "Invalid archive path")
+        }
+        val effUid = if (targetUid > 0) targetUid else queryPackageState(packageName, userId).optInt("uid", -1)
+        if (effUid <= 0) {
+            return JSONObject().put("ok", false).put("code", "ERR_UID_NOT_FOUND").put("message", "Target package UID not found")
+        }
+        val curDir = File("/data/misc/profiles/cur/$userId/$packageName").apply { mkdirs() }
+        val refDir = File("/data/misc/profiles/ref/$packageName").apply { mkdirs() }
+        return runCatching {
+            val stats = RevArchiveEngine.unpackArchiveToTargets(
+                archiveFile = File(archivePath),
+                targets = listOf(
+                    RevArchiveEngine.RestoreTarget(
+                        archivePrefix = "cur",
+                        targetDir = curDir,
+                        targetUid = effUid,
+                        targetGid = effUid,
+                        restoreSelinux = true,
+                        requireExplicitOwnership = true
+                    ),
+                    RevArchiveEngine.RestoreTarget(
+                        archivePrefix = "ref",
+                        targetDir = refDir,
+                        targetUid = 1000, // system
+                        targetGid = effUid,
+                        restoreSelinux = true,
+                        requireExplicitOwnership = false
+                    )
+                ),
+                passphrase = passphrase,
+                cleanRestore = false
+            )
+            RevPosixFs.restoreconRecursive(curDir)
+            RevPosixFs.restoreconRecursive(refDir)
+            // Trigger profile-guided dexopt compilation (non-fatal if skipped by ROM)
+            val (compileCode, _) = runFixedProcess(
+                listOf("cmd", "package", "compile", "-m", "speed-profile", packageName),
+                25
+            )
+            JSONObject()
+                .put("ok", true)
+                .put("entries", stats.entriesProcessed)
+                .put("bytes", stats.bytesProcessed)
+                .put("compiled", compileCode == 0)
+        }.getOrElse { err ->
+            JSONObject().put("ok", false).put("code", "ERR_UNPACK").put("message", err.message ?: "ART profile restore failed")
         }
     }
 

@@ -80,13 +80,19 @@ import hashlib
 import struct
 import sys
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+import hmac
+
+
+def hkdf_sha256_subkey(master_key: bytes, nonce_prefix: bytes, role: int) -> bytes:
+    prk = hmac.new(nonce_prefix, master_key, hashlib.sha256).digest()
+    return hmac.new(prk, b"RVB2-v4-subkey" + bytes([role, 1]), hashlib.sha256).digest()
 
 
 def derive_argon2id(password: bytes, salt: bytes, mem_kib: int, iterations: int, parallelism: int) -> bytes:
     try:
         from argon2.low_level import Type, hash_secret_raw
     except ImportError as exc:
-        raise SystemExit("RVB2 v3 requires argon2-cffi: pip install argon2-cffi") from exc
+        raise SystemExit("RVB2 v3/v4 requires argon2-cffi: pip install argon2-cffi") from exc
     return hash_secret_raw(
         secret=password,
         salt=salt,
@@ -109,13 +115,14 @@ def decrypt_file(in_path: str, out_path: str, passphrase: str) -> None:
             raise SystemExit("Truncated header")
         version, role = ver_role[0], ver_role[1]
 
-        if version == 3:
+        if version in (3, 4):
             mem_kib, par_iter, _chunk_size = struct.unpack(">III", fin.read(12))
             parallelism = (par_iter >> 16) & 0xFFFF
             iterations = par_iter & 0xFFFF
             salt = fin.read(16)
             nonce_prefix = fin.read(8)
-            key = derive_argon2id(pwd, salt, mem_kib, iterations, parallelism)
+            master = derive_argon2id(pwd, salt, mem_kib, iterations, parallelism)
+            key = hkdf_sha256_subkey(master, nonce_prefix, role) if version == 4 else master
         elif version == 2:
             iterations, _chunk_size = struct.unpack(">II", fin.read(8))
             salt = fin.read(16)

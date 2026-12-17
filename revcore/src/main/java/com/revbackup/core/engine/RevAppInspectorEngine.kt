@@ -17,6 +17,9 @@ import com.revbackup.core.store.PartStatus
 import javax.crypto.AEADBadTagException
 import com.revbackup.core.privilege.SecurityValidators
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -43,67 +46,126 @@ class RevAppInspectorEngine(
         store.appendAudit(op, target, status, detail, code)
     private suspend fun listLocalBackups(packageFilter: String? = null) = browser.listLocalBackups(packageFilter)
 
+    @Volatile
+    private var lastResolvedLocaleTag: String? = null
+
+    private fun checkAndRecordLocaleMatch(): Boolean {
+        val currentTag = Locale.getDefault().toLanguageTag()
+        val memTag = lastResolvedLocaleTag
+        if (memTag != null) {
+            val matched = memTag == currentTag
+            if (!matched) {
+                lastResolvedLocaleTag = currentTag
+                runCatching { File(store.stateDir, "app_cache_locale.txt").writeText(currentTag) }
+            }
+            return matched
+        }
+        val marker = File(store.stateDir, "app_cache_locale.txt")
+        val diskTag = runCatching { if (marker.exists()) marker.readText().trim() else "" }.getOrDefault("")
+        lastResolvedLocaleTag = currentTag
+        if (diskTag != currentTag) {
+            runCatching {
+                marker.parentFile?.mkdirs()
+                marker.writeText(currentTag)
+            }
+            return false
+        }
+        return true
+    }
+
     suspend fun listInstalledApps(
         excludedPackages: Set<String>,
         backupCounts: Map<String, Pair<Int, String?>>,
         cachedAppsByPkg: Map<String, AppEntry> = emptyMap()
     ): List<AppEntry> = withContext(Dispatchers.IO) {
         val pm = store.env.packageManager
-        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            PackageManager.GET_META_DATA
-        } else {
-            @Suppress("DEPRECATION")
-            PackageManager.GET_META_DATA
-        }
+        val flags = PackageManager.GET_META_DATA
         val packages = runCatching { pm.getInstalledPackages(flags) }.getOrDefault(emptyList())
-        packages.mapNotNull { pkgInfo ->
-            val appInfo = pkgInfo.applicationInfo ?: return@mapNotNull null
-            val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0 ||
-                (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
-            val label = runCatching { pm.getApplicationLabel(appInfo).toString() }
-                .getOrDefault(pkgInfo.packageName)
-            val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                pkgInfo.longVersionCode
-            } else {
-                @Suppress("DEPRECATION")
-                pkgInfo.versionCode.toLong()
-            }
-            val splitDirs = appInfo.splitSourceDirs?.toList().orEmpty()
-            val baseFile = appInfo.sourceDir?.let { File(it) }
-            val totalApkSize = (baseFile?.takeIf { it.exists() }?.length() ?: 0L) +
-                splitDirs.sumOf { File(it).takeIf { f -> f.exists() }?.length() ?: 0L }
-            val installer = resolveInstallerPackage(pm, pkgInfo.packageName)
-            val sharedLibs = appInfo.sharedLibraryFiles?.toList().orEmpty()
-            val backupMeta = backupCounts[pkgInfo.packageName]
-            val lastUpdateMs = pkgInfo.lastUpdateTime
-            val cached = cachedAppsByPkg[pkgInfo.packageName]
-            val keepCachedSizes = cached != null && cached.lastUpdateTimeMs == lastUpdateMs && lastUpdateMs > 0L
+        if (packages.isEmpty()) return@withContext emptyList()
 
-            AppEntry(
-                packageName = pkgInfo.packageName,
-                label = label,
-                versionName = pkgInfo.versionName ?: "1.0",
-                versionCode = versionCode,
-                isSystem = isSystem,
-                isSplitApk = splitDirs.isNotEmpty(),
-                splitCount = splitDirs.size,
-                apkSizeBytes = totalApkSize,
-                userId = 0,
-                excluded = excludedPackages.contains(pkgInfo.packageName),
-                installerPackage = installer,
-                isSystemMounted = false,
-                backupCount = backupMeta?.first ?: 0,
-                latestBackupAt = backupMeta?.second,
-                sourceDir = appInfo.sourceDir.orEmpty(),
-                splitSourceDirs = splitDirs,
-                isEnabled = appInfo.enabled,
-                sharedLibs = sharedLibs,
-                dataSizeBytes = if (keepCachedSizes) cached.dataSizeBytes else 0L,
-                externalSizeBytes = if (keepCachedSizes) cached.externalSizeBytes else 0L,
-                obbSizeBytes = if (keepCachedSizes) cached.obbSizeBytes else 0L,
-                lastUpdateTimeMs = lastUpdateMs
-            )
-        }.sortedWith(compareBy<AppEntry> { it.isSystem }.thenBy { it.label.lowercase(Locale.US) })
+        val localeMatches = cachedAppsByPkg.isNotEmpty() && checkAndRecordLocaleMatch()
+
+        val resolved = coroutineScope {
+            packages.chunked(32).map { chunk ->
+                async(Dispatchers.IO) {
+                    chunk.mapNotNull { pkgInfo ->
+                        val appInfo = pkgInfo.applicationInfo ?: return@mapNotNull null
+                        val pkgName = pkgInfo.packageName
+                        val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0 ||
+                            (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+                        val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            pkgInfo.longVersionCode
+                        } else {
+                            @Suppress("DEPRECATION")
+                            pkgInfo.versionCode.toLong()
+                        }
+                        val lastUpdateMs = pkgInfo.lastUpdateTime
+                        val cached = cachedAppsByPkg[pkgName]
+                        val splitDirs = appInfo.splitSourceDirs?.toList().orEmpty()
+
+                        // Fast reuse when package version + lastUpdateTime + device locale are unchanged (0 Binder/AssetManager/stat calls)
+                        val canReuseCachedMeta = localeMatches &&
+                            cached != null &&
+                            lastUpdateMs > 0L &&
+                            cached.lastUpdateTimeMs == lastUpdateMs &&
+                            cached.versionCode == versionCode &&
+                            cached.splitCount == splitDirs.size &&
+                            cached.label.isNotBlank() &&
+                            cached.apkSizeBytes > 0L
+
+                        val label = if (canReuseCachedMeta) {
+                            cached!!.label
+                        } else {
+                            runCatching { pm.getApplicationLabel(appInfo).toString() }.getOrDefault(pkgName)
+                        }
+
+                        val totalApkSize = if (canReuseCachedMeta) {
+                            cached!!.apkSizeBytes
+                        } else {
+                            val baseFile = appInfo.sourceDir?.let { File(it) }
+                            (baseFile?.takeIf { it.exists() }?.length() ?: 0L) +
+                                splitDirs.sumOf { File(it).takeIf { f -> f.exists() }?.length() ?: 0L }
+                        }
+
+                        val installer = if (canReuseCachedMeta) {
+                            cached!!.installerPackage
+                        } else {
+                            resolveInstallerPackage(pm, pkgName)
+                        }
+
+                        val keepCachedSizes = cached != null && cached.lastUpdateTimeMs == lastUpdateMs && lastUpdateMs > 0L
+                        val sharedLibs = appInfo.sharedLibraryFiles?.toList().orEmpty()
+                        val backupMeta = backupCounts[pkgName]
+
+                        AppEntry(
+                            packageName = pkgName,
+                            label = label,
+                            versionName = pkgInfo.versionName ?: "1.0",
+                            versionCode = versionCode,
+                            isSystem = isSystem,
+                            isSplitApk = splitDirs.isNotEmpty(),
+                            splitCount = splitDirs.size,
+                            apkSizeBytes = totalApkSize,
+                            userId = 0,
+                            excluded = excludedPackages.contains(pkgName),
+                            installerPackage = installer,
+                            isSystemMounted = false,
+                            backupCount = backupMeta?.first ?: 0,
+                            latestBackupAt = backupMeta?.second,
+                            sourceDir = appInfo.sourceDir.orEmpty(),
+                            splitSourceDirs = splitDirs,
+                            isEnabled = appInfo.enabled,
+                            sharedLibs = sharedLibs,
+                            dataSizeBytes = if (keepCachedSizes) cached!!.dataSizeBytes else 0L,
+                            externalSizeBytes = if (keepCachedSizes) cached!!.externalSizeBytes else 0L,
+                            obbSizeBytes = if (keepCachedSizes) cached!!.obbSizeBytes else 0L,
+                            lastUpdateTimeMs = lastUpdateMs
+                        )
+                    }
+                }
+            }.awaitAll().flatten()
+        }
+        resolved.sortedWith(compareBy<AppEntry> { it.isSystem }.thenBy { it.label.lowercase(Locale.US) })
     }
 
     /**

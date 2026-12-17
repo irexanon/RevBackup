@@ -214,9 +214,16 @@ class RevAppBackupEngine(
                 }
 
                 val apkBytes = sourceFiles.sumOf { it.second.length() }
-                val totalBytes = apkBytes +
-                    readableExtras.values.sumOf { calculateDirectorySize(it) }
                 val cfg = store.readConfig()
+                val ampleFreeSpace = !request.dryRun && (
+                    cfg.skipSpaceChecks || !cfg.spacePreflight ||
+                        runCatching { StatFs(backupsRoot.absolutePath).availableBytes >= 4L * 1024L * 1024L * 1024L }.getOrDefault(false)
+                    )
+                val totalBytes = if (ampleFreeSpace) {
+                    apkBytes
+                } else {
+                    apkBytes + readableExtras.values.sumOf { calculateDirectorySize(it) }
+                }
                 if (!request.dryRun) {
                     store.checkFreeSpaceBytes(apkBytes).getOrThrow()
                 }
@@ -251,23 +258,38 @@ class RevAppBackupEngine(
             )
             allocatedDir = backupDir
 
-            // Save app icon locally so uninstalled backups retain their icon cleanly
+            // Save app icon locally so uninstalled backups retain their icon cleanly (reuse cached icon.png for same versionCode)
             runCatching {
-                val drawable = store.env.packageManager.getApplicationIcon(app.packageName)
-                val bmp = if (drawable is BitmapDrawable && drawable.bitmap != null) {
-                    drawable.bitmap
-                } else {
-                    Bitmap.createBitmap(
-                        drawable.intrinsicWidth.coerceIn(48, 128),
-                        drawable.intrinsicHeight.coerceIn(48, 128),
-                        Bitmap.Config.ARGB_8888
-                    ).also { b ->
-                        val c = Canvas(b)
-                        drawable.setBounds(0, 0, c.width, c.height)
-                        drawable.draw(c)
+                val targetIcon = File(backupDir, "icon.png")
+                val vcSuffix = "_${app.versionCode}"
+                val reusableIcon = unified.scopeRoot(BackupKind.APP, app.packageName)
+                    .listFiles()
+                    ?.firstOrNull { sibling ->
+                        sibling.isDirectory &&
+                            sibling != backupDir &&
+                            sibling.name.endsWith(vcSuffix) &&
+                            File(sibling, "icon.png").let { it.isFile && it.length() > 64L }
                     }
+                    ?.let { File(it, "icon.png") }
+                if (reusableIcon != null) {
+                    reusableIcon.copyTo(targetIcon, overwrite = true)
+                } else {
+                    val drawable = store.env.packageManager.getApplicationIcon(app.packageName)
+                    val bmp = if (drawable is BitmapDrawable && drawable.bitmap != null) {
+                        drawable.bitmap
+                    } else {
+                        Bitmap.createBitmap(
+                            drawable.intrinsicWidth.coerceIn(48, 128),
+                            drawable.intrinsicHeight.coerceIn(48, 128),
+                            Bitmap.Config.ARGB_8888
+                        ).also { b ->
+                            val c = Canvas(b)
+                            drawable.setBounds(0, 0, c.width, c.height)
+                            drawable.draw(c)
+                        }
+                    }
+                    FileOutputStream(targetIcon).use { bmp.compress(Bitmap.CompressFormat.PNG, 95, it) }
                 }
-                FileOutputStream(File(backupDir, "icon.png")).use { bmp.compress(Bitmap.CompressFormat.PNG, 95, it) }
             }
 
             var requestedPermCount = 0
@@ -327,7 +349,12 @@ class RevAppBackupEngine(
                 FileOutputStream(apkTmp).use { rawFos ->
                     val digestOut = DigestOutputStream(BufferedOutputStream(rawFos, 512 * 1024), apkDigest)
                     val baseOut = if (shouldEncrypt) {
-                        RevVaultCrypto.openEncryptingStream(digestOut, effectivePass, RevVaultCrypto.ROLE_APP_ARCHIVE)
+                        RevVaultCrypto.openEncryptingStream(
+                            rawOut = digestOut,
+                            passphrase = effectivePass,
+                            role = RevVaultCrypto.ROLE_APP_ARCHIVE,
+                            useSessionSubkey = true
+                        )
                     } else {
                         digestOut
                     }
@@ -385,7 +412,7 @@ class RevAppBackupEngine(
             val excludeCache = !(request.backupCacheOverride ?: cfg.includeCache)
             readableExtras.entries.forEachIndexed { idx, (itemType, srcDir) ->
                 val partStart = System.currentTimeMillis()
-                val estPartBytes = calculateDirectorySize(srcDir)
+                val estPartBytes = if (ampleFreeSpace) 0L else calculateDirectorySize(srcDir)
                 val spaceCheck = if (estPartBytes > 0L) store.checkFreeSpaceBytes(estPartBytes) else Result.success(0L)
                 if (spaceCheck.isFailure) {
                     partsList.add(
@@ -401,7 +428,7 @@ class RevAppBackupEngine(
                     return@forEachIndexed
                 }
                 val finalPart = File(backupDir, if (shouldEncrypt) "${itemType.apiKey}.zip.rvb2" else "${itemType.apiKey}.zip")
-                val partTmp = File(context.cacheDir, ".rev_part_${System.currentTimeMillis()}_${itemType.apiKey}.tmp")
+                val partTmp = File(backupDir, ".rev_part_${System.currentTimeMillis()}_${itemType.apiKey}.tmp")
                 val basePct = 60 + (idx * 8)
                 onProgress(basePct, "archiving", itemType.apiKey)
                 var partEntries = 0
@@ -410,7 +437,12 @@ class RevAppBackupEngine(
                     try {
                         FileOutputStream(partTmp).use { rawFos ->
                             val baseOut = if (shouldEncrypt) {
-                                RevVaultCrypto.openEncryptingStream(rawFos, effectivePass, RevVaultCrypto.ROLE_APP_ARCHIVE)
+                                RevVaultCrypto.openEncryptingStream(
+                                    rawOut = BufferedOutputStream(rawFos, 256 * 1024),
+                                    passphrase = effectivePass,
+                                    role = RevVaultCrypto.ROLE_APP_ARCHIVE,
+                                    useSessionSubkey = true
+                                )
                             } else {
                                 BufferedOutputStream(rawFos, 256 * 1024)
                             }

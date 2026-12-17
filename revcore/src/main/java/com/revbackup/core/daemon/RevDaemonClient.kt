@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.DeadObjectException
 import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import android.os.RemoteException
 import com.revbackup.core.ipc.IRevDaemon
 import com.revbackup.core.ipc.IRevProgressCallback
@@ -41,14 +42,22 @@ object RevDaemonClient {
         }
     }
 
+    private val isAndroidRuntime: Boolean =
+        System.getProperty("java.vm.name").orEmpty().contains("Dalvik", ignoreCase = true)
+
     suspend fun getOrBind(
         context: Context,
         backend: Backend,
         timeoutMs: Long = 10_000L
     ): IRevDaemon? = bindMutex.withLock {
+        if (!isAndroidRuntime) return@withLock null
         val current = cachedDaemon
         if (current != null && activeBackend == backend && current.asBinder().isBinderAlive) {
             return@withLock current
+        }
+        when (backend) {
+            Backend.ROOT -> if (com.revbackup.core.privilege.RootShell.probeRootBackend() == com.revbackup.core.model.RootBackend.NONE) return@withLock null
+            Backend.SHIZUKU -> if (!runCatching { Shizuku.pingBinder() }.getOrDefault(false)) return@withLock null
         }
         unbindLocked(context.applicationContext)
         val appCtx = context.applicationContext
@@ -72,7 +81,7 @@ object RevDaemonClient {
             }
         }
 
-        withContext(Dispatchers.Main) {
+        withContext(Dispatchers.Main.immediate) {
             when (backend) {
                 Backend.ROOT -> {
                     activeRootConn = conn
@@ -518,23 +527,112 @@ object RevDaemonClient {
     suspend fun setNotificationBubblePreference(context: Context, backend: Backend, packageName: String, userId: Int, bubblePref: Int): Boolean =
         callDaemonBoolean(context, backend) { it.setNotificationBubblePreference(packageName, userId, bubblePref) }
 
+    suspend fun openFileDescriptor(
+        context: Context,
+        backend: Backend,
+        path: String,
+        mode: String = "r"
+    ): ParcelFileDescriptor? = callDaemon<ParcelFileDescriptor?>(context, backend, null) { d ->
+        d.openFileDescriptor(path, mode)
+    }
+
+    suspend fun packArchiveToFd(
+        context: Context,
+        backend: Backend,
+        requestJson: String,
+        outFd: ParcelFileDescriptor,
+        onProgress: (Int, String, String, Long, Long) -> Unit = { _, _, _, _, _ -> }
+    ): JSONObject = callDaemonJson(context, backend) { d ->
+        d.packArchiveToFd(requestJson, outFd, progressCallback(onProgress))
+    }
+
+    suspend fun unpackArchiveFromFd(
+        context: Context,
+        backend: Backend,
+        inFd: ParcelFileDescriptor,
+        requestJson: String,
+        onProgress: (Int, String, String, Long, Long) -> Unit = { _, _, _, _, _ -> }
+    ): JSONObject = callDaemonJson(context, backend) { d ->
+        d.unpackArchiveFromFd(inFd, requestJson, progressCallback(onProgress))
+    }
+
+    suspend fun listArchiveEntriesPage(
+        context: Context,
+        backend: Backend,
+        archivePath: String,
+        passphrase: String = "",
+        offset: Int = 0,
+        limit: Int = 250
+    ): JSONObject = callDaemonJson(context, backend) { d ->
+        d.listArchiveEntriesPage(archivePath, passphrase, offset, limit)
+    }
+
+    suspend fun ensureSmsPermissionAllowlisted(
+        context: Context,
+        backend: Backend,
+        packageName: String,
+        userId: Int = 0
+    ): Boolean = callDaemonBoolean(context, backend) { d ->
+        d.ensureSmsPermissionAllowlisted(packageName, userId)
+    }
+
+    suspend fun inspectInstallVerifierState(
+        context: Context,
+        backend: Backend
+    ): JSONObject = callDaemonJson(context, backend) { d ->
+        d.inspectInstallVerifierState()
+    }
+
+    suspend fun readNotificationPolicyPackage(
+        context: Context,
+        backend: Backend,
+        packageName: String
+    ): String = callDaemon(context, backend, "") { d ->
+        d.readNotificationPolicyPackage(packageName).orEmpty()
+    }
+
+    suspend fun backupArtProfiles(
+        context: Context,
+        backend: Backend,
+        packageName: String,
+        userId: Int,
+        outArchivePath: String,
+        passphrase: String = ""
+    ): JSONObject = callDaemonJson(context, backend) { d ->
+        d.backupArtProfiles(packageName, userId, outArchivePath, passphrase)
+    }
+
+    suspend fun restoreArtProfiles(
+        context: Context,
+        backend: Backend,
+        packageName: String,
+        userId: Int,
+        targetUid: Int,
+        archivePath: String,
+        passphrase: String = ""
+    ): JSONObject = callDaemonJson(context, backend) { d ->
+        d.restoreArtProfiles(packageName, userId, targetUid, archivePath, passphrase)
+    }
+
     suspend fun unbind(context: Context) = bindMutex.withLock {
         unbindLocked(context.applicationContext)
     }
 
     private suspend fun unbindLocked(appCtx: Context) {
-        withContext(Dispatchers.Main) {
-            activeRootConn?.let { conn ->
-                runCatching { RootService.unbind(conn) }
-                activeRootConn = null
+        if (activeRootConn != null || activeShizukuConn != null || activeShizukuArgs != null) {
+            withContext(Dispatchers.Main.immediate) {
+                activeRootConn?.let { conn ->
+                    runCatching { RootService.unbind(conn) }
+                    activeRootConn = null
+                }
+                val sArgs = activeShizukuArgs
+                val sConn = activeShizukuConn
+                if (sArgs != null && sConn != null) {
+                    runCatching { Shizuku.unbindUserService(sArgs, sConn, true) }
+                }
+                activeShizukuArgs = null
+                activeShizukuConn = null
             }
-            val sArgs = activeShizukuArgs
-            val sConn = activeShizukuConn
-            if (sArgs != null && sConn != null) {
-                runCatching { Shizuku.unbindUserService(sArgs, sConn, true) }
-            }
-            activeShizukuArgs = null
-            activeShizukuConn = null
         }
         cachedDaemon = null
         activeBackend = null

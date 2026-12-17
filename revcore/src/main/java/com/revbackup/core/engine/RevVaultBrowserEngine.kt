@@ -302,6 +302,7 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
         ref: String,
         passphrase: String,
         customTargetPath: String = "",
+        strategy: FolderRestoreStrategy = FolderRestoreStrategy.OVERWRITE,
         onProgress: (Int, String, String) -> Unit
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
@@ -354,22 +355,23 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
                 onProgress(55, "restoring", targetPath)
                 val stats = try {
                     RevArchiveEngine.unpackArchiveToTargets(
-                    archiveFile = archiveFile,
-                    targets = listOf(
-                        RevArchiveEngine.RestoreTarget(
-                            archivePrefix = "",
-                            targetDir = targetDir,
-                            targetUid = -1,
-                            targetGid = -1,
-                            restoreSelinux = false,
-                            requireExplicitOwnership = false
-                        )
-                    ),
-                    passphrase = resolvedTarPass,
-                    cleanRestore = false,
-                    onProgress = { pct, item, _, _ ->
-                        onProgress(55 + (pct * 45) / 100, "restoring", item)
-                    }
+                        archiveFile = archiveFile,
+                        targets = listOf(
+                            RevArchiveEngine.RestoreTarget(
+                                archivePrefix = "",
+                                targetDir = targetDir,
+                                targetUid = -1,
+                                targetGid = -1,
+                                restoreSelinux = false,
+                                requireExplicitOwnership = false
+                            )
+                        ),
+                        passphrase = resolvedTarPass,
+                        cleanRestore = strategy == FolderRestoreStrategy.CLEAN_SYNC,
+                        skipExisting = strategy == FolderRestoreStrategy.MISSING_ONLY,
+                        onProgress = { pct, item, _, _ ->
+                            onProgress(55 + (pct * 45) / 100, "restoring", item)
+                        }
                     )
                 } catch (e: IllegalStateException) {
                     if (e.message?.startsWith("ERR_EMPTY_ARCHIVE") == true) {
@@ -400,6 +402,10 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
 
             try {
                 val targetDir = File(targetPath).apply { mkdirs() }
+                if (strategy == FolderRestoreStrategy.CLEAN_SYNC) {
+                    targetDir.listFiles()?.forEach { it.deleteRecursively() }
+                }
+                val skipExisting = strategy == FolderRestoreStrategy.MISSING_ONLY
                 var count = 0
                 onProgress(65, "restoring", targetPath)
                 ZipInputStream(BufferedInputStream(FileInputStream(tempZip))).use { zis ->
@@ -407,9 +413,11 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
                     while (entry != null) {
                         val out = SecurityValidators.requirePathUnderTarget(targetDir, entry.name)
                         if (!entry.isDirectory) {
-                            out.parentFile?.mkdirs()
-                            FileOutputStream(out).use { zis.copyTo(it, 64 * 1024) }
-                            count++
+                            if (!(skipExisting && out.exists())) {
+                                out.parentFile?.mkdirs()
+                                FileOutputStream(out).use { zis.copyTo(it, 64 * 1024) }
+                                count++
+                            }
                         } else {
                             out.mkdirs()
                         }

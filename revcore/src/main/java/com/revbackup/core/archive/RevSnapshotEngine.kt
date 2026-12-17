@@ -462,7 +462,12 @@ object RevSnapshotEngine {
         try {
             FileOutputStream(tmp).use { fos ->
                 if (passphrase.isNotBlank()) {
-                    val enc = RevVaultCrypto.openEncryptingStream(fos, passphrase, RevVaultCrypto.ROLE_APP_ARCHIVE)
+                    val enc = RevVaultCrypto.openEncryptingStream(
+                        rawOut = fos,
+                        passphrase = passphrase,
+                        role = RevVaultCrypto.ROLE_APP_ARCHIVE,
+                        useSessionSubkey = true
+                    )
                     try {
                         enc.write(plainBytes)
                     } catch (t: Throwable) {
