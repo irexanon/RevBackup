@@ -227,10 +227,10 @@ fun WavyProgressBar(
 }
 
 /**
- * Floating pill navigation bar matching Stitch SwiftVault's 4-tab M3E capsule dock.
+ * Full-width docked Material 3 bottom navigation bar respecting system navigation bar insets.
  */
 @Composable
-fun FloatingPillBottomBar(
+fun FullWidthBottomNavBar(
     tabs: List<FloatingNavTab>,
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
@@ -242,114 +242,52 @@ fun FloatingPillBottomBar(
     val isSwift = LocalThemeStyle.current == AppThemeStyle.SWIFT && !LocalDynamicColor.current
     val barColor = when {
         isSwift && vault.navBarContainer != Color.Unspecified -> vault.navBarContainer
-        else -> cs.surfaceContainerHigh
+        else -> cs.surfaceContainer
     }
-    val borderColor = if (isSwift) vault.cardBorder.copy(alpha = 0.8f) else cs.outlineVariant.copy(alpha = 0.35f)
+    val topDividerColor = if (isSwift) vault.subtleDivider else cs.outlineVariant.copy(alpha = 0.4f)
 
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .windowInsetsPadding(WindowInsets.navigationBars)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Surface(
-            modifier = Modifier
-                .widthIn(max = 540.dp)
-                .fillMaxWidth(),
-            shape = RoundedCornerShape(28.dp),
-            color = barColor,
-            tonalElevation = 3.dp,
-            shadowElevation = 4.dp,
-            border = BorderStroke(1.dp, borderColor)
+    Column(modifier = modifier.fillMaxWidth()) {
+        HorizontalDivider(thickness = 0.5.dp, color = topDividerColor)
+        NavigationBar(
+            modifier = Modifier.fillMaxWidth(),
+            containerColor = barColor,
+            contentColor = cs.onSurface,
+            tonalElevation = 0.dp,
+            windowInsets = NavigationBarDefaults.windowInsets
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(64.dp)
-                    .padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                tabs.forEach { tab ->
-                    val selected = selectedIndex == tab.index
-                    val interactionSource = remember { MutableInteractionSource() }
-                    val iconScale by animateFloatAsState(
-                        targetValue = if (selected) 1.07f else 1f,
-                        animationSpec = RevMotion.fastSpatial(),
-                        label = "nav_icon_scale"
-                    )
-                    val indicatorWidth by animateDpAsState(
-                        targetValue = if (selected) 56.dp else 0.dp,
-                        animationSpec = RevMotion.fastSpatial(),
-                        label = "nav_pill_w"
-                    )
-                    val pillBg by animateColorAsState(
-                        targetValue = if (selected) cs.secondaryContainer else Color.Transparent,
-                        animationSpec = RevMotion.fastEffects(),
-                        label = "nav_pill_bg"
-                    )
-                    val iconTint by animateColorAsState(
-                        targetValue = if (selected) cs.onSecondaryContainer else cs.onSurfaceVariant,
-                        animationSpec = RevMotion.fastEffects(),
-                        label = "nav_icon_tint"
-                    )
-                    val labelColor by animateColorAsState(
-                        targetValue = if (selected) cs.onSurface else cs.onSurfaceVariant,
-                        animationSpec = RevMotion.fastEffects(),
-                        label = "nav_label_color"
-                    )
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .pressBounce(interactionSource, scaleDown = 0.92f)
-                            .clickable(
-                                interactionSource = interactionSource,
-                                indication = null,
-                                role = androidx.compose.ui.semantics.Role.Tab,
-                                onClick = {
-                                    if (!selected) haptics.tick()
-                                    onSelect(tab.index)
-                                }
-                            )
-                            .testTag(tab.tag),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .width(56.dp)
-                                .height(30.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .width(indicatorWidth)
-                                    .height(30.dp)
-                                    .clip(CircleShape)
-                                    .background(pillBg)
-                            )
-                            Icon(
-                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                contentDescription = tab.label,
-                                tint = iconTint,
-                                modifier = Modifier
-                                    .size(21.dp)
-                                    .scale(iconScale)
-                            )
-                        }
-                        Spacer(Modifier.height(3.dp))
+            tabs.forEach { tab ->
+                val selected = selectedIndex == tab.index
+                NavigationBarItem(
+                    selected = selected,
+                    onClick = {
+                        if (!selected) haptics.tick()
+                        onSelect(tab.index)
+                    },
+                    icon = {
+                        Icon(
+                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                            contentDescription = tab.label
+                        )
+                    },
+                    label = {
                         Text(
                             text = tab.label,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = labelColor,
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis
                         )
-                    }
-                }
+                    },
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = cs.onSecondaryContainer,
+                        selectedTextColor = cs.onSurface,
+                        indicatorColor = cs.secondaryContainer,
+                        unselectedIconColor = cs.onSurfaceVariant,
+                        unselectedTextColor = cs.onSurfaceVariant
+                    ),
+                    modifier = Modifier.testTag(tab.tag)
+                )
             }
         }
     }

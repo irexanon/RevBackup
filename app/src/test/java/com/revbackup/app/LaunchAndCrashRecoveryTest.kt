@@ -5,6 +5,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ActivityScenario
@@ -77,6 +78,12 @@ class LaunchAndCrashRecoveryTest {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             composeRule.waitForIdle()
 
+            // Tapping Root Status on Home should not show any mode-guide popup
+            composeRule.onNodeWithTag("home_screen_list").performScrollToNode(hasTestTag("home_mode_pill"))
+            composeRule.onNodeWithTag("home_mode_pill").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("Works without root").assertDoesNotExist()
+
             // Open Apps from Home
             composeRule.onNodeWithTag("home_screen_list").performScrollToNode(hasTestTag("cat_apps"))
             composeRule.onNodeWithTag("cat_apps").performClick()
@@ -84,16 +91,16 @@ class LaunchAndCrashRecoveryTest {
             scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
             composeRule.waitForIdle()
 
-            // Navigate to Settings and toggle every ConnectedGroupItem switch row
+            // Navigate to Settings via full-width bottom navbar and toggle remaining ConnectedGroupItem switch rows
             composeRule.onNodeWithTag("nav_settings").performClick()
             composeRule.waitForIdle()
+            composeRule.onNodeWithTag("settings_haptics_switch").assertDoesNotExist()
+            composeRule.onNodeWithTag("settings_compact_storage_switch").assertDoesNotExist()
 
             for (sw in listOf(
                 "settings_dynamic_colors_switch",
                 "settings_amoled_switch",
-                "settings_haptics_switch",
                 "settings_reduce_motion_switch",
-                "settings_compact_storage_switch",
                 "settings_notif_sounds_switch"
             )) {
                 composeRule.onNodeWithTag("settings_screen_list").performScrollToNode(hasTestTag(sw))

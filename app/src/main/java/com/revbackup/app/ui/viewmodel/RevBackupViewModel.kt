@@ -2107,10 +2107,6 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         safeLaunch { prefsRepo.setReduceMotion(enabled) }
     }
 
-    fun setHapticsEnabled(enabled: Boolean) {
-        safeLaunch { prefsRepo.setHapticsEnabled(enabled) }
-    }
-
     fun previewAccessMode(accessMode: String) {
         PrivilegeManager.setPreferredMode(accessMode)
         safeLaunch {
@@ -2257,10 +2253,6 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     // ---- v2.6.0 Parity Features (Keyring, Bulk Delete, AppLabelConfigs, Labs, SLog, UI Prefs) ----
-
-    fun setCompactStorageInfo(compact: Boolean) {
-        safeLaunch { prefsRepo.setCompactStorageInfo(compact) }
-    }
 
     fun dismissWifiBatchNotice() {
         safeLaunch { prefsRepo.setWifiBatchNoticeDismissed(true) }
@@ -2481,7 +2473,6 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
                 put("theme", prefs.theme.name)
                 put("theme_style", prefs.themeStyle.name)
                 put("amoled_black", prefs.amoledBlack)
-                put("compact_storage_info", prefs.compactStorageInfo)
                 put("app_tags", org.json.JSONObject(prefs.appTags.mapValues { org.json.JSONArray(it.value) }))
             }.toString()
             engine.system.exportPortableSettingsJson(hostJson).onOk { file ->
@@ -2496,9 +2487,6 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
             engine.system.importPortableSettingsJson(rawJsonText).onOk { hostPrefsRaw ->
                 runCatching {
                     val obj = org.json.JSONObject(hostPrefsRaw)
-                    if (obj.has("compact_storage_info")) {
-                        prefsRepo.setCompactStorageInfo(obj.optBoolean("compact_storage_info", false))
-                    }
                     obj.optJSONObject("app_tags")?.let { tagsObj ->
                         val map = mutableMapOf<String, List<String>>()
                         val keys = tagsObj.keys()

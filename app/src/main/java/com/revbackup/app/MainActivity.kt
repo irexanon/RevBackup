@@ -48,7 +48,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.revbackup.app.ui.components.ActiveOperationsBanner
 import com.revbackup.app.ui.components.FloatingNavTab
-import com.revbackup.app.ui.components.FloatingPillBottomBar
+import com.revbackup.app.ui.components.FullWidthBottomNavBar
 import com.revbackup.app.ui.screens.*
 import com.revbackup.app.ui.theme.ThemePreference
 import com.revbackup.app.ui.theme.RevBackupTheme
@@ -1372,7 +1372,7 @@ private fun RevBackupAppShell(
                         contentWindowInsets = WindowInsets(0, 0, 0, 0),
                         bottomBar = {
                             if (!useRail) {
-                                FloatingPillBottomBar(
+                                FullWidthBottomNavBar(
                                     tabs = tabs,
                                     selectedIndex = currentTab,
                                     onSelect = { currentTab = it }
@@ -1467,13 +1467,11 @@ when (tab) {
                                                         onRequestShizuku = vm::requestShizukuPermission,
                                                         onRefresh = vm::refreshAll,
                                                         onQuickBackup = vm::startQuickBackupUserApps,
-                                                        onSetPreferredAccessMode = vm::setPreferredAccessMode,
                                                         onNavigate = ::handleHomeDestination,
                                                         onCancelOp = vm::cancelOperation,
                                                         onDismissOp = vm::dismissCompletedOp,
                                                         onInspectProgress = vm::openOperationProgressOverlay,
                                                         onVerifyAllBackups = vm::startVerifyAllBackups,
-                                                        compactStorageInfo = uiPrefs.compactStorageInfo,
                                                         pinnedQuickActions = uiPrefs.pinnedQuickActions,
                                                         onRunPinnedAction = { key ->
                                                             when (key) {
@@ -1623,7 +1621,6 @@ when (tab) {
                                                                 context.startActivity(launch)
                                                             }
                                                         },
-                                                        onSetCompactStorageInfo = vm::setCompactStorageInfo,
                                                         onOpenSwipeActions = { navigate(ActiveSubScreen.SWIPE_ACTIONS) },
                                                         onOpenAppLabelConfigs = { navigate(ActiveSubScreen.APP_LABEL_CONFIGS) },
                                                         onOpenMultipleBackups = { navigate(ActiveSubScreen.MULTIPLE_BACKUPS) },
@@ -1632,8 +1629,7 @@ when (tab) {
                                                         onOpenEncryptionKeyring = { navigate(ActiveSubScreen.ENCRYPTION_KEYRING) },
                                                         onOpenDiagnosticLogs = { navigate(ActiveSubScreen.DIAGNOSTIC_LOGS) },
                                                         onOpenLabsTools = { navigate(ActiveSubScreen.LABS_TOOLS) },
-                                                        onSetReduceMotion = vm::setReduceMotion,
-                                                        onSetHapticsEnabled = vm::setHapticsEnabled
+                                                        onSetReduceMotion = vm::setReduceMotion
                                                     )
                                                 }
 }

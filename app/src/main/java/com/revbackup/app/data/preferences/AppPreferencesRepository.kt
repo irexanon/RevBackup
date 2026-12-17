@@ -85,7 +85,6 @@ data class UiPreferences(
     val autoCloudWifiOnly: Boolean = true,
     val folderBookmarks: List<com.revbackup.core.model.FolderBookmark> = emptyList(),
     // v2.6.0 UX preferences
-    val compactStorageInfo: Boolean = false,
     val wifiBatchNoticeDismissed: Boolean = false,
     val suppressIncompleteMessagesReminder: Boolean = false,
     val leftSwipeActions: List<AppSwipeAction> = listOf(AppSwipeAction.BACKUP, AppSwipeAction.LABELS),
@@ -147,13 +146,11 @@ class AppPreferencesRepository(private val context: Context) {
         val AUTO_CLOUD_UPLOAD = booleanPreferencesKey("auto_cloud_upload")
         val AUTO_CLOUD_WIFI_ONLY = booleanPreferencesKey("auto_cloud_wifi_only")
         val FOLDER_BOOKMARKS_JSON = stringPreferencesKey("folder_bookmarks_json")
-        val COMPACT_STORAGE_INFO = booleanPreferencesKey("compact_storage_info")
         val WIFI_BATCH_NOTICE_DISMISSED = booleanPreferencesKey("wifi_batch_notice_dismissed")
         val SUPPRESS_INCOMPLETE_MSG_REMINDER = booleanPreferencesKey("suppress_incomplete_msg_reminder")
         val LEFT_SWIPE_ACTIONS = stringPreferencesKey("left_swipe_actions")
         val RIGHT_SWIPE_ACTIONS = stringPreferencesKey("right_swipe_actions")
         val REDUCE_MOTION = booleanPreferencesKey("reduce_motion")
-        val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
         val PINNED_QUICK_ACTIONS = stringPreferencesKey("pinned_quick_actions")
     }
 
@@ -201,13 +198,12 @@ class AppPreferencesRepository(private val context: Context) {
             autoCloudUpload = prefs[Keys.AUTO_CLOUD_UPLOAD] ?: false,
             autoCloudWifiOnly = prefs[Keys.AUTO_CLOUD_WIFI_ONLY] ?: true,
             folderBookmarks = bookmarks,
-            compactStorageInfo = prefs[Keys.COMPACT_STORAGE_INFO] ?: false,
             wifiBatchNoticeDismissed = prefs[Keys.WIFI_BATCH_NOTICE_DISMISSED] ?: false,
             suppressIncompleteMessagesReminder = prefs[Keys.SUPPRESS_INCOMPLETE_MSG_REMINDER] ?: false,
             leftSwipeActions = leftSwipes,
             rightSwipeActions = rightSwipes,
             reduceMotion = prefs[Keys.REDUCE_MOTION] ?: false,
-            hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
+            hapticsEnabled = true,
             pinnedQuickActions = prefs[Keys.PINNED_QUICK_ACTIONS]
                 ?.split(",")
                 ?.map { it.trim() }
@@ -261,10 +257,6 @@ class AppPreferencesRepository(private val context: Context) {
         context.revBackupDataStore.edit { it[Keys.SUSFS_HINT_DISMISSED] = dismissed }
     }
 
-    suspend fun setCompactStorageInfo(compact: Boolean) {
-        context.revBackupDataStore.edit { it[Keys.COMPACT_STORAGE_INFO] = compact }
-    }
-
     suspend fun setWifiBatchNoticeDismissed(dismissed: Boolean) {
         context.revBackupDataStore.edit { it[Keys.WIFI_BATCH_NOTICE_DISMISSED] = dismissed }
     }
@@ -282,10 +274,6 @@ class AppPreferencesRepository(private val context: Context) {
 
     suspend fun setReduceMotion(enabled: Boolean) {
         context.revBackupDataStore.edit { it[Keys.REDUCE_MOTION] = enabled }
-    }
-
-    suspend fun setHapticsEnabled(enabled: Boolean) {
-        context.revBackupDataStore.edit { it[Keys.HAPTICS_ENABLED] = enabled }
     }
 
     suspend fun togglePinnedQuickAction(key: String): Boolean {

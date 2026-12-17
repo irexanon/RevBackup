@@ -112,7 +112,6 @@ fun SettingsScreen(
     onUpdateFolderSettings: (Boolean, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
     onDismissSusfsHint: () -> Unit = {},
     onRestartApp: () -> Unit = {},
-    onSetCompactStorageInfo: (Boolean) -> Unit = {},
     onOpenSwipeActions: () -> Unit = {},
     onOpenAppLabelConfigs: () -> Unit = {},
     onOpenMultipleBackups: () -> Unit = {},
@@ -121,8 +120,7 @@ fun SettingsScreen(
     onOpenEncryptionKeyring: () -> Unit = {},
     onOpenDiagnosticLogs: () -> Unit = {},
     onOpenLabsTools: () -> Unit = {},
-    onSetReduceMotion: (Boolean) -> Unit = {},
-    onSetHapticsEnabled: (Boolean) -> Unit = {}
+    onSetReduceMotion: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val vault = LocalVaultColors.current
@@ -267,37 +265,15 @@ fun SettingsScreen(
                     modifier = Modifier.testTag("settings_amoled_switch")
                 )
                 ConnectedGroupItem(
-                    title = "Tactile haptics",
-                    subtitle = "Crisp haptic feedback on cards, toggles & completion",
-                    icon = Icons.Rounded.Vibration,
-                    iconBg = MaterialTheme.colorScheme.primaryContainer,
-                    iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    position = ConnectedGroupPosition.MIDDLE,
-                    toggleChecked = uiPreferences.hapticsEnabled,
-                    onToggleChange = onSetHapticsEnabled,
-                    modifier = Modifier.testTag("settings_haptics_switch")
-                )
-                ConnectedGroupItem(
                     title = "Reduce motion",
                     subtitle = "Pause continuous waves, shimmers & spring bounces",
                     icon = Icons.Rounded.Animation,
                     iconBg = MaterialTheme.colorScheme.secondaryContainer,
                     iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
-                    position = ConnectedGroupPosition.MIDDLE,
+                    position = ConnectedGroupPosition.BOTTOM,
                     toggleChecked = uiPreferences.reduceMotion,
                     onToggleChange = onSetReduceMotion,
                     modifier = Modifier.testTag("settings_reduce_motion_switch")
-                )
-                ConnectedGroupItem(
-                    title = "Compact home storage bar",
-                    subtitle = "Use a compact single-line storage strip on Home",
-                    icon = Icons.Rounded.ViewStream,
-                    iconBg = MaterialTheme.colorScheme.secondaryContainer,
-                    iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
-                    position = ConnectedGroupPosition.BOTTOM,
-                    toggleChecked = uiPreferences.compactStorageInfo,
-                    onToggleChange = onSetCompactStorageInfo,
-                    modifier = Modifier.testTag("settings_compact_storage_switch")
                 )
             }
         }

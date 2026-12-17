@@ -128,12 +128,10 @@ fun HomeScreen(
     onRefresh: () -> Unit,
     onQuickBackup: (onlyMissing: Boolean) -> Unit,
     onVerifyAllBackups: () -> Unit = {},
-    onSetPreferredAccessMode: (String) -> Unit = {},
     onNavigate: (HomeDestination) -> Unit,
     onCancelOp: (String) -> Unit,
     onDismissOp: (String) -> Unit,
     onInspectProgress: () -> Unit,
-    compactStorageInfo: Boolean = false,
     pinnedQuickActions: Set<String> = emptySet(),
     onRunPinnedAction: (String) -> Unit = {}
 ) {
@@ -145,7 +143,6 @@ fun HomeScreen(
     val scope = rememberCoroutineScope()
 
     var isRefreshing by remember { mutableStateOf(false) }
-    var showModeGuideSheet by remember { mutableStateOf(false) }
     var showQuickBackupSheet by remember { mutableStateOf(false) }
     var showHealthSheet by remember { mutableStateOf(false) }
 
@@ -557,67 +554,7 @@ fun HomeScreen(
                                 verticalArrangement = Arrangement.spacedBy(16.dp)
                             ) {
                                 // Internal Storage
-                                if (compactStorageInfo) {
-                                    val compactSource = remember { MutableInteractionSource() }
-                                    Surface(
-                                        onClick = {
-                                            haptics.click()
-                                            onNavigate(HomeDestination.STORAGE_LOCATION)
-                                        },
-                                        interactionSource = compactSource,
-                                        shape = RoundedCornerShape(16.dp),
-                                        color = cs.surfaceContainerHigh,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .pressBounce(compactSource, 0.98f)
-                                            .testTag("home_storage_strip")
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                modifier = Modifier.weight(1f)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Storage,
-                                                    contentDescription = null,
-                                                    tint = cs.primary,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                                Text(
-                                                    text = "${RevFormatters.formatBytes(storageStats.first)} free / ${RevFormatters.formatBytes(storageStats.second)}",
-                                                    style = MaterialTheme.typography.labelLarge.tabular().copy(fontWeight = FontWeight.SemiBold),
-                                                    color = cs.onSurface,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                Text(
-                                                    text = usedPctLabel,
-                                                    style = MaterialTheme.typography.bodySmall.tabular(),
-                                                    color = cs.primary
-                                                )
-                                                Icon(
-                                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                                    contentDescription = "Storage details",
-                                                    tint = cs.onSurfaceVariant,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -723,7 +660,6 @@ fun HomeScreen(
                                             style = MaterialTheme.typography.bodyMedium.tabular(),
                                             color = cs.onSurfaceVariant
                                         )
-                                    }
                                 }
 
                                 HorizontalDivider(
@@ -732,20 +668,9 @@ fun HomeScreen(
                                 )
 
                                 // Flat Root Status row inside unified Overview card (exact Swift style)
-                                val modeSource = remember { MutableInteractionSource() }
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .pressBounce(modeSource, 0.98f)
-                                        .clickable(
-                                            interactionSource = modeSource,
-                                            indication = null,
-                                            onClick = {
-                                                haptics.click()
-                                                showModeGuideSheet = true
-                                            }
-                                        )
                                         .padding(vertical = 2.dp)
                                         .testTag("home_mode_pill"),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -905,67 +830,7 @@ fun HomeScreen(
                                 modifier = Modifier.padding(20.dp),
                                 verticalArrangement = Arrangement.spacedBy(16.dp)
                             ) {
-                                if (compactStorageInfo) {
-                                    val compactSource = remember { MutableInteractionSource() }
-                                    Surface(
-                                        onClick = {
-                                            haptics.click()
-                                            onNavigate(HomeDestination.STORAGE_LOCATION)
-                                        },
-                                        interactionSource = compactSource,
-                                        shape = RoundedCornerShape(16.dp),
-                                        color = cs.surface.copy(alpha = 0.72f),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .pressBounce(compactSource, 0.98f)
-                                            .testTag("home_storage_strip")
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                modifier = Modifier.weight(1f)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Storage,
-                                                    contentDescription = null,
-                                                    tint = cs.primary,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                                Text(
-                                                    text = "${RevFormatters.formatBytes(storageStats.first)} free / ${RevFormatters.formatBytes(storageStats.second)}",
-                                                    style = MaterialTheme.typography.labelLarge.tabular().copy(fontFamily = MonoFontFamily, fontWeight = FontWeight.SemiBold),
-                                                    color = cs.onSurface,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                Text(
-                                                    text = usedPctLabel,
-                                                    style = MaterialTheme.typography.labelMedium.tabular().copy(fontFamily = MonoFontFamily),
-                                                    color = cs.primary
-                                                )
-                                                Icon(
-                                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                                    contentDescription = "Storage details",
-                                                    tint = cs.onSurfaceVariant,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1086,22 +951,14 @@ fun HomeScreen(
                                                 )
                                             }
                                         }
-                                    }
                                 }
 
                                 // Embedded Root Status Sub-Card with M3E Morphing Scallop Badge
-                                val modeSource = remember { MutableInteractionSource() }
                                 Surface(
-                                    onClick = {
-                                        haptics.click()
-                                        showModeGuideSheet = true
-                                    },
-                                    interactionSource = modeSource,
                                     shape = RoundedCornerShape(20.dp),
                                     color = cs.surface,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .pressBounce(modeSource, 0.98f)
                                         .testTag("home_mode_pill")
                                 ) {
                                     Row(
@@ -1696,23 +1553,6 @@ fun HomeScreen(
         }
     }
 
-    if (showModeGuideSheet) {
-        ModeGuideBottomSheet(
-            overview = overview,
-            shizukuStatus = shizukuStatus,
-            onRequestShizuku = onRequestShizuku,
-            onRefresh = {
-                onRefresh()
-                showModeGuideSheet = false
-            },
-            onSetPreferredAccessMode = { mode ->
-                onSetPreferredAccessMode(mode)
-                showModeGuideSheet = false
-            },
-            onDismiss = { showModeGuideSheet = false }
-        )
-    }
-
     if (showHealthSheet) {
         HealthScanModalSheet(
             report = healthReport,
@@ -1742,7 +1582,7 @@ fun HomeScreen(
                     }
                     "request_shizuku" -> {
                         if (shizukuStatus.running && !shizukuStatus.permissionGranted) onRequestShizuku()
-                        else showModeGuideSheet = true
+                        else onNavigate(HomeDestination.SETTINGS)
                     }
                     "open_storage_location" -> onNavigate(HomeDestination.STORAGE_LOCATION)
                     "open_cloud" -> if (RevFeatureFlags.isCloudEnabled) onNavigate(HomeDestination.CLOUD)
@@ -2024,143 +1864,6 @@ private fun HomeQuickCategorySection(
                             }
                         }
                     }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ModeGuideBottomSheet(
-    overview: EnvironmentOverview,
-    shizukuStatus: ShizukuStatus = ShizukuStatus(),
-    onRequestShizuku: () -> Unit = {},
-    onRefresh: () -> Unit,
-    onSetPreferredAccessMode: (String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val vault = LocalVaultColors.current
-    val cs = MaterialTheme.colorScheme
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = cs.surfaceContainerLow) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(if (overview.isRooted || shizukuStatus.permissionGranted) vault.verifiedContainer else cs.primaryContainer),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (overview.isRooted || shizukuStatus.permissionGranted) Icons.Rounded.Verified else Icons.Rounded.Smartphone,
-                        contentDescription = null,
-                        tint = if (overview.isRooted || shizukuStatus.permissionGranted) vault.verified else cs.primary,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-                Column {
-                    Text(
-                        text = when {
-                            overview.isRooted -> "${overview.rootBackend.displayName} Root Active"
-                            shizukuStatus.permissionGranted -> "Shizuku Bridge Active"
-                            shizukuStatus.running -> "Shizuku Detected"
-                            overview.rootBinaryDenied -> "Root Access Denied"
-                            else -> "Standard Mode"
-                        },
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
-                    )
-                    Text(
-                        text = "Android ${Build.VERSION.RELEASE} · ${Build.MODEL ?: "Phone"}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.onSurfaceVariant
-                    )
-                }
-            }
-
-            if (!overview.isRooted && overview.rootBinaryDenied) {
-                FriendlyInfoBanner(
-                    icon = Icons.Rounded.AdminPanelSettings,
-                    title = "Superuser request was denied",
-                    subtitle = "Grant root permission to RevBackup in Magisk, KernelSU, or APatch, then tap Check Again below.",
-                    tint = vault.danger
-                )
-            }
-
-            GroupedListCard {
-                GroupedListRow(
-                    title = "Works without root",
-                    subtitle = "App installers (including Split APKs), SMS/MMS, Contacts, Call Logs, Calendar, Wallpapers, Folders & Schedules.",
-                    icon = Icons.Rounded.CheckCircle,
-                    iconTint = vault.verified
-                )
-                SubtleRowDivider()
-                GroupedListRow(
-                    title = when {
-                        shizukuStatus.permissionGranted -> "Shizuku Ready (${shizukuStatus.privilegeMode.ifBlank { "Binder" }} · API v${shizukuStatus.apiVersion})"
-                        shizukuStatus.running -> "Shizuku Running — Tap to authorize"
-                        shizukuStatus.installed -> "Shizuku Installed (not running)"
-                        else -> "Shizuku Bridge (optional)"
-                    },
-                    subtitle = when {
-                        shizukuStatus.permissionGranted -> "Elevated binder connection active without root."
-                        shizukuStatus.running -> "Authorize Shizuku to enable elevated device permissions."
-                        else -> "Start Shizuku via Wireless Debugging for optional non-root elevation."
-                    },
-                    icon = Icons.Rounded.Bolt,
-                    iconTint = if (shizukuStatus.permissionGranted) vault.verified else cs.secondary,
-                    trailing = if (shizukuStatus.running && !shizukuStatus.permissionGranted) {
-                        {
-                            SwiftTonalPillButton(text = "Authorize", onClick = onRequestShizuku)
-                        }
-                    } else null
-                )
-                SubtleRowDivider()
-                GroupedListRow(
-                    title = if (overview.isRooted) "Root features active" else "Added automatically with root",
-                    subtitle = "App logins & private data, permissions, RCS chats, saved Wi-Fi passwords, Bluetooth & stealth mounts.",
-                    icon = if (overview.isRooted) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
-                    iconTint = if (overview.isRooted) cs.primary else vault.warning
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedButton(
-                    onClick = { onSetPreferredAccessMode(if (overview.isRooted) "standard" else "root") },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                ) {
-                    Text(
-                        text = if (overview.isRooted) "Use Standard" else "Try Root",
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
-                }
-                Button(
-                    onClick = onRefresh,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .weight(1.2f)
-                        .height(48.dp)
-                ) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Check again", fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
             }
         }
