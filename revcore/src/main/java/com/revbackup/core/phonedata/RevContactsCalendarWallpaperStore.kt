@@ -439,8 +439,13 @@ class RevContactsCalendarWallpaperStore(private val context: Context) {
                 for (i in 0 until emails.length()) {
                     vcardBuilder.appendLine("EMAIL:${emails.getJSONObject(i).optString("address")}")
                 }
+                for (i in 0 until addresses.length()) {
+                    val formatted = addresses.getJSONObject(i).optString("formatted").replace("\r", "").replace("\n", "\\n")
+                    if (formatted.isNotBlank()) vcardBuilder.appendLine("ADR:;;$formatted;;;;")
+                }
                 if (org.isNotBlank()) vcardBuilder.appendLine("ORG:$org")
-                if (note.isNotBlank()) vcardBuilder.appendLine("NOTE:$note")
+                if (title.isNotBlank()) vcardBuilder.appendLine("TITLE:$title")
+                if (note.isNotBlank()) vcardBuilder.appendLine("NOTE:${note.replace("\r", "").replace("\n", "\\n")}")
                 vcardBuilder.appendLine("END:VCARD")
             }
         }
@@ -451,7 +456,9 @@ class RevContactsCalendarWallpaperStore(private val context: Context) {
     fun importContacts(arr: JSONArray): Pair<Int, Int> {
         val resolver = context.contentResolver
         val existingPhones = HashSet<String>()
-        val existingNames = HashSet<String>()
+        val existingEmails = HashSet<String>()
+        val contactsWithEmail = HashSet<Long>()
+        val existingNameOnly = HashSet<String>()
 
         resolver.query(
             ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
@@ -465,33 +472,69 @@ class RevContactsCalendarWallpaperStore(private val context: Context) {
             }
         }
         resolver.query(
-            ContactsContract.Contacts.CONTENT_URI,
-            arrayOf(ContactsContract.Contacts.DISPLAY_NAME_PRIMARY),
+            ContactsContract.CommonDataKinds.Email.CONTENT_URI,
+            arrayOf(
+                ContactsContract.CommonDataKinds.Email.CONTACT_ID,
+                ContactsContract.CommonDataKinds.Email.ADDRESS
+            ),
             null, null, null
         )?.use { c ->
-            val idx = c.getColumnIndexOrThrow(ContactsContract.Contacts.DISPLAY_NAME_PRIMARY)
+            val cidIdx = c.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Email.CONTACT_ID)
+            val emIdx = c.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Email.ADDRESS)
             while (c.moveToNext()) {
-                c.getString(idx)?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotBlank() }?.let { existingNames.add(it) }
+                contactsWithEmail.add(c.getLong(cidIdx))
+                val em = c.getString(emIdx)?.trim()?.lowercase(Locale.US).orEmpty()
+                if (em.isNotBlank()) existingEmails.add(em)
+            }
+        }
+        resolver.query(
+            ContactsContract.Contacts.CONTENT_URI,
+            arrayOf(
+                ContactsContract.Contacts._ID,
+                ContactsContract.Contacts.DISPLAY_NAME_PRIMARY,
+                ContactsContract.Contacts.HAS_PHONE_NUMBER
+            ),
+            null, null, null
+        )?.use { c ->
+            val idIdx = c.getColumnIndexOrThrow(ContactsContract.Contacts._ID)
+            val nameIdx = c.getColumnIndexOrThrow(ContactsContract.Contacts.DISPLAY_NAME_PRIMARY)
+            val hasPhoneIdx = c.getColumnIndexOrThrow(ContactsContract.Contacts.HAS_PHONE_NUMBER)
+            while (c.moveToNext()) {
+                val cid = c.getLong(idIdx)
+                val hasPhone = c.getInt(hasPhoneIdx) > 0
+                if (!hasPhone && cid !in contactsWithEmail) {
+                    c.getString(nameIdx)?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotBlank() }?.let {
+                        existingNameOnly.add(it)
+                    }
+                }
             }
         }
 
         var added = 0
         var skipped = 0
+        var batchErrors = 0
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
             val name = o.optString("display_name").trim()
             val phones = o.optJSONArray("phones") ?: JSONArray()
             val emails = o.optJSONArray("emails") ?: JSONArray()
+            val addresses = o.optJSONArray("addresses") ?: JSONArray()
 
-            var isDup = name.isNotBlank() && existingNames.contains(name.lowercase(Locale.US))
-            if (!isDup) {
-                for (p in 0 until phones.length()) {
-                    val norm = normalizePhone(phones.getJSONObject(p).optString("number"))
-                    if (norm.isNotBlank() && existingPhones.contains(norm)) {
-                        isDup = true
-                        break
-                    }
-                }
+            val contactPhones = mutableListOf<String>()
+            for (p in 0 until phones.length()) {
+                val norm = normalizePhone(phones.optJSONObject(p)?.optString("number").orEmpty())
+                if (norm.isNotBlank()) contactPhones.add(norm)
+            }
+            val contactEmails = mutableListOf<String>()
+            for (e in 0 until emails.length()) {
+                val em = emails.optJSONObject(e)?.optString("address")?.trim()?.lowercase(Locale.US).orEmpty()
+                if (em.isNotBlank()) contactEmails.add(em)
+            }
+
+            val isDup = if (contactPhones.isNotEmpty() || contactEmails.isNotEmpty()) {
+                contactPhones.any { it in existingPhones } || contactEmails.any { it in existingEmails }
+            } else {
+                name.isNotBlank() && name.lowercase(Locale.US) in existingNameOnly
             }
             if (isDup) {
                 skipped++
@@ -507,47 +550,67 @@ class RevContactsCalendarWallpaperStore(private val context: Context) {
                     .withValue(ContactsContract.RawContacts.STARRED, if (o.optBoolean("starred", false)) 1 else 0)
                     .build()
             )
-            if (name.isNotBlank()) {
+            val givenName = o.optString("given_name")
+            val familyName = o.optString("family_name")
+            if (name.isNotBlank() || givenName.isNotBlank() || familyName.isNotBlank()) {
                 ops.add(
                     ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
                         .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, rawIdx)
                         .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE)
-                        .withValue(ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, name)
-                        .withValue(ContactsContract.CommonDataKinds.StructuredName.GIVEN_NAME, o.optString("given_name"))
-                        .withValue(ContactsContract.CommonDataKinds.StructuredName.FAMILY_NAME, o.optString("family_name"))
+                        .withValue(ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, name.ifBlank { "$givenName $familyName".trim() })
+                        .withValue(ContactsContract.CommonDataKinds.StructuredName.GIVEN_NAME, givenName)
+                        .withValue(ContactsContract.CommonDataKinds.StructuredName.FAMILY_NAME, familyName)
                         .build()
                 )
             }
             for (p in 0 until phones.length()) {
-                val po = phones.getJSONObject(p)
+                val po = phones.optJSONObject(p) ?: continue
+                val num = po.optString("number")
+                if (num.isBlank()) continue
                 ops.add(
                     ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
                         .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, rawIdx)
                         .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE)
-                        .withValue(ContactsContract.CommonDataKinds.Phone.NUMBER, po.optString("number"))
+                        .withValue(ContactsContract.CommonDataKinds.Phone.NUMBER, num)
                         .withValue(ContactsContract.CommonDataKinds.Phone.TYPE, po.optInt("type", 2))
                         .build()
                 )
             }
             for (e in 0 until emails.length()) {
-                val eo = emails.getJSONObject(e)
+                val eo = emails.optJSONObject(e) ?: continue
+                val addr = eo.optString("address")
+                if (addr.isBlank()) continue
                 ops.add(
                     ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
                         .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, rawIdx)
                         .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE)
-                        .withValue(ContactsContract.CommonDataKinds.Email.ADDRESS, eo.optString("address"))
+                        .withValue(ContactsContract.CommonDataKinds.Email.ADDRESS, addr)
                         .withValue(ContactsContract.CommonDataKinds.Email.TYPE, eo.optInt("type", 1))
                         .build()
                 )
             }
+            for (a in 0 until addresses.length()) {
+                val ao = addresses.optJSONObject(a) ?: continue
+                val formatted = ao.optString("formatted")
+                if (formatted.isBlank()) continue
+                ops.add(
+                    ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                        .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, rawIdx)
+                        .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE)
+                        .withValue(ContactsContract.CommonDataKinds.StructuredPostal.FORMATTED_ADDRESS, formatted)
+                        .withValue(ContactsContract.CommonDataKinds.StructuredPostal.TYPE, ao.optInt("type", 1))
+                        .build()
+                )
+            }
             val org = o.optString("org")
-            if (org.isNotBlank()) {
+            val jobTitle = o.optString("title")
+            if (org.isNotBlank() || jobTitle.isNotBlank()) {
                 ops.add(
                     ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
                         .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, rawIdx)
                         .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE)
                         .withValue(ContactsContract.CommonDataKinds.Organization.COMPANY, org)
-                        .withValue(ContactsContract.CommonDataKinds.Organization.TITLE, o.optString("title"))
+                        .withValue(ContactsContract.CommonDataKinds.Organization.TITLE, jobTitle)
                         .build()
                 )
             }
@@ -562,12 +625,158 @@ class RevContactsCalendarWallpaperStore(private val context: Context) {
                 )
             }
             runCatching {
-                resolver.applyBatch(ContactsContract.AUTHORITY, ops)
+                val res = resolver.applyBatch(ContactsContract.AUTHORITY, ops)
+                if (res.isEmpty() || res[0].uri == null) error("RawContact insert returned null URI")
                 added++
-                if (name.isNotBlank()) existingNames.add(name.lowercase(Locale.US))
+                existingPhones.addAll(contactPhones)
+                existingEmails.addAll(contactEmails)
+                if (contactPhones.isEmpty() && contactEmails.isEmpty() && name.isNotBlank()) {
+                    existingNameOnly.add(name.lowercase(Locale.US))
+                }
+            }.onFailure {
+                batchErrors++
             }
         }
+        if (added == 0 && skipped == 0 && batchErrors > 0) {
+            error("ERR_CONTACTS_RESTORE: Contacts provider rejected all $batchErrors contact(s)")
+        }
         return added to skipped
+    }
+
+    /**
+     * Fallback vCard (`.vcf`) parser for restoring legacy backups where `contacts.json` was omitted.
+     */
+    fun parseVcfToJson(vcfText: String): JSONArray {
+        val out = JSONArray()
+        if (vcfText.isBlank()) return out
+
+        // Unfold RFC 2425 / Quoted-Printable soft line wraps
+        val unfolded = mutableListOf<String>()
+        var qpContinuation = false
+        for (rawLine in vcfText.replace("\r\n", "\n").replace('\r', '\n').split('\n')) {
+            if (qpContinuation && unfolded.isNotEmpty()) {
+                val prev = unfolded.removeAt(unfolded.lastIndex).removeSuffix("=")
+                unfolded.add(prev + rawLine)
+                qpContinuation = rawLine.endsWith("=")
+            } else if ((rawLine.startsWith(" ") || rawLine.startsWith("\t")) && unfolded.isNotEmpty()) {
+                val prev = unfolded.removeAt(unfolded.lastIndex)
+                unfolded.add(prev + rawLine.drop(1))
+            } else {
+                unfolded.add(rawLine)
+                val header = rawLine.substringBefore(':', "")
+                qpContinuation = header.contains("QUOTED-PRINTABLE", ignoreCase = true) && rawLine.endsWith("=")
+            }
+        }
+
+        fun decodeVcfValue(params: String, rawVal: String): String {
+            val unescaped = if (params.contains("QUOTED-PRINTABLE", ignoreCase = true)) {
+                val bytes = java.io.ByteArrayOutputStream()
+                var i = 0
+                while (i < rawVal.length) {
+                    if (rawVal[i] == '=' && i + 2 < rawVal.length) {
+                        val hex = rawVal.substring(i + 1, i + 3)
+                        val b = hex.toIntOrNull(16)
+                        if (b != null) {
+                            bytes.write(b)
+                            i += 3
+                            continue
+                        }
+                    }
+                    bytes.write(rawVal[i].code)
+                    i++
+                }
+                bytes.toByteArray().toString(Charsets.UTF_8)
+            } else rawVal
+            return unescaped
+                .replace("\\n", "\n")
+                .replace("\\N", "\n")
+                .replace("\\,", ",")
+                .replace("\\;", ";")
+                .replace("\\\\", "\\")
+                .trim()
+        }
+
+        var inCard = false
+        var fn = ""
+        var given = ""
+        var family = ""
+        var org = ""
+        var title = ""
+        var note = ""
+        var phones = JSONArray()
+        var emails = JSONArray()
+        var addresses = JSONArray()
+
+        for (line in unfolded) {
+            val trimmed = line.trim()
+            if (trimmed.equals("BEGIN:VCARD", ignoreCase = true)) {
+                inCard = true
+                fn = ""; given = ""; family = ""; org = ""; title = ""; note = ""
+                phones = JSONArray(); emails = JSONArray(); addresses = JSONArray()
+                continue
+            }
+            if (trimmed.equals("END:VCARD", ignoreCase = true)) {
+                if (inCard && (fn.isNotBlank() || given.isNotBlank() || family.isNotBlank() || phones.length() > 0 || emails.length() > 0)) {
+                    out.put(JSONObject().apply {
+                        put("display_name", fn.ifBlank { "$given $family".trim() })
+                        put("given_name", given)
+                        put("family_name", family)
+                        put("starred", false)
+                        put("phones", phones)
+                        put("emails", emails)
+                        put("addresses", addresses)
+                        if (org.isNotBlank()) put("org", org)
+                        if (title.isNotBlank()) put("title", title)
+                        if (note.isNotBlank()) put("note", note)
+                    })
+                }
+                inCard = false
+                continue
+            }
+            if (!inCard) continue
+            val colonIdx = line.indexOf(':')
+            if (colonIdx <= 0) continue
+            val propAndParams = line.substring(0, colonIdx)
+            val rawVal = line.substring(colonIdx + 1)
+            val propName = propAndParams.substringBefore(';').substringAfterLast('.').uppercase(Locale.US)
+            val params = propAndParams.substringAfter(';', "")
+
+            when (propName) {
+                "FN" -> fn = decodeVcfValue(params, rawVal)
+                "N" -> {
+                    val parts = rawVal.split(';')
+                    family = decodeVcfValue(params, parts.getOrNull(0).orEmpty())
+                    given = decodeVcfValue(params, parts.getOrNull(1).orEmpty())
+                }
+                "TEL" -> {
+                    val num = decodeVcfValue(params, rawVal)
+                    if (num.isNotBlank()) {
+                        val type = when {
+                            params.contains("HOME", ignoreCase = true) -> ContactsContract.CommonDataKinds.Phone.TYPE_HOME
+                            params.contains("WORK", ignoreCase = true) -> ContactsContract.CommonDataKinds.Phone.TYPE_WORK
+                            else -> ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE
+                        }
+                        phones.put(JSONObject().put("number", num).put("type", type))
+                    }
+                }
+                "EMAIL" -> {
+                    val em = decodeVcfValue(params, rawVal)
+                    if (em.isNotBlank()) {
+                        emails.put(JSONObject().put("address", em).put("type", ContactsContract.CommonDataKinds.Email.TYPE_HOME))
+                    }
+                }
+                "ADR" -> {
+                    val parts = rawVal.split(';').map { decodeVcfValue(params, it) }.filter { it.isNotBlank() }
+                    if (parts.isNotEmpty()) {
+                        addresses.put(JSONObject().put("formatted", parts.joinToString(", ")).put("type", 1))
+                    }
+                }
+                "ORG" -> org = decodeVcfValue(params, rawVal.substringBefore(';'))
+                "TITLE" -> title = decodeVcfValue(params, rawVal)
+                "NOTE" -> note = decodeVcfValue(params, rawVal)
+            }
+        }
+        return out
     }
 
     private fun normalizePhone(num: String): String =
@@ -616,6 +825,7 @@ class RevContactsCalendarWallpaperStore(private val context: Context) {
     }
 
     fun importCalendarEvents(arr: JSONArray): Pair<Int, Int> {
+        if (arr.length() == 0) return 0 to 0
         val resolver = context.contentResolver
         var targetCalendarId = -1L
         resolver.query(
@@ -627,13 +837,15 @@ class RevContactsCalendarWallpaperStore(private val context: Context) {
         )?.use { c ->
             if (c.moveToFirst()) targetCalendarId = c.getLong(0)
         }
-        if (targetCalendarId < 0) return 0 to arr.length()
+        if (targetCalendarId < 0) {
+            error("ERR_NO_WRITABLE_CALENDAR: No writable calendar account found on this device.")
+        }
 
         val existingKeys = HashSet<String>()
         resolver.query(
             CalendarContract.Events.CONTENT_URI,
             arrayOf(CalendarContract.Events.TITLE, CalendarContract.Events.DTSTART),
-            null, null, null
+            "${CalendarContract.Events.DELETED} != 1", null, null
         )?.use { c ->
             while (c.moveToNext()) {
                 existingKeys.add("${c.getString(0).orEmpty()}|${c.getLong(1)}")
@@ -642,6 +854,7 @@ class RevContactsCalendarWallpaperStore(private val context: Context) {
 
         var added = 0
         var skipped = 0
+        var insertErrors = 0
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
             val title = o.optString("title")
@@ -659,26 +872,34 @@ class RevContactsCalendarWallpaperStore(private val context: Context) {
                 put(CalendarContract.Events.EVENT_LOCATION, o.optString("location"))
                 put(CalendarContract.Events.DTSTART, dtStart)
                 val dtEnd = o.optLong("dtend", 0L)
-                val dur = o.optString("duration")
-                if (dtEnd > dtStart) put(CalendarContract.Events.DTEND, dtEnd)
-                else if (dur.isNotBlank()) put(CalendarContract.Events.DURATION, dur)
-                else put(CalendarContract.Events.DTEND, dtStart + 3600_000L)
+                val dur = o.optString("duration").trim()
+                val rrule = o.optString("rrule").trim()
+                if (rrule.isNotBlank()) {
+                    // CalendarProvider2 strictly forbids DTEND on recurring events and requires DURATION.
+                    put(CalendarContract.Events.RRULE, rrule)
+                    val effectiveDur = dur.ifBlank {
+                        val secs = ((dtEnd - dtStart) / 1000L).takeIf { it > 0L } ?: 3600L
+                        "PT${secs}S"
+                    }
+                    put(CalendarContract.Events.DURATION, effectiveDur)
+                } else {
+                    put(CalendarContract.Events.DTEND, if (dtEnd > dtStart) dtEnd else dtStart + 3600_000L)
+                }
                 put(CalendarContract.Events.ALL_DAY, if (o.optBoolean("all_day", false)) 1 else 0)
-                val rrule = o.optString("rrule")
-                if (rrule.isNotBlank()) put(CalendarContract.Events.RRULE, rrule)
                 put(CalendarContract.Events.EVENT_TIMEZONE, o.optString("timezone").ifBlank { TimeZone.getDefault().id })
             }
             if (runCatching { resolver.insert(CalendarContract.Events.CONTENT_URI, cv) }.getOrNull() != null) {
                 added++
                 existingKeys.add(key)
+            } else {
+                insertErrors++
             }
+        }
+        if (added == 0 && skipped == 0 && insertErrors > 0) {
+            error("ERR_CALENDAR_RESTORE: Calendar provider rejected all $insertErrors event(s)")
         }
         return added to skipped
     }
-
-    // ---- SMS Messages Export (Non-Root Standard API) ----
-
-    private data class ExportSmsResult(val json: JSONArray, val xml: String, val count: Int)
 
 
     fun exportWallpapers(stagingDir: File, pickedUri: Uri?): Int {

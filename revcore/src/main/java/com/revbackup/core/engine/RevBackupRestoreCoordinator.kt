@@ -10,8 +10,8 @@ import com.revbackup.core.api.RevResult
 import com.revbackup.core.privilege.PrivilegeMode
 import com.revbackup.core.privilege.PrivilegeProvider
 import com.revbackup.core.privilege.PrivilegeManager
+import com.revbackup.core.store.BackupKind
 import com.revbackup.core.usecase.PlanBackupUseCase
-import com.revbackup.core.usecase.RunBackupUseCase
 import com.revbackup.core.usecase.RunRestoreUseCase
 import com.revbackup.core.usecase.VerifyBackupUseCase
 import com.revbackup.core.system.RevSystemManager
@@ -45,7 +45,6 @@ internal class RevBackupRestoreCoordinator(
 ) {
     private val isRooted: Boolean get() = isRootedProvider()
     private val planBackupUseCase = PlanBackupUseCase()
-    private val runBackupUseCase = RunBackupUseCase(appEngine, privilegedAppEngine, systemManager, env.appContext.packageName)
     private val runRestoreUseCase = RunRestoreUseCase(appEngine, privilegedAppEngine, systemManager, installer, env.appContext.packageName)
     private val verifyBackupUseCase = VerifyBackupUseCase(inspector)
 
@@ -62,14 +61,14 @@ internal class RevBackupRestoreCoordinator(
     ): Boolean {
         if (replaceRef.isNullOrBlank() || replaceRef == newRec.ref) return false
         if (newRec.runStatus != OperationRunStatus.SUCCESS) return false
-        val oldUnified = store.unifiedStore.inspectBackup(replaceRef)
+        val oldUnified = store.unifiedStore.inspectBackupWithStoredKeys(File(replaceRef), BackupKind.APP)
         val oldRecord = existingBackups.firstOrNull { it.ref == replaceRef }
         if (oldUnified == null && oldRecord == null) return false
         if (oldUnified?.locked == true || oldUnified?.pinned == true || oldRecord?.locked == true || oldRecord?.pinned == true) {
             return false
         }
         val oldParts = (oldUnified?.succeededPartIds ?: oldRecord?.items.orEmpty()).toSet()
-        val newUnified = store.unifiedStore.inspectBackup(newRec.ref)
+        val newUnified = store.unifiedStore.inspectBackupWithStoredKeys(File(newRec.ref), BackupKind.APP)
         val newParts = (newUnified?.succeededPartIds
             ?: newRec.partResults.filter { it.status == PartOutcomeStatus.SUCCESS }.map { it.partId }
                 .ifEmpty { newRec.items }).toSet()
@@ -650,8 +649,12 @@ internal class RevBackupRestoreCoordinator(
                 }
                 val cfgForBatch = store.readConfig()
                 val mfFile = File(rec.ref, "manifest.json")
+                val inspectedMf = store.unifiedStore.inspectBackupWithStoredKeys(File(rec.ref), BackupKind.APP, password)
                 val isRevCoreMf = runCatching {
-                    mfFile.exists() && JSONObject(mfFile.readText()).optString("engine", "").startsWith("revcore")
+                    (mfFile.exists() && JSONObject(mfFile.readText()).optString("engine", "").startsWith("revcore")) ||
+                        inspectedMf?.parts?.any {
+                            it.snapshotId.isNotBlank() || it.mirrorDir.isNotBlank() || it.archiveFile.contains(".tar")
+                        } == true
                 }.getOrDefault(false)
                 val res = if (backend != null && (isRooted || needsPrivilegedRestore || isRevCoreMf)) {
                     privilegedAppEngine.restoreAppWithOutcomes(

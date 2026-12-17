@@ -114,47 +114,44 @@ internal class RevSystemCoordinator(
 
     override suspend fun setAppDefaultItems(packageName: String, items: List<String>): RevResult<AppEngineConfig> =
         RevResult.catching {
-            val current = store.readConfig()
-            val updatedMap = current.appItems.toMutableMap().apply {
-                if (items.isEmpty()) remove(packageName) else put(packageName, items)
+            store.updateConfig { current ->
+                val updatedMap = current.appItems.toMutableMap().apply {
+                    if (items.isEmpty()) remove(packageName) else put(packageName, items)
+                }
+                current.copy(appItems = updatedMap)
             }
-            val updated = current.copy(appItems = updatedMap)
-            store.writeConfig(updated)
-            updated
         }
 
     override suspend fun saveBackupProfile(profile: BackupConfigProfile): RevResult<AppEngineConfig> =
         RevResult.catching {
-            val current = store.readConfig()
-            val updatedProfiles = current.backupProfiles.filterNot { it.id == profile.id } + profile
-            val updated = current.copy(backupProfiles = updatedProfiles)
-            store.writeConfig(updated)
-            updated
+            store.updateConfig { current ->
+                val updatedProfiles = current.backupProfiles.filterNot { it.id == profile.id } + profile
+                current.copy(backupProfiles = updatedProfiles)
+            }
         }
 
     override suspend fun deleteBackupProfile(profileId: String): RevResult<AppEngineConfig> =
         RevResult.catching {
-            val current = store.readConfig()
-            val updated = current.copy(backupProfiles = current.backupProfiles.filterNot { it.id == profileId })
-            store.writeConfig(updated)
-            updated
+            store.updateConfig { current ->
+                current.copy(backupProfiles = current.backupProfiles.filterNot { it.id == profileId })
+            }
         }
 
     override suspend fun saveAppLabelConfig(config: AppLabelConfig): RevResult<AppEngineConfig> =
         RevResult.catching {
-            val current = store.readConfig()
-            val updatedList = current.appLabelConfigs.filterNot { it.id == config.id } + config
-            val updated = current.copy(appLabelConfigs = updatedList)
-            store.writeConfig(updated)
+            val updated = store.updateConfig { current ->
+                val updatedList = current.appLabelConfigs.filterNot { it.id == config.id } + config
+                current.copy(appLabelConfigs = updatedList)
+            }
             store.appendAudit("app-config-save", config.name, "ok", "Saved App Config for label '${config.labelName}'", "ERR_NONE")
             updated
         }
 
     override suspend fun deleteAppLabelConfig(configId: String): RevResult<AppEngineConfig> =
         RevResult.catching {
-            val current = store.readConfig()
-            val updated = current.copy(appLabelConfigs = current.appLabelConfigs.filterNot { it.id == configId })
-            store.writeConfig(updated)
+            val updated = store.updateConfig { current ->
+                current.copy(appLabelConfigs = current.appLabelConfigs.filterNot { it.id == configId })
+            }
             store.appendAudit("app-config-delete", configId, "ok", "Deleted App Config $configId", "ERR_NONE")
             updated
         }
@@ -176,13 +173,12 @@ internal class RevSystemCoordinator(
 
     override suspend fun toggleExcludedPackage(packageName: String): RevResult<AppEngineConfig> =
         RevResult.catching {
-            val current = store.readConfig()
-            val next = current.excludedPackages.toMutableSet().apply {
-                if (!add(packageName)) remove(packageName)
+            store.updateConfig { current ->
+                val next = current.excludedPackages.toMutableSet().apply {
+                    if (!add(packageName)) remove(packageName)
+                }
+                current.copy(excludedPackages = next)
             }
-            val updated = current.copy(excludedPackages = next)
-            store.writeConfig(updated)
-            updated
         }
 
     override suspend fun generateAgeKeypair(): RevResult<String> = RevResult.catching {
@@ -309,8 +305,8 @@ internal class RevSystemCoordinator(
 
     override suspend fun checkModuleUpdate(): RevResult<ModuleUpdateInfo> = RevResult.Ok(
         ModuleUpdateInfo(
-            currentVersion = "RevCore 2.6.0",
-            latestVersion = "RevCore 2.6.0",
+            currentVersion = "RevCore 2.7.16",
+            latestVersion = "RevCore 2.7.16",
             updateAvailable = false,
             notes = "Self-contained RevCore engine bundled directly inside RevBackup — no external root module needed."
         )
@@ -320,10 +316,15 @@ internal class RevSystemCoordinator(
         RevResult.catching {
             withContext(Dispatchers.IO) {
                 if (resetConfig) {
-                    store.stateDir.listFiles()?.filter { it.isFile }?.forEach { it.delete() }
+                    store.stateDir.listFiles()
+                        ?.filter { it.name != "backups" || resetBackups }
+                        ?.forEach { it.deleteRecursively() }
+                    tracker.clearPersistedErrors()
+                    runCatching { store.indexRepository.clearDiagnosticLogs() }
                 }
                 if (resetBackups) {
                     store.allBackupRoots().forEach { root -> root.listFiles()?.forEach { it.deleteRecursively() } }
+                    runCatching { store.indexRepository.syncUnifiedBackups(emptyList()) }
                 }
                 onRefreshVault()
                 "Reset complete."

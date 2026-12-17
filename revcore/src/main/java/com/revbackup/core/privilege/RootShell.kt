@@ -129,19 +129,37 @@ object RootShell {
             .joinToString(":")
 
     suspend fun execRoot(command: String, timeoutSec: Long = 30): ShellResult = withContext(Dispatchers.IO) {
-        val libsuResult = runCatching {
-            val shell = Shell.getShell()
-            if (shell.isRoot) {
-                val out = mutableListOf<String>()
-                val err = mutableListOf<String>()
-                val res = shell.newJob().add(command).to(out, err).exec()
-                ShellResult(res.code, out.joinToString("\n"), err.joinToString("\n"))
-            } else null
-        }.getOrNull()
-        if (libsuResult != null) return@withContext libsuResult
+        val boundedSec = timeoutSec.coerceIn(1L, 600L)
+        val shell = runCatching { Shell.getShell() }.getOrNull()
+        if (shell != null && shell.isRoot) {
+            val future = java.util.concurrent.CompletableFuture<ShellResult>()
+            val worker = Thread({
+                try {
+                    val out = mutableListOf<String>()
+                    val err = mutableListOf<String>()
+                    val res = shell.newJob().add(command).to(out, err).exec()
+                    future.complete(ShellResult(res.code, out.joinToString("\n"), err.joinToString("\n")))
+                } catch (t: Throwable) {
+                    future.completeExceptionally(t)
+                }
+            }, "RevRootShellJob").apply {
+                isDaemon = true
+                start()
+            }
+            try {
+                return@withContext future.get(boundedSec, TimeUnit.SECONDS)
+            } catch (_: java.util.concurrent.TimeoutException) {
+                // Close the wedged root shell so subsequent invocations spawn a clean su process
+                runCatching { shell.close() }
+                worker.interrupt()
+                return@withContext ShellResult(124, "", "Timed out after ${boundedSec}s")
+            } catch (_: Exception) {
+                // Fall back to direct su process below
+            }
+        }
 
         val suBin = resolvedSuPath.ifBlank { "su" }
-        runProcess(listOf(suBin, "-c", command), timeoutSec)
+        runProcess(listOf(suBin, "-c", command), boundedSec)
     }
 
     suspend fun execRootArgs(
@@ -160,14 +178,27 @@ object RootShell {
     private fun runProcess(argv: List<String>, timeoutSec: Long): ShellResult {
         return try {
             val proc = ProcessBuilder(argv).start()
+            val stdoutRef = java.util.concurrent.atomic.AtomicReference("")
+            val stderrRef = java.util.concurrent.atomic.AtomicReference("")
+            val outReader = Thread({
+                stdoutRef.set(runCatching { proc.inputStream.bufferedReader().use { it.readText() } }.getOrDefault(""))
+            }, "RevRootProcStdout").apply { isDaemon = true; start() }
+            val errReader = Thread({
+                stderrRef.set(runCatching { proc.errorStream.bufferedReader().use { it.readText() } }.getOrDefault(""))
+            }, "RevRootProcStderr").apply { isDaemon = true; start() }
+
             val finished = proc.waitFor(timeoutSec, TimeUnit.SECONDS)
             if (!finished) {
                 proc.destroyForcibly()
-                return ShellResult(-1, "", "Timed out after ${timeoutSec}s")
+                runCatching { proc.inputStream.close() }
+                runCatching { proc.errorStream.close() }
+                runCatching { outReader.join(1_000L) }
+                runCatching { errReader.join(1_000L) }
+                return ShellResult(124, stdoutRef.get(), "Timed out after ${timeoutSec}s")
             }
-            val stdout = proc.inputStream.bufferedReader().use { it.readText() }
-            val stderr = proc.errorStream.bufferedReader().use { it.readText() }
-            ShellResult(proc.exitValue(), stdout, stderr)
+            runCatching { outReader.join(2_000L) }
+            runCatching { errReader.join(2_000L) }
+            ShellResult(proc.exitValue(), stdoutRef.get(), stderrRef.get())
         } catch (e: Exception) {
             ShellResult(-1, "", e.message ?: "Execution failed")
         }

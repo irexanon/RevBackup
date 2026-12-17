@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
 import com.revbackup.core.api.RevFormatters
+import com.revbackup.core.crypto.RevPasswordKeyring
 import com.revbackup.core.crypto.RevRecoveryKit
 import com.revbackup.core.engine.RevVaultStore
 import com.revbackup.core.model.PathBackupRecord
@@ -15,6 +16,7 @@ import com.revbackup.core.store.UnifiedBackupPart
 import com.revbackup.core.store.UnifiedFolderMeta
 import com.revbackup.core.store.UnifiedManifest
 import com.revbackup.core.store.UnifiedManifestCodec
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
@@ -76,6 +78,8 @@ class RevSafTreeEngine(
                 }
             }
             onProgress(25, "archiving", folderName)
+            var archivedFiles = 0
+            var unreadableFiles = 0
             ZipOutputStream(BufferedOutputStream(FileOutputStream(zipFile))).use { zos ->
                 if (entries.isEmpty()) {
                     val ze = ZipEntry("${folderName.trimEnd('/')}/")
@@ -84,8 +88,9 @@ class RevSafTreeEngine(
                     onProgress(80, "archiving", folderName)
                 } else {
                     entries.forEachIndexed { idx, (relPath, fileUri, lastModified) ->
-                        runCatching {
-                            resolver.openInputStream(fileUri)?.use { bis ->
+                        val ok = runCatching {
+                            val stream = resolver.openInputStream(fileUri) ?: return@runCatching false
+                            stream.use { bis ->
                                 val ze = ZipEntry(relPath).apply {
                                     if (preserveTimestamps && lastModified > 0L) time = lastModified
                                 }
@@ -93,10 +98,16 @@ class RevSafTreeEngine(
                                 bis.copyTo(zos, 64 * 1024)
                                 zos.closeEntry()
                             }
-                        }
+                            true
+                        }.getOrDefault(false)
+                        if (ok) archivedFiles++ else unreadableFiles++
                         onProgress(25 + ((idx + 1) * 55 / entries.size), "archiving", relPath)
                     }
                 }
+            }
+            if (entries.isNotEmpty() && archivedFiles == 0) {
+                runCatching { outDir.deleteRecursively() }
+                error("ERR_SAF_READ: Unable to read any of the ${entries.size} file(s) in $folderName (re-grant folder access)")
             }
 
             val encrypted = passphrase.isNotBlank()
@@ -113,6 +124,29 @@ class RevSafTreeEngine(
             val nowMs = System.currentTimeMillis()
             val created = UnifiedManifestCodec.formatMsToIso(nowMs)
             val displaySource = "SAF/$folderName ($treeDocId)"
+            val parts = buildList {
+                add(
+                    UnifiedBackupPart(
+                        partId = "folder_saf",
+                        archiveFile = finalFile.name,
+                        sha256 = sha,
+                        sizeBytes = finalFile.length(),
+                        status = PartStatus.SUCCESS,
+                        durationMs = (nowMs - startMs).coerceAtLeast(1L),
+                        sourcePath = displaySource
+                    )
+                )
+                if (unreadableFiles > 0) {
+                    add(
+                        UnifiedBackupPart(
+                            partId = "folder_saf_unreadable",
+                            status = PartStatus.SKIPPED,
+                            errorCode = "ERR_UNREADABLE",
+                            errorMessage = "$unreadableFiles file(s) could not be read via SAF"
+                        )
+                    )
+                }
+            }
             val committed = engine.unifiedStore.commitBackup(
                 dir = outDir,
                 manifest = UnifiedManifest(
@@ -127,17 +161,7 @@ class RevSafTreeEngine(
                     compression = "zip-deflate",
                     encrypted = encrypted,
                     sizeBytes = finalFile.length(),
-                    parts = listOf(
-                        UnifiedBackupPart(
-                            partId = "folder_saf",
-                            archiveFile = finalFile.name,
-                            sha256 = sha,
-                            sizeBytes = finalFile.length(),
-                            status = PartStatus.SUCCESS,
-                            durationMs = (nowMs - startMs).coerceAtLeast(1L),
-                            sourcePath = displaySource
-                        )
-                    ),
+                    parts = parts,
                     folderMeta = UnifiedFolderMeta(
                         folderId = folderId,
                         displayName = folderName,
@@ -146,19 +170,27 @@ class RevSafTreeEngine(
                         backupType = FolderBackupType.BASE,
                         baseBackupId = outDir.name,
                         baseRef = outDir.absolutePath,
-                        changedCount = entries.size,
+                        changedCount = archivedFiles,
                         includeHidden = includeHidden,
                         skipCache = skipCache,
                         preserveTimestamps = preserveTimestamps,
                         engine = "revbackup-saf"
                     )
-                )
+                ),
+                passphrase = if (encrypted) passphrase else ""
             )
             onProgress(100, "verified", folderName)
-            engine.appendAudit("path-backup", folderName, "ok", "Archived ${entries.size} SAF file(s) (${RevFormatters.formatBytes(finalFile.length())})", "ERR_NONE")
+            engine.appendAudit(
+                "path-backup",
+                folderName,
+                if (unreadableFiles > 0) "partial" else "ok",
+                "Archived $archivedFiles SAF file(s) (${RevFormatters.formatBytes(finalFile.length())})" +
+                    if (unreadableFiles > 0) ", $unreadableFiles unreadable" else "",
+                "ERR_NONE"
+            )
 
             committed.toPathBackupRecord()
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     suspend fun restoreSafFolderTree(
@@ -169,15 +201,15 @@ class RevSafTreeEngine(
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val dir = File(ref)
-            val mf = engine.unifiedStore.inspectBackup(ref, passphrase)
+            val mf = engine.unifiedStore.inspectBackupWithStoredKeys(dir, BackupKind.FOLDER, passphrase)
                 ?: error("ERR_BAD_REF: Manifest missing")
             val uriStr = targetTreeUri?.toString() ?: mf.folderMeta?.safTreeUri.orEmpty()
             if (uriStr.isBlank()) error("ERR_NO_URI: No target folder URI")
             val treeUri = Uri.parse(uriStr)
 
             val part = mf.parts.firstOrNull { it.archiveFile.isNotBlank() }
-            val archiveFile = File(dir, part?.archiveFile ?: "path.zip")
-            val encrypted = mf.encrypted
+            val archiveFile = File(dir, part?.archiveFile ?: File(dir, "path.zip.rvb2").takeIf { it.exists() }?.name ?: "path.zip")
+            val encrypted = mf.encrypted || archiveFile.name.endsWith(".rvb2")
             if (!archiveFile.exists()) error("ERR_BAD_REF: Archive missing")
 
             onProgress(20, "verifying", archiveFile.name)
@@ -186,55 +218,58 @@ class RevSafTreeEngine(
                 error("ERR_VERIFY: SHA-256 mismatch")
             }
 
-            val tempZip = if (encrypted) {
-                if (passphrase.isBlank()) error("ERR_PASSPHRASE_REQUIRED: Passphrase required")
-                File(context.cacheDir, "saf_dec_${System.currentTimeMillis()}.zip").also {
-                    engine.decryptFileAesGcmPublic(archiveFile, it, passphrase)
-                }
-            } else archiveFile
+            val rawStream = if (encrypted) {
+                val candidates = engine.resolveCandidatePasswords(mf.scopeId.ifBlank { "folder" }, passphrase)
+                if (candidates.isEmpty()) error("ERR_PASSPHRASE_REQUIRED: Passphrase required")
+                onProgress(35, "decrypting", "aes-256-gcm")
+                RevPasswordKeyring.openDecryptingStreamWithFallback(
+                    file = archiveFile,
+                    primaryPassphrase = candidates.first(),
+                    oldPasswords = candidates.drop(1)
+                ).stream
+            } else {
+                FileInputStream(archiveFile)
+            }
 
             val resolver = context.contentResolver
             val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
             var restored = 0
-            try {
-                val srcName = mf.folderMeta?.sourcePath?.ifBlank { mf.title } ?: mf.title
-                onProgress(50, "restoring", srcName)
-                ZipInputStream(BufferedInputStream(FileInputStream(tempZip))).use { zis ->
-                    var entry = zis.nextEntry
-                    while (entry != null) {
-                        if (!entry.isDirectory && !entry.name.contains("..") && !entry.name.startsWith("/")) {
-                            val parts = entry.name.split('/').filter { it.isNotBlank() }
-                            if (parts.isNotEmpty()) {
-                                val fileName = parts.last()
-                                var parentDocId = rootDocId
-                                for (dirName in parts.dropLast(1)) {
-                                    parentDocId = findOrCreateSafChildDir(treeUri, parentDocId, dirName) ?: parentDocId
-                                }
-                                val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
-                                val existingFileUri = findSafChildUri(treeUri, parentDocId, fileName)
-                                val targetFileUri = existingFileUri ?: DocumentsContract.createDocument(
-                                    resolver,
-                                    parentUri,
-                                    "application/octet-stream",
-                                    fileName
-                                )
-                                if (targetFileUri != null) {
-                                    resolver.openOutputStream(targetFileUri, "wt")?.use { zis.copyTo(it) }
-                                    restored++
-                                }
+            val srcName = mf.folderMeta?.sourcePath?.ifBlank { mf.title } ?: mf.title
+            onProgress(50, "restoring", srcName)
+            ZipInputStream(BufferedInputStream(rawStream)).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    val safeRel = SecurityValidators.sanitizeArchiveEntry(entry.name)
+                    if (!entry.isDirectory && safeRel != null) {
+                        val parts = safeRel.split('/').filter { it.isNotBlank() }
+                        if (parts.isNotEmpty()) {
+                            val fileName = parts.last()
+                            var parentDocId = rootDocId
+                            for (dirName in parts.dropLast(1)) {
+                                parentDocId = findOrCreateSafChildDir(treeUri, parentDocId, dirName) ?: parentDocId
+                            }
+                            val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
+                            val existingFileUri = findSafChildUri(treeUri, parentDocId, fileName)
+                            val targetFileUri = existingFileUri ?: DocumentsContract.createDocument(
+                                resolver,
+                                parentUri,
+                                "application/octet-stream",
+                                fileName
+                            )
+                            if (targetFileUri != null) {
+                                resolver.openOutputStream(targetFileUri, "wt")?.use { zis.copyTo(it) }
+                                restored++
                             }
                         }
-                        zis.closeEntry()
-                        entry = zis.nextEntry
                     }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
                 }
-                onProgress(100, "restored", "$restored files")
-                engine.appendAudit("path-restore", srcName, "ok", "Restored $restored SAF file(s)", "ERR_NONE")
-                "Restored $restored file(s) back to selected folder"
-            } finally {
-                if (encrypted) tempZip.delete()
             }
-        }
+            onProgress(100, "restored", "$restored files")
+            engine.appendAudit("path-restore", srcName, "ok", "Restored $restored SAF file(s)", "ERR_NONE")
+            "Restored $restored file(s) back to selected folder"
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     private fun queryDisplayName(treeUri: Uri, docUri: Uri): String? = runCatching {

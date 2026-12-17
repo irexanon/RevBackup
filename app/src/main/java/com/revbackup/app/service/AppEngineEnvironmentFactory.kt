@@ -8,18 +8,41 @@ import com.revbackup.app.data.preferences.UiPreferences
 import com.revbackup.core.api.EngineEnvironment
 import com.revbackup.core.api.ForegroundOperationBridge
 import com.revbackup.core.api.PhoneDataEnginePrefs
+import com.revbackup.core.api.RevEngine
+import com.revbackup.core.api.RevEngineFactory
 import com.revbackup.core.model.OperationProgress
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.io.File
 
 /**
  * Builds the [EngineEnvironment] bridge connecting the Android `:app` host
- * (Context, foreground notifications, DataStore prefs, BroadcastReceivers) to `:revcore`.
+ * (Context, foreground notifications, DataStore prefs, BroadcastReceivers) to `:revcore`,
+ * and provides a process-wide shared [RevEngine] instance so UI, shortcuts, alarms, and
+ * background workers coordinate on the same operation tracker and vault state.
  */
 object AppEngineEnvironmentFactory {
+
+    @Volatile
+    private var sharedEngine: RevEngine? = null
+    private val engineLock = Any()
+
+    fun getSharedEngine(
+        context: Context,
+        prefsRepo: AppPreferencesRepository = AppPreferencesRepository(context.applicationContext)
+    ): RevEngine {
+        sharedEngine?.let { return it }
+        return synchronized(engineLock) {
+            sharedEngine ?: RevEngineFactory.create(create(context.applicationContext, prefsRepo)).also {
+                sharedEngine = it
+            }
+        }
+    }
+
+    fun peekSharedEngine(): RevEngine? = sharedEngine
 
     fun create(
         context: Context,
@@ -47,14 +70,11 @@ object AppEngineEnvironmentFactory {
 
             override fun onOperationsIdle() {
                 runCatching {
-                    CoroutineScope(Dispatchers.IO).launch { FgsTimeoutOverrideManager.revertIfActive(appCtx) }
+                    CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                        FgsTimeoutOverrideManager.revertIfActive(appCtx)
+                    }
                     BackupForegroundService.cancelOngoingNotification(appCtx)
-                    ContextCompat.startForegroundService(
-                        appCtx,
-                        Intent(appCtx, BackupForegroundService::class.java).apply {
-                            action = BackupForegroundService.ACTION_STOP
-                        }
-                    )
+                    appCtx.stopService(Intent(appCtx, BackupForegroundService::class.java))
                 }
             }
 

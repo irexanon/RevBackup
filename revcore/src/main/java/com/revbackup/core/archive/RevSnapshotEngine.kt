@@ -253,15 +253,20 @@ object RevSnapshotEngine {
             RevPosixFs.wipeDirectoryContents(targetDir)
         }
         var restored = 0
+        val deferredDirs = ArrayList<Pair<File, SnapshotEntry>>()
         for (e in parsed.entries) {
             val outFile = RevSecurityGuards.requirePathUnderTarget(targetDir, e.path)
             when (e.kind) {
-                "dir" -> outFile.mkdirs()
+                "dir" -> {
+                    outFile.mkdirs()
+                    deferredDirs.add(outFile to e)
+                }
                 "symlink" -> {
                     if (!RevSecurityGuards.isSafeSymlinkTarget(targetDir, outFile, e.symlinkTarget)) {
                         throw SecurityException("ERR_UNSAFE_ARCHIVE: Symlink escape '${e.path}' -> '${e.symlinkTarget}'")
                     }
                     RevPosixFs.createSymlink(e.symlinkTarget, outFile)
+                    RevPosixFs.applyOwnershipAndMode(outFile, -1, -1, e.mode, true, e.mtime, null)
                     restored++
                 }
                 "file" -> {
@@ -281,9 +286,16 @@ object RevSnapshotEngine {
                             }
                         }
                     }
+                    RevPosixFs.applyOwnershipAndMode(outFile, -1, -1, e.mode, false, e.mtime, null)
+                    if (e.mtime > 0L) runCatching { outFile.setLastModified(e.mtime * 1000L) }
                     restored++
                 }
             }
+        }
+        // Apply directory mtimes & modes deepest-first after children are written
+        for ((dirFile, dirEntry) in deferredDirs.asReversed()) {
+            RevPosixFs.applyOwnershipAndMode(dirFile, -1, -1, dirEntry.mode, false, dirEntry.mtime, null)
+            if (dirEntry.mtime > 0L) runCatching { dirFile.setLastModified(dirEntry.mtime * 1000L) }
         }
         return restored
     }
@@ -450,8 +462,14 @@ object RevSnapshotEngine {
         try {
             FileOutputStream(tmp).use { fos ->
                 if (passphrase.isNotBlank()) {
-                    RevVaultCrypto.openEncryptingStream(fos, passphrase, RevVaultCrypto.ROLE_APP_ARCHIVE).use { enc ->
+                    val enc = RevVaultCrypto.openEncryptingStream(fos, passphrase, RevVaultCrypto.ROLE_APP_ARCHIVE)
+                    try {
                         enc.write(plainBytes)
+                    } catch (t: Throwable) {
+                        enc.abort()
+                        throw t
+                    } finally {
+                        enc.close()
                     }
                 } else {
                     fos.write(plainBytes)

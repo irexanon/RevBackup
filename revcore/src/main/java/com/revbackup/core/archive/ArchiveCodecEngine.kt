@@ -64,7 +64,7 @@ object ArchiveCodecEngine {
     suspend fun decompressZstFile(srcZst: File, destFile: File): Result<Long> = withContext(Dispatchers.IO) {
         runCatching {
             destFile.parentFile?.mkdirs()
-            ZstdInputStream(BufferedInputStream(FileInputStream(srcZst))).use { zis ->
+            ZstdInputStream(BufferedInputStream(FileInputStream(srcZst))).apply { setContinuous(true) }.use { zis ->
                 BufferedOutputStream(FileOutputStream(destFile)).use { out ->
                     zis.copyTo(out, 64 * 1024)
                 }
@@ -91,10 +91,10 @@ object ArchiveCodecEngine {
         onEntry: (String) -> Unit = {}
     ): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
-            ZstdInputStream(BufferedInputStream(FileInputStream(archiveFile))).use { zis ->
+            ZstdInputStream(BufferedInputStream(FileInputStream(archiveFile))).apply { setContinuous(true) }.use { zis ->
                 validateTarStream(zis, targetDir)
             }
-            ZstdInputStream(BufferedInputStream(FileInputStream(archiveFile))).use { zis ->
+            ZstdInputStream(BufferedInputStream(FileInputStream(archiveFile))).apply { setContinuous(true) }.use { zis ->
                 extractTarStream(zis, targetDir, onEntry)
             }
         }
@@ -154,7 +154,10 @@ object ArchiveCodecEngine {
     fun validateTarStream(input: InputStream, targetDir: File): Int {
         val header = ByteArray(TAR_BLOCK)
         var longNameOverride: String? = null
+        var longLinkOverride: String? = null
         var paxPathOverride: String? = null
+        var paxLinkOverride: String? = null
+        var paxSizeOverride: Long? = null
         var entryCount = 0
 
         while (true) {
@@ -164,28 +167,44 @@ object ArchiveCodecEngine {
 
             val rawName = readAscii(header, 0, 100)
             val prefix = readAscii(header, 345, 155)
-            val linkName = readAscii(header, 157, 100)
+            val rawLink = readAscii(header, 157, 100)
             val baseCombined = if (prefix.isNotBlank()) "$prefix/$rawName" else rawName
-            val size = parseTarSize(header, 124, 12)
-            if (size < 0L) error("ERR_UNSAFE_ARCHIVE: Negative tar entry size")
+            val hdrSize = parseTarSize(header, 124, 12)
+            if (hdrSize < 0L) error("ERR_UNSAFE_ARCHIVE: Negative tar entry size")
             val typeFlag = header[156].toInt().toChar()
 
             if (typeFlag == 'L') {
-                val data = readExactBytes(input, size)
-                skipPadding(input, size)
+                val data = readExactBytes(input, hdrSize)
+                skipPadding(input, hdrSize)
                 longNameOverride = String(data, Charsets.UTF_8).trimEnd('\u0000', '\n', '\r')
                 continue
             }
+            if (typeFlag == 'K') {
+                val data = readExactBytes(input, hdrSize)
+                skipPadding(input, hdrSize)
+                longLinkOverride = String(data, Charsets.UTF_8).trimEnd('\u0000', '\n', '\r')
+                continue
+            }
             if (typeFlag == 'x' || typeFlag == 'g') {
-                val data = readExactBytes(input, size)
-                skipPadding(input, size)
-                if (typeFlag == 'x') paxPathOverride = parsePaxPath(String(data, Charsets.UTF_8))
+                val data = readExactBytes(input, hdrSize)
+                skipPadding(input, hdrSize)
+                if (typeFlag == 'x') {
+                    val pax = RevTarWire.parsePaxPayloadBinary(data)
+                    paxPathOverride = pax["path"]?.let { String(it, Charsets.UTF_8) }
+                    paxLinkOverride = pax["linkpath"]?.let { String(it, Charsets.UTF_8) }
+                    paxSizeOverride = pax["size"]?.let { String(it, Charsets.UTF_8).toLongOrNull() }
+                }
                 continue
             }
 
             val rawEntry = paxPathOverride ?: longNameOverride ?: baseCombined
+            val linkName = paxLinkOverride ?: longLinkOverride ?: rawLink
+            val size = paxSizeOverride ?: hdrSize
             longNameOverride = null
+            longLinkOverride = null
             paxPathOverride = null
+            paxLinkOverride = null
+            paxSizeOverride = null
 
             // Reject device nodes, FIFOs, and hard links outright.
             if (typeFlag in setOf('3', '4', '6', '1')) {
@@ -225,7 +244,10 @@ object ArchiveCodecEngine {
         val canonicalRoot = targetDir.canonicalPath + File.separator
         val header = ByteArray(TAR_BLOCK)
         var longNameOverride: String? = null
+        var longLinkOverride: String? = null
         var paxPathOverride: String? = null
+        var paxLinkOverride: String? = null
+        var paxSizeOverride: Long? = null
         var extracted = 0
 
         while (true) {
@@ -235,33 +257,45 @@ object ArchiveCodecEngine {
 
             val rawName = readAscii(header, 0, 100)
             val prefix = readAscii(header, 345, 155)
-            val linkName = readAscii(header, 157, 100)
+            val rawLink = readAscii(header, 157, 100)
             val baseCombined = if (prefix.isNotBlank()) "$prefix/$rawName" else rawName
-            val size = parseTarSize(header, 124, 12)
-            if (size < 0L) error("ERR_UNSAFE_ARCHIVE: Negative tar entry size")
+            val hdrSize = parseTarSize(header, 124, 12)
+            if (hdrSize < 0L) error("ERR_UNSAFE_ARCHIVE: Negative tar entry size")
             val typeFlag = header[156].toInt().toChar()
             val modTimeSec = parseTarOctal(header, 136, 12)
 
             if (typeFlag == 'L') {
-                // GNU tar LongName
-                val data = readExactBytes(input, size)
-                skipPadding(input, size)
+                val data = readExactBytes(input, hdrSize)
+                skipPadding(input, hdrSize)
                 longNameOverride = String(data, Charsets.UTF_8).trimEnd('\u0000', '\n', '\r')
                 continue
             }
+            if (typeFlag == 'K') {
+                val data = readExactBytes(input, hdrSize)
+                skipPadding(input, hdrSize)
+                longLinkOverride = String(data, Charsets.UTF_8).trimEnd('\u0000', '\n', '\r')
+                continue
+            }
             if (typeFlag == 'x' || typeFlag == 'g') {
-                // PAX extended header
-                val data = readExactBytes(input, size)
-                skipPadding(input, size)
+                val data = readExactBytes(input, hdrSize)
+                skipPadding(input, hdrSize)
                 if (typeFlag == 'x') {
-                    paxPathOverride = parsePaxPath(String(data, Charsets.UTF_8))
+                    val pax = RevTarWire.parsePaxPayloadBinary(data)
+                    paxPathOverride = pax["path"]?.let { String(it, Charsets.UTF_8) }
+                    paxLinkOverride = pax["linkpath"]?.let { String(it, Charsets.UTF_8) }
+                    paxSizeOverride = pax["size"]?.let { String(it, Charsets.UTF_8).toLongOrNull() }
                 }
                 continue
             }
 
             val rawEntry = paxPathOverride ?: longNameOverride ?: baseCombined
+            val linkName = paxLinkOverride ?: longLinkOverride ?: rawLink
+            val size = paxSizeOverride ?: hdrSize
             longNameOverride = null
+            longLinkOverride = null
             paxPathOverride = null
+            paxLinkOverride = null
+            paxSizeOverride = null
 
             // Reject device nodes, FIFOs, and hard links immediately.
             if (typeFlag in setOf('3', '4', '6', '1')) {
@@ -282,6 +316,15 @@ object ArchiveCodecEngine {
                 if (!com.revbackup.core.privilege.SecurityValidators.isSafeSymlinkTarget(targetDir, linkFile, linkName)) {
                     error("ERR_UNSAFE_ARCHIVE: Symlink '$safeName' escapes target directory")
                 }
+                linkFile.parentFile?.mkdirs()
+                RevPosixFs.createSymlink(linkName, linkFile)
+                extracted++
+                onEntry(safeName)
+                if (size > 0L) {
+                    skipExactBytes(input, size)
+                    skipPadding(input, size)
+                }
+                continue
             }
 
             if (safeName != null && (typeFlag == '0' || typeFlag == '\u0000' || typeFlag == '5')) {
@@ -307,7 +350,7 @@ object ArchiveCodecEngine {
                 }
             }
 
-            // Skip unread payload (directories, validated symlinks)
+            // Skip unread payload (directories, skipped metadata)
             if (size > 0L) {
                 skipExactBytes(input, size)
                 skipPadding(input, size)

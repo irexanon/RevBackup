@@ -16,8 +16,8 @@ android {
     applicationId = "com.revbackup.app"
     minSdk = 24
     targetSdk = 36
-    versionCode = 285
-    versionName = "2.7.15"
+    versionCode = 286
+    versionName = "2.7.16"
 
     val rawChannel = (project.findProperty("REVBACKUP_CHANNEL") as? String)
       ?: System.getenv("REVBACKUP_CHANNEL")

@@ -1,6 +1,7 @@
 package com.revbackup.core.engine
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import java.util.UUID
 
 import android.content.Context
@@ -125,6 +126,154 @@ internal class RevScheduleRunner(
         true
     }
 
+    private suspend fun recordCompletedScheduleRun(
+        job: ScheduleJob,
+        outcome: ScheduledJobOutcome,
+        durationMs: Long,
+        attempts: Int = 1,
+        allowRetryScheduling: Boolean = true
+    ): Boolean {
+        val nowIsoStr = store.nowIso()
+        val latestJob = store.readSchedules().firstOrNull { it.id == job.id } ?: job
+        return when (outcome.runStatus) {
+            OperationRunStatus.SUCCESS -> {
+                val updated = latestJob.copy(
+                    lastRun = nowIsoStr,
+                    lastRunStatus = "ok",
+                    lastBlockReason = "",
+                    consecutiveFailures = 0
+                )
+                val nextAt = SchedulePlannerMath.nextTriggerTimeMillis(updated, System.currentTimeMillis()) ?: 0L
+                store.saveSchedule(updated.copy(nextRunAtMs = nextAt))
+                runCatching {
+                    store.indexRepository.recordScheduleNotice(
+                        scheduleId = latestJob.id,
+                        title = latestJob.name,
+                        status = "ok",
+                        blockReason = "",
+                        detail = "${outcome.summary} (${durationMs}ms)"
+                    )
+                }
+                store.appendAudit("schedule-run", latestJob.name, "SUCCESS", outcome.summary, "ERR_NONE")
+                store.appendScheduleRun(
+                    ScheduleRunRecord(
+                        id = "run-${UUID.randomUUID().toString().take(8)}",
+                        scheduleId = latestJob.id,
+                        scheduleName = latestJob.name,
+                        timestamp = nowIsoStr,
+                        status = "ok",
+                        attempts = attempts,
+                        succeededCount = maxOf(1, outcome.succeededCount).takeIf { outcome.succeededCount > 0 } ?: 0,
+                        failedCount = 0,
+                        durationMs = durationMs,
+                        summary = "${outcome.summary} (${durationMs}ms)"
+                    )
+                )
+                true
+            }
+
+            OperationRunStatus.COMPLETED_WITH_ISSUES -> {
+                val updated = latestJob.copy(
+                    lastRun = nowIsoStr,
+                    lastRunStatus = "partial",
+                    lastBlockReason = outcome.errorMessage.take(120),
+                    consecutiveFailures = 0
+                )
+                val nextAt = SchedulePlannerMath.nextTriggerTimeMillis(updated, System.currentTimeMillis()) ?: 0L
+                store.saveSchedule(updated.copy(nextRunAtMs = nextAt))
+                runCatching {
+                    store.indexRepository.recordScheduleNotice(
+                        scheduleId = latestJob.id,
+                        title = latestJob.name,
+                        status = "partial",
+                        blockReason = outcome.errorMessage.take(80),
+                        detail = outcome.summary
+                    )
+                }
+                store.appendAudit("schedule-run", latestJob.name, "COMPLETED_WITH_ISSUES", outcome.summary, "ERR_PARTIAL")
+                store.appendScheduleRun(
+                    ScheduleRunRecord(
+                        id = "run-${UUID.randomUUID().toString().take(8)}",
+                        scheduleId = latestJob.id,
+                        scheduleName = latestJob.name,
+                        timestamp = nowIsoStr,
+                        status = "partial",
+                        attempts = attempts,
+                        succeededCount = outcome.succeededCount,
+                        failedCount = outcome.failedCount,
+                        durationMs = durationMs,
+                        summary = "${outcome.summary} (${durationMs}ms)"
+                    )
+                )
+                true
+            }
+
+            else -> {
+                val fails = if (allowRetryScheduling) latestJob.consecutiveFailures + 1 else latestJob.consecutiveFailures
+                val retryPending = allowRetryScheduling && fails < SchedulePlannerMath.MAX_RETRY_ATTEMPTS
+                val status = if (retryPending) "retry_pending" else "failed"
+                val errText = outcome.errorMessage.ifBlank { outcome.summary }.ifBlank { "Scheduled run failed" }
+                val updated = latestJob.copy(
+                    lastRun = nowIsoStr,
+                    lastRunStatus = status,
+                    lastBlockReason = errText.take(120),
+                    consecutiveFailures = fails
+                )
+                val nextAt = SchedulePlannerMath.nextTriggerTimeMillis(updated, System.currentTimeMillis()) ?: 0L
+                store.saveSchedule(updated.copy(nextRunAtMs = nextAt))
+                runCatching {
+                    store.indexRepository.recordScheduleNotice(
+                        scheduleId = latestJob.id,
+                        title = latestJob.name,
+                        status = status,
+                        blockReason = errText.take(80),
+                        detail = if (retryPending) "Retry scheduled in 15m ($errText)"
+                        else "Failed: $errText"
+                    )
+                }
+                store.appendAudit("schedule-fail", latestJob.name, "FAILED", errText, "ERR_SCHEDULE_FAIL")
+                store.appendScheduleRun(
+                    ScheduleRunRecord(
+                        id = "run-${UUID.randomUUID().toString().take(8)}",
+                        scheduleId = latestJob.id,
+                        scheduleName = latestJob.name,
+                        timestamp = nowIsoStr,
+                        status = "failed",
+                        attempts = attempts,
+                        succeededCount = outcome.succeededCount,
+                        failedCount = maxOf(1, outcome.failedCount),
+                        durationMs = durationMs,
+                        summary = "Failed: $errText"
+                    )
+                )
+                false
+            }
+        }
+    }
+
+    private fun observeManualScheduleOp(
+        job: ScheduleJob,
+        opid: String,
+        label: String,
+        onAfterSuccess: (suspend (OperationProgress?) -> Unit)? = null
+    ) {
+        val startedAt = System.currentTimeMillis()
+        tracker.scope.launch {
+            val outcome = awaitOpOutcome(opid, label)
+            val op = tracker.activeOps.value.firstOrNull { it.opid == opid }
+            if (outcome.runStatus == OperationRunStatus.SUCCESS) {
+                runCatching { onAfterSuccess?.invoke(op) }
+            }
+            recordCompletedScheduleRun(
+                job = job,
+                outcome = outcome,
+                durationMs = System.currentTimeMillis() - startedAt,
+                attempts = 1,
+                allowRetryScheduling = false
+            )
+        }
+    }
+
     override suspend fun runScheduleNow(job: ScheduleJob, appTags: Map<String, List<String>>): RevResult<String> =
         RevResult.catching {
             val cfg = store.readConfig()
@@ -135,30 +284,40 @@ internal class RevScheduleRunner(
             when (job.category) {
                 "phone_data" -> {
                     val cats = job.items.ifEmpty { listOf("messages", "contacts", "call_logs", "calendar", "wallpapers") }
-                    specialCoordinator.startSpecialBackup(cats, "", job.destId)
-                    store.saveSchedule(job.copy(lastRun = store.nowIso()))
+                    val opid = specialCoordinator.startSpecialBackup(cats, "", job.destId)
+                    observeManualScheduleOp(job, opid, "Phone data backup") {
+                        if (job.keepCount > 0) phoneDataEngine.pruneSpecialBackups(job.keepCount)
+                    }
                     return@catching "Running phone data backup (${cats.size} categories)…"
                 }
                 "wifi" -> {
                     if (!isRooted) return@catching "Wi-Fi backup requires Root access."
-                    specialCoordinator.startSpecialBackup(listOf("wifi"), "", job.destId)
-                    store.saveSchedule(job.copy(lastRun = store.nowIso()))
+                    val opid = specialCoordinator.startSpecialBackup(listOf("wifi"), store.readGlobalPassphrase(), job.destId)
+                    observeManualScheduleOp(job, opid, "Scheduled Wi-Fi backup") {
+                        if (job.keepCount > 0) phoneDataEngine.pruneSpecialBackups(job.keepCount)
+                    }
                     return@catching "Running Wi-Fi networks backup…"
                 }
                 "wallpapers" -> {
-                    specialCoordinator.startSpecialBackup(listOf("wallpaper"), "", job.destId)
-                    store.saveSchedule(job.copy(lastRun = store.nowIso()))
+                    val opid = specialCoordinator.startSpecialBackup(listOf("wallpaper"), "", job.destId)
+                    observeManualScheduleOp(job, opid, "Scheduled wallpapers backup") {
+                        if (job.keepCount > 0) phoneDataEngine.pruneSpecialBackups(job.keepCount)
+                    }
                     return@catching "Running wallpapers backup…"
                 }
                 "folders" -> {
                     val path = job.folderPath.trim()
                     if (path.isBlank()) return@catching "No folder configured on '${job.name}'."
-                    if (path.startsWith("content://")) {
+                    val opid = if (path.startsWith("content://")) {
                         specialCoordinator.startSafPathBackup(Uri.parse(path), "", job.destId)
                     } else {
                         specialCoordinator.startPathBackup(path, cfg.compression, "", job.destId)
                     }
-                    store.saveSchedule(job.copy(lastRun = store.nowIso()))
+                    observeManualScheduleOp(job, opid, "Scheduled folder backup ($path)") {
+                        if (!path.startsWith("content://") && job.keepCount > 0) {
+                            browser.prunePathBackups(path, job.keepCount)
+                        }
+                    }
                     return@catching "Running folder backup for $path…"
                 }
                 "app_config" -> {
@@ -168,22 +327,42 @@ internal class RevScheduleRunner(
                     val (apps, _) = loadAppsProvider(0)
                     val targets = selectAppsForLabelConfig(apps, labelCfg, effectiveTags, cfg.favoritePackages)
                     if (targets.isEmpty()) return@catching "No installed apps matched config '${labelCfg.name}'."
-                    backupCoordinator.startBatchBackup(
+                    val opid = backupCoordinator.startBatchBackup(
                         apps = targets,
                         template = buildRequestFromLabelConfig(labelCfg, job.destId, cfg)
                     )
-                    store.saveSchedule(job.copy(lastRun = store.nowIso()))
+                    observeManualScheduleOp(job, opid, "App Config '${labelCfg.name}'") { op ->
+                        if (labelCfg.maxBackups > 0) {
+                            val cleanPkgs = op?.partResults
+                                ?.filter { it.status == PartOutcomeStatus.SUCCESS }
+                                ?.map { it.partId }
+                                ?.toSet()
+                                .orEmpty()
+                            targets.filter { it.packageName in cleanPkgs }.forEach {
+                                appEngine.prunePackageBackups(it.packageName, labelCfg.maxBackups)
+                            }
+                        }
+                    }
                     return@catching "Running config '${labelCfg.name}' for ${targets.size} app(s)…"
                 }
             }
             val (apps, _) = loadAppsProvider(0)
             val targets = selectTargetApps(apps, job, effectiveTags, cfg.favoritePackages)
             if (targets.isEmpty()) return@catching "No installed apps matched '${job.name}'."
+            val (_, backend) = PrivilegeManager.resolveProviderAndBackend(env.appContext)
             val items = resolveItems(job.items, isRooted)
-            val mode = BackupMode.entries.firstOrNull { it.apiKey.equals(job.mode, ignoreCase = true) } ?: BackupMode.FULL
-            val codec = CompressionCodec.entries.firstOrNull { it.apiKey.equals(cfg.compression, ignoreCase = true) }
-                ?: if (isRooted) CompressionCodec.ZSTD else CompressionCodec.GZIP
-            backupCoordinator.startBatchBackup(
+            val mode = if (backend != null) {
+                BackupMode.entries.firstOrNull { it.apiKey.equals(job.mode, ignoreCase = true) } ?: BackupMode.FULL
+            } else {
+                BackupMode.FULL
+            }
+            val codec = if (backend != null) {
+                CompressionCodec.entries.firstOrNull { it.apiKey.equals(cfg.compression, ignoreCase = true) } ?: CompressionCodec.ZSTD
+            } else {
+                CompressionCodec.GZIP
+            }
+            val hasGlobalPass = store.readGlobalPassphrase().isNotBlank()
+            val opid = backupCoordinator.startBatchBackup(
                 apps = targets,
                 template = BackupRequest(
                     packageName = "",
@@ -191,6 +370,7 @@ internal class RevScheduleRunner(
                     compression = codec,
                     items = items,
                     destId = job.destId,
+                    encryptData = hasGlobalPass,
                     verify = cfg.verifyByDefault,
                     manual = false,
                     multipleBackupStrategy = cfg.multipleBackupStrategy,
@@ -198,7 +378,18 @@ internal class RevScheduleRunner(
                     includeMagiskDenyList = cfg.includeMagiskDenyList
                 )
             )
-            store.saveSchedule(job.copy(lastRun = store.nowIso()))
+            observeManualScheduleOp(job, opid, "Scheduled backup '${job.name}'") { op ->
+                if (job.keepCount > 0) {
+                    val cleanPkgs = op?.partResults
+                        ?.filter { it.status == PartOutcomeStatus.SUCCESS }
+                        ?.map { it.partId }
+                        ?.toSet()
+                        .orEmpty()
+                    targets.filter { it.packageName in cleanPkgs }.forEach {
+                        appEngine.prunePackageBackups(it.packageName, job.keepCount)
+                    }
+                }
+            }
             "Running '${job.name}' for ${targets.size} app(s)…"
         }
 
@@ -289,121 +480,8 @@ internal class RevScheduleRunner(
                 )
             }
             val durationMs = System.currentTimeMillis() - startedAt
-            val nowIsoStr = store.nowIso()
-            when (outcome.runStatus) {
-                OperationRunStatus.SUCCESS -> {
-                    val updated = job.copy(
-                        lastRun = nowIsoStr,
-                        lastRunStatus = "ok",
-                        lastBlockReason = "",
-                        consecutiveFailures = 0
-                    )
-                    val nextAt = SchedulePlannerMath.nextTriggerTimeMillis(updated, System.currentTimeMillis()) ?: 0L
-                    store.saveSchedule(updated.copy(nextRunAtMs = nextAt))
-                    runCatching {
-                        store.indexRepository.recordScheduleNotice(
-                            scheduleId = job.id,
-                            title = job.name,
-                            status = "ok",
-                            blockReason = "",
-                            detail = "${outcome.summary} (${durationMs}ms)"
-                        )
-                    }
-                    store.appendAudit("schedule-run", job.name, "SUCCESS", outcome.summary, "ERR_NONE")
-                    store.appendScheduleRun(
-                        ScheduleRunRecord(
-                            id = "run-${UUID.randomUUID().toString().take(8)}",
-                            scheduleId = job.id,
-                            scheduleName = job.name,
-                            timestamp = nowIsoStr,
-                            status = "ok",
-                            attempts = attempts,
-                            succeededCount = maxOf(1, outcome.succeededCount).takeIf { outcome.succeededCount > 0 } ?: 0,
-                            failedCount = 0,
-                            durationMs = durationMs,
-                            summary = "${outcome.summary} (${durationMs}ms)"
-                        )
-                    )
-                    ran++
-                }
-
-                OperationRunStatus.COMPLETED_WITH_ISSUES -> {
-                    val updated = job.copy(
-                        lastRun = nowIsoStr,
-                        lastRunStatus = "partial",
-                        lastBlockReason = outcome.errorMessage.take(120),
-                        consecutiveFailures = 0
-                    )
-                    val nextAt = SchedulePlannerMath.nextTriggerTimeMillis(updated, System.currentTimeMillis()) ?: 0L
-                    store.saveSchedule(updated.copy(nextRunAtMs = nextAt))
-                    runCatching {
-                        store.indexRepository.recordScheduleNotice(
-                            scheduleId = job.id,
-                            title = job.name,
-                            status = "partial",
-                            blockReason = outcome.errorMessage.take(80),
-                            detail = outcome.summary
-                        )
-                    }
-                    store.appendAudit("schedule-run", job.name, "COMPLETED_WITH_ISSUES", outcome.summary, "ERR_PARTIAL")
-                    store.appendScheduleRun(
-                        ScheduleRunRecord(
-                            id = "run-${UUID.randomUUID().toString().take(8)}",
-                            scheduleId = job.id,
-                            scheduleName = job.name,
-                            timestamp = nowIsoStr,
-                            status = "partial",
-                            attempts = attempts,
-                            succeededCount = outcome.succeededCount,
-                            failedCount = outcome.failedCount,
-                            durationMs = durationMs,
-                            summary = "${outcome.summary} (${durationMs}ms)"
-                        )
-                    )
-                    ran++
-                }
-
-                else -> {
-                    val fails = job.consecutiveFailures + 1
-                    val retryPending = fails < SchedulePlannerMath.MAX_RETRY_ATTEMPTS
-                    val status = if (retryPending) "retry_pending" else "failed"
-                    val errText = outcome.errorMessage.ifBlank { outcome.summary }.ifBlank { "Scheduled run failed" }
-                    val updated = job.copy(
-                        lastRun = nowIsoStr,
-                        lastRunStatus = status,
-                        lastBlockReason = errText.take(120),
-                        consecutiveFailures = fails
-                    )
-                    val nextAt = SchedulePlannerMath.nextTriggerTimeMillis(updated, System.currentTimeMillis()) ?: 0L
-                    store.saveSchedule(updated.copy(nextRunAtMs = nextAt))
-                    runCatching {
-                        store.indexRepository.recordScheduleNotice(
-                            scheduleId = job.id,
-                            title = job.name,
-                            status = status,
-                            blockReason = errText.take(80),
-                            detail = if (retryPending) "Retry scheduled in 15m ($errText)"
-                            else "Failed: $errText"
-                        )
-                    }
-                    store.appendAudit("schedule-fail", job.name, "FAILED", errText, "ERR_SCHEDULE_FAIL")
-                    store.appendScheduleRun(
-                        ScheduleRunRecord(
-                            id = "run-${UUID.randomUUID().toString().take(8)}",
-                            scheduleId = job.id,
-                            scheduleName = job.name,
-                            timestamp = nowIsoStr,
-                            status = "failed",
-                            attempts = attempts,
-                            succeededCount = outcome.succeededCount,
-                            failedCount = maxOf(1, outcome.failedCount),
-                            durationMs = durationMs,
-                            summary = "Failed: $errText"
-                        )
-                    )
-                    skipped++
-                }
-            }
+            val ok = recordCompletedScheduleRun(job, outcome, durationMs, attempts, allowRetryScheduling = true)
+            if (ok) ran++ else skipped++
         }
         ScheduleTickSummary(
             evaluatedCount = enabled.size,
@@ -429,7 +507,7 @@ internal class RevScheduleRunner(
                 val cats = job.items.ifEmpty { latest.categories }
                 val opid = specialCoordinator.startSpecialRestore(latest.ref, cats, globalPass)
                 if (awaitCompletion) tracker.runningJobs[opid]?.join()
-                store.saveSchedule(job.copy(lastRun = store.nowIso()))
+                else observeManualScheduleOp(job, opid, "Scheduled phone data restore")
                 return "Running scheduled phone data restore (${cats.size} categories)…"
             }
             "folders" -> {
@@ -440,7 +518,7 @@ internal class RevScheduleRunner(
                     ?: error("ERR_NOT_FOUND: No local folder backup found for '$targetPath'")
                 val opid = specialCoordinator.startPathRestore(latest.ref, globalPass)
                 if (awaitCompletion) tracker.runningJobs[opid]?.join()
-                store.saveSchedule(job.copy(lastRun = store.nowIso()))
+                else observeManualScheduleOp(job, opid, "Scheduled folder restore ($targetPath)")
                 return "Running scheduled folder restore for ${latest.sourcePath}…"
             }
             else -> {
@@ -456,7 +534,7 @@ internal class RevScheduleRunner(
                     password = globalPass
                 )
                 if (awaitCompletion) tracker.runningJobs[opid]?.join()
-                store.saveSchedule(job.copy(lastRun = store.nowIso()))
+                else observeManualScheduleOp(job, opid, "Scheduled restore '${job.name}'")
                 return "Running scheduled restore '${job.name}' for ${targets.size} app(s)…"
             }
         }
@@ -736,6 +814,7 @@ internal class RevScheduleRunner(
         } else {
             CompressionCodec.GZIP
         }
+        val hasGlobalPass = store.readGlobalPassphrase().isNotBlank()
         val opid = backupCoordinator.startBatchBackup(
             apps = targets,
             template = BackupRequest(
@@ -744,7 +823,8 @@ internal class RevScheduleRunner(
                 compression = codec,
                 items = items,
                 destId = job.destId,
-                verify = true,
+                encryptData = hasGlobalPass,
+                verify = cfg.verifyByDefault,
                 manual = false,
                 multipleBackupStrategy = cfg.multipleBackupStrategy,
                 perPartSizeLimits = cfg.perPartSizeLimits,
@@ -806,32 +886,80 @@ internal class RevScheduleRunner(
         } else emptyList()
 
         var backedUpCount = 0
+        val succeededChangedPkgs = mutableSetOf<String>()
         if (changedPkgs.isNotEmpty()) {
             val (apps, _) = loadAppsProvider(0)
             val targetApps = apps.filter { it.packageName in changedPkgs && it.isInstalled }
+            val (privilege, backend) = PrivilegeManager.resolveProviderAndBackend(env.appContext)
+            val codec = if (backend != null) {
+                CompressionCodec.entries.firstOrNull { it.apiKey.equals(cfg.compression, ignoreCase = true) } ?: CompressionCodec.ZSTD
+            } else {
+                CompressionCodec.GZIP
+            }
             for (app in targetApps) {
-                if (isRooted) {
-                    backupCoordinator.startAppBackup(app, BackupRequest(packageName = app.packageName, manual = false))
-                    backedUpCount++
-                } else {
-                    if (appEngine.backupAppApk(app, BackupRequest(packageName = app.packageName, manual = false)) { _, _, _ -> }.isSuccess) {
+                val configuredKeys = cfg.appItems[app.packageName].orEmpty()
+                val items = resolveItems(configuredKeys, isRooted)
+                val hasPass = store.resolvePassphrase(app.packageName).isNotBlank()
+                val req = BackupRequest(
+                    packageName = app.packageName,
+                    compression = codec,
+                    items = items,
+                    encryptData = hasPass,
+                    verify = cfg.verifyByDefault,
+                    manual = false,
+                    multipleBackupStrategy = cfg.multipleBackupStrategy,
+                    perPartSizeLimits = cfg.perPartSizeLimits,
+                    includeMagiskDenyList = cfg.includeMagiskDenyList
+                )
+                if (backend != null) {
+                    val opid = backupCoordinator.startAppBackup(app, req)
+                    val out = awaitOpOutcome(opid, app.label)
+                    if (out.runStatus != OperationRunStatus.FAILED) {
                         backedUpCount++
+                        succeededChangedPkgs.add(app.packageName)
+                    }
+                } else {
+                    val res = appEngine.backupAppApk(
+                        app = app,
+                        request = req,
+                        sealMetadata = true,
+                        skipExternalParts = false,
+                        privilegeProvider = privilege,
+                        finalizeCommit = true
+                    ) { _, _, _ -> }
+                    if (res.isSuccess && res.getOrNull()?.runStatus != OperationRunStatus.FAILED) {
+                        backedUpCount++
+                        succeededChangedPkgs.add(app.packageName)
                     }
                 }
             }
-            if (isRooted && backedUpCount > 0) tracker.awaitRunningOperations()
+            val failedAuto = targetApps.size - backedUpCount
             store.appendAudit(
                 op = "auto-backup-install",
                 target = "${targetApps.size} app(s)",
-                status = "ok",
-                detail = "Detected updated/new apps: ${changedPkgs.take(5).joinToString(", ")}",
-                code = "ERR_NONE"
+                status = when {
+                    failedAuto == 0 -> "ok"
+                    backedUpCount > 0 -> "partial"
+                    else -> "error"
+                },
+                detail = "Auto-backed up $backedUpCount/${targetApps.size} updated/new apps (${changedPkgs.take(5).joinToString(", ")})",
+                code = if (failedAuto == 0) "ERR_NONE" else "ERR_PARTIAL"
             )
         }
+        val changedSet = changedPkgs.toSet()
+        val prevSnapshot = currentMap.keys.mapNotNull { pkg ->
+            if (prefs.contains("pkg_$pkg")) pkg to prefs.getLong("pkg_$pkg", -1L) else null
+        }.toMap()
         prefs.edit().apply {
             clear()
             putBoolean(KEY_INITIALIZED, true)
-            currentMap.forEach { (pkg, vc) -> putLong("pkg_$pkg", vc) }
+            currentMap.forEach { (pkg, vc) ->
+                if (pkg !in changedSet || pkg in succeededChangedPkgs) {
+                    putLong("pkg_$pkg", vc)
+                } else {
+                    prevSnapshot[pkg]?.let { oldVc -> putLong("pkg_$pkg", oldVc) }
+                }
+            }
             apply()
         }
         backedUpCount

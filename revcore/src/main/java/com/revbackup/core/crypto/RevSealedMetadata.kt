@@ -13,25 +13,43 @@ object RevSealedMetadata {
     const val SEALED_META_FILE = "meta.rvb2"
 
     val SENSITIVE_KEYS: Set<String> = setOf(
+        "title",
         "label",
         "granted_permissions",
         "denied_permissions",
+        "requested_permissions_count",
         "appops",
+        "appops_count",
         "ssaid",
+        "has_ssaid",
         "netpolicy",
         "battery_whitelisted",
         "notification_policy_xml",
+        "has_notification_policy_xml",
         "notification_channels_summary",
         "notification_bubbles",
         "app_locales",
         "accessibility_services",
+        "has_accessibility_service",
         "notification_listeners",
+        "has_notification_listener",
         "install_source",
+        "installer_package",
         "shared_libs",
         "note",
         "tags",
+        "parts",
         "items_meta",
-        "file_list"
+        "archive_file",
+        "sha256",
+        "file_list",
+        "categories",
+        "summary",
+        "display_name",
+        "source_path",
+        "saf_tree_uri",
+        "deleted_paths",
+        "paths"
     )
 
     /**

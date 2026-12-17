@@ -114,6 +114,14 @@ class RevAppBackupEngine(
         var commitFinished = false
         try {
             val res = runCatching {
+                val skipReason = RevSecurityGuards.skipReasonForPackage(
+                    packageName = app.packageName,
+                    activeMode = privilegeProvider.mode,
+                    selfPackage = context.packageName
+                )
+                if (skipReason != null) {
+                    error("ERR_SKIPPED_PACKAGE: $skipReason")
+                }
                 val unavailableParts = mutableListOf<UnifiedBackupPart>()
                 if (!skipExternalParts) {
                     val requestedWithExtras = buildSet {
@@ -628,6 +636,14 @@ class RevAppBackupEngine(
             if (!rawMfFile.exists()) error("ERR_BAD_REF: manifest.json missing")
             val rawManifest = JSONObject(rawMfFile.readText())
             val pkg = rawManifest.optString("package", rawManifest.optString("scope_id", dir.parentFile?.name.orEmpty()))
+            val skipReason = RevSecurityGuards.skipReasonForPackage(
+                packageName = pkg,
+                activeMode = privilegeProvider.mode,
+                selfPackage = context.packageName
+            )
+            if (skipReason != null) {
+                error("ERR_SKIPPED_PACKAGE: $skipReason")
+            }
             val candidatePasswords = store.resolveCandidatePasswords(pkg, passphrase)
             val primaryPass = candidatePasswords.firstOrNull().orEmpty()
             val oldPasses = candidatePasswords.drop(1)
@@ -740,11 +756,12 @@ class RevAppBackupEngine(
                             if (!allowDowngrade) {
                                 error("ERR_APK_DOWNGRADE: Installed version ($installedVc) is newer than backup ($backupVc). Enable APK downgrade in Restore options to proceed.")
                             }
+                            val userId = unifiedMf.userId
                             val quotedApks = extractedApks.joinToString(" ") { RootShell.shellSingleQuote(it.absolutePath) }
                             val instArg = if (effectiveInstaller.isNotBlank()) "-i ${RootShell.shellSingleQuote(effectiveInstaller)} " else ""
                             if (inPlaceDowngrade) {
                                 onProgress(72, "downgrading-inplace", pkg)
-                                val res = RootShell.execRoot("pm install -r -d $instArg$quotedApks", timeoutSec = 90)
+                                val res = RootShell.execRoot("pm install -r -d --user $userId $instArg$quotedApks", timeoutSec = 90)
                                 if (res.ok && res.stdout.contains("Success", ignoreCase = true) && installer.isPackageInstalled(pkg, backupVc)) {
                                     downgradeInstallMsg = "Downgraded $pkg in-place (v$installedVc -> v$backupVc)"
                                 } else {
@@ -780,10 +797,10 @@ class RevAppBackupEngine(
                                     }
                                 }.getOrElse { emptyList() }
                                 if (savedSafetyApks.isEmpty()) {
+                                    runCatching { safetyDir.deleteRecursively() }
                                     error("ERR_DOWNGRADE_NO_SAFETY_APK: Refusing clean downgrade for $pkg because a restorable copy of the installed APK(s) could not be saved.")
                                 }
-                                // Also snapshot private data tarball when reasonably sized as an extra safety net before pm uninstall -k
-                                val userId = unifiedMf.userId
+                                // Snapshot private data tarball when reasonably sized as an extra safety net before pm uninstall -k
                                 val ceDataPath = "/data/user/$userId/$pkg"
                                 val safetyDataTar = File(safetyDir, "pre_downgrade_data.tar")
                                 val (freeBeforeSnap, _) = getStorageStats(safetyDir)
@@ -797,30 +814,56 @@ class RevAppBackupEngine(
                                         timeoutSec = 30
                                     )
                                 }
-                                File(safetyDir, "meta.txt").writeText("pkg=$pkg\nfrom_vc=$installedVc\nto_vc=$backupVc\nts=${store.nowIso()}\n")
+                                File(safetyDir, "meta.txt").writeText("pkg=$pkg\nuser=$userId\nfrom_vc=$installedVc\nto_vc=$backupVc\nts=${store.nowIso()}\n")
+
+                                suspend fun restoreSafetyDataIfWiped() {
+                                    if (!safetyDataTar.exists() || safetyDataTar.length() <= 0L) return
+                                    val resolvedUid = runCatching { store.env.packageManager.getApplicationInfo(pkg, 0).uid }.getOrDefault(-1)
+                                    val qCe = RootShell.shellSingleQuote(ceDataPath)
+                                    val qTar = RootShell.shellSingleQuote(safetyDataTar.absolutePath)
+                                    val uidExpr = if (resolvedUid > 0) resolvedUid.toString() else "\$(stat -c '%u' $qCe 2>/dev/null || echo '')"
+                                    RootShell.execRoot(
+                                        "if [ -d $qCe ]; then " +
+                                            "rem=\$(find $qCe -mindepth 1 ! -path '*/cache*' ! -path '*/code_cache*' -type f -print -quit 2>/dev/null); " +
+                                            "if [ -z \"\$rem\" ]; then " +
+                                            "tar -xf $qTar -C $qCe 2>/dev/null || true; " +
+                                            "u=$uidExpr; " +
+                                            "if [ -n \"\$u\" ]; then chown -R \"\$u:\$u\" $qCe 2>/dev/null || true; fi; " +
+                                            "restorecon -RF $qCe 2>/dev/null || true; " +
+                                            "fi; fi",
+                                        timeoutSec = 45
+                                    )
+                                }
 
                                 onProgress(74, "uninstalling-newer", pkg)
-                                val uninstRes = RootShell.execRoot("pm uninstall -k ${RootShell.shellSingleQuote(pkg)}", timeoutSec = 45)
+                                val uninstRes = RootShell.execRoot("pm uninstall -k --user $userId ${RootShell.shellSingleQuote(pkg)}", timeoutSec = 45)
                                 if (!uninstRes.ok || !uninstRes.stdout.contains("Success", ignoreCase = true)) {
                                     val uninstDetail = (uninstRes.stderr + " " + uninstRes.stdout).trim().ifBlank { "exit ${uninstRes.exitCode}" }
+                                    runCatching { safetyDir.deleteRecursively() }
                                     error("ERR_DOWNGRADE_UNINSTALL: Aborting downgrade; failed to uninstall $pkg with -k (data kept intact): $uninstDetail")
                                 }
 
                                 onProgress(82, "installing-older", pkg)
-                                var installRes = RootShell.execRoot("pm install -r -d $instArg$quotedApks", timeoutSec = 90)
+                                var installRes = RootShell.execRoot("pm install -r -d --user $userId $instArg$quotedApks", timeoutSec = 90)
                                 if (!installRes.ok || !installRes.stdout.contains("Success", ignoreCase = true)) {
-                                    installRes = RootShell.execRoot("pm install -r $instArg$quotedApks", timeoutSec = 90)
+                                    installRes = RootShell.execRoot("pm install -r --user $userId $instArg$quotedApks", timeoutSec = 90)
                                 }
-                                val installedAfter = installer.isPackageInstalled(pkg, backupVc)
+                                val installedAfter = installer.isPackageInstalled(pkg, backupVc) ||
+                                    RevDaemonClient.queryPackageState(context, silentBackend, pkg, userId).optBoolean("installed", false)
                                 if (installRes.ok && installRes.stdout.contains("Success", ignoreCase = true) && installedAfter) {
+                                    restoreSafetyDataIfWiped()
+                                    runCatching { safetyDir.deleteRecursively() }
                                     downgradeInstallMsg = "Downgraded $pkg cleanly while keeping data (v$installedVc -> v$backupVc)"
                                 } else {
                                     val installErr = (installRes.stderr + " " + installRes.stdout).trim().ifBlank { "exit ${installRes.exitCode}" }
                                     onProgress(88, "rolling-back-apk", pkg)
                                     val safetyQuoted = savedSafetyApks.joinToString(" ") { RootShell.shellSingleQuote(it.absolutePath) }
-                                    val rollbackRes = RootShell.execRoot("pm install -r -d $instArg$safetyQuoted", timeoutSec = 90)
-                                    val rollbackInstalled = installer.isPackageInstalled(pkg, installedVc)
+                                    val rollbackRes = RootShell.execRoot("pm install -r -d --user $userId $instArg$safetyQuoted", timeoutSec = 90)
+                                    val rollbackInstalled = installer.isPackageInstalled(pkg, installedVc) ||
+                                        RevDaemonClient.queryPackageState(context, silentBackend, pkg, userId).optBoolean("installed", false)
                                     if (rollbackRes.ok && rollbackRes.stdout.contains("Success", ignoreCase = true) && rollbackInstalled) {
+                                        restoreSafetyDataIfWiped()
+                                        runCatching { safetyDir.deleteRecursively() }
                                         error("ERR_DOWNGRADE_INSTALL: Downgrade install of $pkg v$backupVc failed ($installErr); reinstalled original v$installedVc safely with data intact.")
                                     } else {
                                         val rbErr = (rollbackRes.stderr + " " + rollbackRes.stdout).trim().ifBlank { "exit ${rollbackRes.exitCode}" }
@@ -1013,7 +1056,9 @@ class RevAppBackupEngine(
                         val isTarArchive = baseArcName.contains(".tar")
                         var restoredFiles = 0
                         if (isTarArchive) {
-                            val passForTar = if (encrypted || RevVaultCrypto.isEncryptedContainer(arcFile)) effectivePass else ""
+                            val passForTar = if (encrypted || RevVaultCrypto.isEncryptedContainer(arcFile)) {
+                                RevPasswordKeyring.resolveWorkingPassphrase(arcFile, candidatePasswords)?.first ?: effectivePass
+                            } else ""
                             var stats = RevArchiveEngine.unpackArchiveToTargets(
                                 archiveFile = arcFile,
                                 targets = listOf(

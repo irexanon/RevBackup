@@ -4,16 +4,20 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ContentValues
 import android.content.Context
+import android.net.Uri
 import android.os.Build
 import android.provider.CallLog
 import android.provider.Telephony
 import com.revbackup.core.model.CallLogPreviewItem
 import com.revbackup.core.model.MessagePreviewItem
+import com.revbackup.core.privilege.SecurityValidators
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 
 data class ExportSmsResult(val json: JSONArray, val xml: String, val count: Int)
 
@@ -219,17 +223,21 @@ class RevMessagingCallLogStore(private val context: Context) {
         return combined
     }
 
-    fun exportMmsMetadata(maxCount: Int = 0): Pair<JSONArray, Int> {
+    fun exportMmsMetadata(maxCount: Int = 0, stagingDir: File? = null): Pair<JSONArray, Int> {
+        val resolver = context.contentResolver
         val arr = JSONArray()
+        val mmsBinRoot = stagingDir?.let { File(it, "messages_backup/mms_data").apply { mkdirs() } }
         runCatching {
-            context.contentResolver.query(
+            resolver.query(
                 Telephony.Mms.CONTENT_URI,
                 arrayOf(
                     Telephony.Mms._ID,
                     Telephony.Mms.DATE,
                     Telephony.Mms.SUBJECT,
                     Telephony.Mms.MESSAGE_BOX,
-                    Telephony.Mms.READ
+                    Telephony.Mms.READ,
+                    Telephony.Mms.SEEN,
+                    Telephony.Mms.THREAD_ID
                 ),
                 null,
                 null,
@@ -237,17 +245,198 @@ class RevMessagingCallLogStore(private val context: Context) {
             )?.use { c ->
                 while (c.moveToNext()) {
                     if (maxCount > 0 && arr.length() >= maxCount) break
+                    val mmsId = c.getLong(0)
+                    val rawDate = c.getLong(1)
+                    val dateMs = if (rawDate in 1L..99_999_999_999L) rawDate * 1000L else rawDate
+                    val dateSec = dateMs / 1000L
+                    val subject = c.getString(2).orEmpty()
+                    val box = c.getInt(3)
+                    val read = c.getInt(4)
+                    val seen = c.getInt(5)
+                    val threadId = c.getLong(6)
+
+                    val addrs = JSONArray()
+                    runCatching {
+                        resolver.query(
+                            Uri.parse("content://mms/$mmsId/addr"),
+                            arrayOf("address", "type", "charset"),
+                            null, null, null
+                        )?.use { ac ->
+                            while (ac.moveToNext()) {
+                                val addr = ac.getString(0).orEmpty()
+                                if (addr.isNotBlank() && !addr.equals("insert-address-token", ignoreCase = true)) {
+                                    addrs.put(
+                                        JSONObject()
+                                            .put("address", addr)
+                                            .put("type", ac.getInt(1))
+                                            .put("charset", ac.getInt(2))
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    val parts = JSONArray()
+                    runCatching {
+                        resolver.query(
+                            Uri.parse("content://mms/$mmsId/part"),
+                            arrayOf("_id", "ct", "name", "cl", "text", "_data"),
+                            null, null, null
+                        )?.use { pc ->
+                            while (pc.moveToNext()) {
+                                val partId = pc.getLong(0)
+                                val ct = pc.getString(1).orEmpty()
+                                if (ct.equals("application/smil", ignoreCase = true)) continue
+                                val name = pc.getString(2).orEmpty()
+                                val cl = pc.getString(3).orEmpty()
+                                val text = pc.getString(4).orEmpty()
+                                val dataCol = pc.getString(5).orEmpty()
+                                val partObj = JSONObject()
+                                    .put("ct", ct)
+                                    .put("name", name)
+                                    .put("cl", cl)
+                                if (text.isNotEmpty()) {
+                                    partObj.put("text", text)
+                                }
+                                if (dataCol.isNotBlank() && mmsBinRoot != null) {
+                                    val relPath = "messages_backup/mms_data/part_${mmsId}_${partId}.bin"
+                                    val outBin = File(stagingDir, relPath)
+                                    val copied = runCatching {
+                                        resolver.openInputStream(Uri.parse("content://mms/part/$partId"))?.use { ins ->
+                                            FileOutputStream(outBin).use { outs -> ins.copyTo(outs, 64 * 1024) }
+                                            true
+                                        } ?: false
+                                    }.getOrDefault(false)
+                                    if (copied && outBin.exists() && outBin.length() > 0L) {
+                                        partObj.put("file", relPath)
+                                    } else {
+                                        outBin.delete()
+                                    }
+                                }
+                                parts.put(partObj)
+                            }
+                        }
+                    }
+
                     arr.put(JSONObject().apply {
-                        put("id", c.getLong(0))
-                        put("date", c.getLong(1) * 1000L)
-                        put("subject", c.getString(2).orEmpty())
-                        put("box", c.getInt(3))
-                        put("read", c.getInt(4))
+                        put("id", mmsId)
+                        put("date", dateMs)
+                        put("date_sec", dateSec)
+                        put("subject", subject)
+                        put("box", box)
+                        put("read", read)
+                        put("seen", seen)
+                        put("thread_id", threadId)
+                        put("addresses", addrs)
+                        put("parts", parts)
                     })
                 }
             }
         }
         return arr to arr.length()
+    }
+
+    fun importMmsMessages(arr: JSONArray, stageDir: File): Pair<Int, Int> {
+        if (arr.length() == 0) return 0 to 0
+        val resolver = context.contentResolver
+        val existing = HashSet<String>()
+        if (hasPerm(Manifest.permission.READ_SMS)) {
+            runCatching {
+                resolver.query(
+                    Telephony.Mms.CONTENT_URI,
+                    arrayOf(Telephony.Mms.DATE, Telephony.Mms.MESSAGE_BOX, Telephony.Mms.SUBJECT),
+                    null, null, null
+                )?.use { c ->
+                    while (c.moveToNext()) {
+                        val rawDate = c.getLong(0)
+                        val dateSec = if (rawDate > 99_999_999_999L) rawDate / 1000L else rawDate
+                        existing.add("$dateSec|${c.getInt(1)}|${c.getString(2).orEmpty()}")
+                    }
+                }
+            }
+        }
+        var added = 0
+        var skipped = 0
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val rawMs = o.optLong("date", 0L)
+            val dateSec = o.optLong("date_sec", 0L).takeIf { it > 0L }
+                ?: if (rawMs > 99_999_999_999L) rawMs / 1000L else rawMs
+            if (dateSec <= 0L) continue
+            val box = o.optInt("box", Telephony.Mms.MESSAGE_BOX_INBOX)
+            val subject = o.optString("subject")
+            val key = "$dateSec|$box|$subject"
+            if (!existing.add(key)) {
+                skipped++
+                continue
+            }
+            val addrs = o.optJSONArray("addresses") ?: JSONArray()
+            val parts = o.optJSONArray("parts") ?: JSONArray()
+            // Skip legacy metadata-only rows that lack both addresses and content parts
+            if (addrs.length() == 0 && parts.length() == 0 && subject.isBlank()) {
+                skipped++
+                continue
+            }
+            val cv = ContentValues().apply {
+                put(Telephony.Mms.DATE, dateSec)
+                put(Telephony.Mms.MESSAGE_BOX, box)
+                put(Telephony.Mms.READ, o.optInt("read", 1))
+                put(Telephony.Mms.SEEN, o.optInt("seen", 1))
+                put(Telephony.Mms.MESSAGE_TYPE, if (box == Telephony.Mms.MESSAGE_BOX_SENT) 128 else 132)
+                put(Telephony.Mms.MMS_VERSION, 18)
+                put(Telephony.Mms.CONTENT_TYPE, "application/vnd.wap.multipart.related")
+                if (subject.isNotBlank()) put(Telephony.Mms.SUBJECT, subject)
+            }
+            val insertedUri = runCatching { resolver.insert(Telephony.Mms.CONTENT_URI, cv) }.getOrNull() ?: continue
+            val newId = insertedUri.lastPathSegment?.toLongOrNull() ?: continue
+            for (a in 0 until addrs.length()) {
+                val ao = addrs.optJSONObject(a) ?: continue
+                val address = ao.optString("address")
+                if (address.isBlank()) continue
+                val acv = ContentValues().apply {
+                    put("msg_id", newId)
+                    put("address", address)
+                    put("type", ao.optInt("type", if (box == Telephony.Mms.MESSAGE_BOX_SENT) 151 else 137))
+                    put("charset", ao.optInt("charset", 106))
+                }
+                runCatching { resolver.insert(Uri.parse("content://mms/$newId/addr"), acv) }
+            }
+            for (p in 0 until parts.length()) {
+                val po = parts.optJSONObject(p) ?: continue
+                val ct = po.optString("ct").ifBlank { "text/plain" }
+                val text = po.optString("text")
+                val relFile = po.optString("file")
+                val pcv = ContentValues().apply {
+                    put("mid", newId)
+                    put("seq", p)
+                    put("ct", ct)
+                    val name = po.optString("name")
+                    if (name.isNotBlank()) put("name", name)
+                    val cl = po.optString("cl")
+                    if (cl.isNotBlank()) put("cl", cl)
+                    if (text.isNotEmpty()) {
+                        put("chset", 106)
+                        put("text", text)
+                    }
+                }
+                val partUri = runCatching { resolver.insert(Uri.parse("content://mms/$newId/part"), pcv) }.getOrNull()
+                if (partUri != null && relFile.isNotBlank()) {
+                    runCatching {
+                        val safeRel = SecurityValidators.sanitizeArchiveEntry(relFile)
+                        if (safeRel != null) {
+                            val binFile = SecurityValidators.requirePathUnderTarget(stageDir, safeRel)
+                            if (binFile.exists() && binFile.isFile) {
+                                resolver.openOutputStream(partUri)?.use { outs ->
+                                    FileInputStream(binFile).use { ins -> ins.copyTo(outs, 64 * 1024) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            added++
+        }
+        return added to skipped
     }
 
     private fun xmlEsc(s: String): String = s

@@ -327,6 +327,7 @@ class RevLabsToolsEngine(
                     if (store.schedulesFile.exists()) {
                         put("schedules", JSONArray(store.schedulesFile.readText()))
                     }
+                    put("device_creds", store.exportCredentialsBundleSync(includeCustomSecrets = false))
                     put("host_prefs", hostPrefsJson)
                 }
                 val outFile = File(store.configExportsDir, "revbackup-settings-${store.stampNow}.json")
@@ -353,6 +354,7 @@ class RevLabsToolsEngine(
                 root.optJSONArray("schedules")?.let { schedArr ->
                     store.schedulesFile.writeText(schedArr.toString(2))
                 }
+                store.importCredentialsBundleSync(root.optJSONObject("device_creds"))
                 store.appendAudit("settings-import", "vault", "ok", "Imported portable settings JSON", "ERR_NONE")
                 root.optJSONObject("host_prefs") ?: JSONObject()
             }

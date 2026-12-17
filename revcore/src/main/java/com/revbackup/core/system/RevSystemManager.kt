@@ -33,7 +33,6 @@ class RevSystemManager(
 ) {
     val rootPhoneAndRclone = RevRootPhoneAndRcloneManager(context, localEngine)
 
-    private val adbBackupsDir: File get() = File(localEngine.backupsRoot, ".adb_backups").apply { mkdirs() }
     private val sysmountModuleDir = "/data/adb/modules/revbackup_sysmount"
 
     suspend fun listUsers(): List<AndroidUser> = withContext(Dispatchers.IO) {
@@ -59,14 +58,13 @@ class RevSystemManager(
     suspend fun restoreAppOps(packageName: String, ops: JSONArray?, backend: RevDaemonClient.Backend): Int =
         withContext(Dispatchers.IO) {
             if (ops == null || ops.length() == 0 || !RevSecurityGuards.isValidPackageName(packageName)) return@withContext 0
-            val daemon = RevDaemonClient.getOrBind(context, backend) ?: return@withContext 0
             var applied = 0
             for (i in 0 until ops.length()) {
                 val o = ops.optJSONObject(i) ?: continue
                 val op = o.optString("op")
                 val mode = o.optString("mode")
                 if (op.isNotBlank() && mode.isNotBlank()) {
-                    if (daemon.setAppOp(packageName, op, mode) == 0) applied++
+                    if (RevDaemonClient.setAppOp(context, backend, packageName, op, mode) == 0) applied++
                 }
             }
             applied
@@ -255,8 +253,7 @@ class RevSystemManager(
             )
             return@withContext res.ok
         }
-        val daemon = RevDaemonClient.getOrBind(context, backend) ?: return@withContext false
-        runCatching { daemon.setAppOp(pkg, "READ_RESTRICTED_MESSAGES", "allow") == 0 }.getOrDefault(false)
+        RevDaemonClient.setAppOp(context, backend, pkg, "READ_RESTRICTED_MESSAGES", "allow") == 0
     }
 
     // ---- Root Phone Data (Wi-Fi / Bluetooth / RCS / Private DNS / System Settings) ----
@@ -306,8 +303,11 @@ class RevSystemManager(
         localEngine.unifiedStore.listAdbBackups()
 
     suspend fun loadAdbBackupIndex(ref: String): List<String> = withContext(Dispatchers.IO) {
-        localEngine.unifiedStore.inspectBackup(ref)?.adbPaths?.takeIf { it.isNotEmpty() }?.let { return@withContext it }
-        val mf = File(ref, "manifest.json")
+        val dir = File(ref)
+        localEngine.unifiedStore.inspectBackupWithStoredKeys(dir, BackupKind.ADB)?.adbPaths
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { return@withContext it }
+        val mf = File(dir, "manifest.json")
         if (!mf.exists()) return@withContext emptyList()
         runCatching {
             val arr = JSONObject(mf.readText()).optJSONArray("paths") ?: JSONArray()
@@ -322,9 +322,8 @@ class RevSystemManager(
         onProgress: (Int, String, String) -> Unit
     ): Result<AdbBackupRecord> = withContext(Dispatchers.IO) {
         runCatching {
-            val startMs = System.currentTimeMillis()
             val outDir = localEngine.unifiedStore.allocateBackupDir(BackupKind.ADB, "adb")
-            val effectivePass = if (encrypt) password.ifBlank { localEngine.readGlobalPassphrase() } else ""
+            val effectivePass = if (encrypt) password.ifBlank { localEngine.resolvePassphrase("") } else ""
             val useEnc = encrypt && effectivePass.isNotBlank()
             var totalSize = 0L
             val packedItems = JSONArray()
@@ -404,7 +403,8 @@ class RevSystemManager(
                     parts = parts,
                     adbPaths = validPaths
                 ),
-                extraRawFields = JSONObject().put("items", packedItems)
+                extraRawFields = JSONObject().put("items", packedItems),
+                passphrase = if (useEnc) effectivePass else ""
             )
             committed.toAdbBackupRecord()
         }
@@ -418,10 +418,11 @@ class RevSystemManager(
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val dir = File(ref)
-            val unifiedMf = localEngine.unifiedStore.inspectBackup(ref, password)
+            val candidatePasses = localEngine.resolveCandidatePasswords("adb", password)
+            val unifiedMf = localEngine.unifiedStore.inspectBackupWithStoredKeys(dir, BackupKind.ADB, password)
             val rawMf = JSONObject(File(dir, "manifest.json").readText())
             val encrypted = unifiedMf?.encrypted ?: rawMf.optBoolean("encrypted", false)
-            val effectivePass = if (encrypted) password.ifBlank { localEngine.readGlobalPassphrase() } else ""
+            val defaultPass = if (encrypted) candidatePasses.firstOrNull().orEmpty() else ""
 
             val targets: List<Pair<String, File>> = if (unifiedMf != null && unifiedMf.parts.any { it.sourcePath.isNotBlank() && it.archiveFile.isNotBlank() }) {
                 unifiedMf.parts
@@ -445,12 +446,18 @@ class RevSystemManager(
                     errors += "$srcPath: archive missing"
                     return@forEach
                 }
+                val resolvedPass = if (encrypted || com.revbackup.core.crypto.RevVaultCrypto.isEncryptedContainer(arc)) {
+                    com.revbackup.core.crypto.RevPasswordKeyring.resolveWorkingPassphrase(arc, candidatePasses)?.first
+                        ?: defaultPass
+                } else {
+                    ""
+                }
                 val res = RevDaemonClient.restoreAdbSubtree(
                     context = context,
                     backend = RevDaemonClient.Backend.ROOT,
                     archivePath = arc.absolutePath,
                     adbTargetPath = srcPath,
-                    passphrase = effectivePass
+                    passphrase = resolvedPass
                 ) { pct, _, cur, _, _ ->
                     onProgress(pct, "restoring", cur)
                 }

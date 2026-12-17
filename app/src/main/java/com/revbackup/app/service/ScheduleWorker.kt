@@ -13,7 +13,6 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import com.revbackup.core.api.RevEngineFactory
 import java.util.concurrent.TimeUnit
 
 /**
@@ -38,7 +37,7 @@ class ScheduleWorker(
         val caps = cm.getNetworkCapabilities(cm.activeNetwork)
         val onWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
 
-        val engine = RevEngineFactory.create(AppEngineEnvironmentFactory.create(applicationContext))
+        val engine = AppEngineEnvironmentFactory.getSharedEngine(applicationContext)
         engine.probeEnvironment(reattachOps = false)
         engine.schedules.runScheduledTick(
             isCharging = isCharging,
@@ -47,7 +46,7 @@ class ScheduleWorker(
             trigger = "worker",
             tempTenthsC = tempTenths
         )
-        engine.awaitRunningOperations(timeoutMs = 180_000L)
+        engine.awaitRunningOperations(timeoutMs = 3_600_000L)
         runCatching { ExactScheduleAlarmScheduler.syncNextExactAlarm(applicationContext) }
         return Result.success()
     }

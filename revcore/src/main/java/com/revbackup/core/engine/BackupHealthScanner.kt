@@ -129,36 +129,29 @@ object BackupHealthScanner {
             }
         }
 
-        // 4. Local vault integrity verification (SHA-256 check on non-root, or file presence check on root)
-        var verified = 0
-        var corrupted = 0
-        if (!overview.isRooted) {
-            val (okCnt, badCnt, errMsgs) = inspector.verifyAllLocalBackups { _, _, _ -> }
-            verified = okCnt
-            corrupted = badCnt
-            if (badCnt > 0) {
-                score -= 25
-                issues.add(
-                    BackupHealthIssue(
-                        id = "corrupt_archives",
-                        title = "$badCnt corrupted snapshot(s) found",
-                        detail = errMsgs.take(2).joinToString(" · ").ifBlank { "Checksum verification failed." },
-                        severity = HealthSeverity.CRITICAL
-                    )
+        // 4. Local vault integrity verification (SHA-256 check across all local backups)
+        val (okCnt, badCnt, errMsgs) = inspector.verifyAllLocalBackups { _, _, _ -> }
+        val verified = okCnt
+        val corrupted = badCnt
+        if (badCnt > 0) {
+            score -= 25
+            issues.add(
+                BackupHealthIssue(
+                    id = "corrupt_archives",
+                    title = "$badCnt corrupted snapshot(s) found",
+                    detail = errMsgs.take(2).joinToString(" · ").ifBlank { "Checksum verification failed." },
+                    severity = HealthSeverity.CRITICAL
                 )
-            } else if (okCnt > 0) {
-                issues.add(
-                    BackupHealthIssue(
-                        id = "archives_ok",
-                        title = "$okCnt backup(s) SHA-256 verified",
-                        detail = "Every local snapshot archive matches its manifest checksum.",
-                        severity = HealthSeverity.OK
-                    )
+            )
+        } else if (okCnt > 0) {
+            issues.add(
+                BackupHealthIssue(
+                    id = "archives_ok",
+                    title = "$okCnt backup(s) SHA-256 verified",
+                    detail = "Every local snapshot archive matches its manifest checksum.",
+                    severity = HealthSeverity.OK
                 )
-            }
-        } else {
-            verified = backups.count { it.verified }
-            corrupted = backups.count { !it.verified }
+            )
         }
 
         // 5. Coverage check: missing & outdated user apps
@@ -292,34 +285,81 @@ object BackupHealthScanner {
     private fun detectIncompleteBackupFolders(store: RevVaultStore): List<String> {
         val incomplete = mutableListOf<String>()
         val roots = store.allBackupRoots().filter { it.exists() && it.isDirectory }
-        for (root in roots) {
-            val pkgDirs = root.listFiles()?.filter {
-                it.isDirectory && !it.name.startsWith("_") && !it.name.startsWith(".") && it.name != "saved_apks"
-            }.orEmpty()
-            for (pkgDir in pkgDirs) {
-                val snapDirs = pkgDir.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") }.orEmpty()
-                if (snapDirs.isEmpty()) {
-                    val hasLooseFiles = pkgDir.listFiles()?.any { it.isFile } == true
-                    if (hasLooseFiles) incomplete.add(pkgDir.name)
-                    continue
+        val v3KindDirs = setOf("apps", "phone_data", "folders")
+        val v3FlatKindDirs = setOf("adb")
+        val ignoredTopDirs = setOf("saved_apks", "exports", "cloud_stage")
+        val nowMs = System.currentTimeMillis()
+
+        fun inspectSnapshotDir(snap: File, labelPath: String) {
+            val pendingMarker = File(snap, ".pending_backup")
+            if (pendingMarker.exists()) {
+                val ageMs = nowMs - maxOf(snap.lastModified(), pendingMarker.lastModified())
+                if (ageMs >= 2L * 3600_000L) {
+                    incomplete.add(labelPath)
                 }
-                for (snap in snapDirs) {
-                    val manifest = File(snap, "manifest.json")
-                    val encManifest = File(snap, "manifest.json.rvb2")
-                    val unified = File(snap, ".manifest")
-                    val hasAnyManifest = manifest.exists() || encManifest.exists() || unified.exists()
-                    val hasAnyPayload = snap.listFiles()?.any { f ->
-                        f.isFile && (
-                            f.name.endsWith(".apk") ||
-                                f.name.endsWith(".zip") ||
-                                f.name.endsWith(".tar") ||
-                                f.name.endsWith(".zst") ||
-                                f.name.endsWith(".gz") ||
-                                f.name.endsWith(".rvb2")
-                            )
+                return
+            }
+            val hasAnyManifest = File(snap, "manifest.json").exists() ||
+                File(snap, "meta.rvb2").exists() ||
+                File(snap, "manifest.json.rvb2").exists() ||
+                File(snap, ".manifest").exists()
+            val hasArchiveFile = snap.listFiles()?.any { f ->
+                f.isFile && f.name != "meta.rvb2" && f.name != "manifest.json.rvb2" && (
+                    f.name.endsWith(".apk") ||
+                        f.name.endsWith(".zip") ||
+                        f.name.endsWith(".tar") ||
+                        f.name.endsWith(".zst") ||
+                        f.name.endsWith(".lz4") ||
+                        f.name.endsWith(".gz") ||
+                        f.name.endsWith(".rvb2")
+                    )
+            } == true
+            val hasMirrorOrSnapshotPayload = File(snap, "mirror_data").isDirectory ||
+                File(snap, "mirror_tree").isDirectory ||
+                snap.name == "mirror_latest" ||
+                runCatching {
+                    store.unifiedStore.inspectBackupWithStoredKeys(snap)?.parts?.any { p ->
+                        (p.snapshotRepo.isNotBlank() && File(p.snapshotRepo).isDirectory) ||
+                            (p.mirrorDir.isNotBlank() && File(p.mirrorDir).isDirectory)
                     } == true
-                    if (!hasAnyManifest || !hasAnyPayload) {
-                        incomplete.add("${pkgDir.name}/${snap.name}")
+                }.getOrDefault(false)
+            if (!hasAnyManifest || (!hasArchiveFile && !hasMirrorOrSnapshotPayload)) {
+                incomplete.add(labelPath)
+            }
+        }
+
+        for (root in roots) {
+            val topDirs = root.listFiles()?.filter {
+                it.isDirectory && !it.name.startsWith("_") && !it.name.startsWith(".") && it.name !in ignoredTopDirs
+            }.orEmpty()
+            for (top in topDirs) {
+                when (top.name) {
+                    in v3KindDirs -> {
+                        val scopeDirs = top.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") }.orEmpty()
+                        for (scope in scopeDirs) {
+                            val snaps = scope.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") }.orEmpty()
+                            for (snap in snaps) {
+                                inspectSnapshotDir(snap, "${top.name}/${scope.name}/${snap.name}")
+                            }
+                        }
+                    }
+                    in v3FlatKindDirs -> {
+                        val snaps = top.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") }.orEmpty()
+                        for (snap in snaps) {
+                            inspectSnapshotDir(snap, "${top.name}/${snap.name}")
+                        }
+                    }
+                    else -> {
+                        // Legacy 2-level <pkg>/<backupId>
+                        val snapDirs = top.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") }.orEmpty()
+                        if (snapDirs.isEmpty()) {
+                            val hasLooseFiles = top.listFiles()?.any { it.isFile && !it.name.startsWith(".") } == true
+                            if (hasLooseFiles) incomplete.add(top.name)
+                        } else {
+                            for (snap in snapDirs) {
+                                inspectSnapshotDir(snap, "${top.name}/${snap.name}")
+                            }
+                        }
                     }
                 }
             }

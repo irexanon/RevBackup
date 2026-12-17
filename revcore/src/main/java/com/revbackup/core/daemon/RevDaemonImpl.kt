@@ -27,8 +27,11 @@ import java.util.concurrent.TimeUnit
  */
 class RevDaemonImpl(
     private val modeLabel: String,
-    private val expectedCallerUid: Int = resolveRevBackupUidFromPackagesList()
+    expectedCallerUid: Int = resolveRevBackupUidFromPackagesList()
 ) : IRevDaemon.Stub() {
+
+    @Volatile
+    private var cachedExpectedAppId: Int = if (expectedCallerUid > 0) expectedCallerUid % 100_000 else -1
 
     private fun resolveBypassPath(rawPath: String): String {
         val myUid = Process.myUid()
@@ -41,9 +44,18 @@ class RevDaemonImpl(
         val callingUid = Binder.getCallingUid()
         val myUid = Process.myUid()
         if (callingUid == myUid) return
-        if (expectedCallerUid <= 0 || callingUid != expectedCallerUid) {
+        var expectedAppId = cachedExpectedAppId
+        if (expectedAppId <= 0) {
+            val resolved = resolveRevBackupUidFromPackagesList()
+            if (resolved > 0) {
+                expectedAppId = resolved % 100_000
+                cachedExpectedAppId = expectedAppId
+            }
+        }
+        val callingAppId = callingUid % 100_000
+        if (expectedAppId <= 0 || callingAppId != expectedAppId) {
             throw SecurityException(
-                "ERR_UNAUTHORIZED_CALLER: UID $callingUid is not authorized to invoke RevDaemon (expected $expectedCallerUid)"
+                "ERR_UNAUTHORIZED_CALLER: UID $callingUid (appId $callingAppId) is not authorized to invoke RevDaemon (expected appId $expectedAppId)"
             )
         }
     }
@@ -507,14 +519,35 @@ class RevDaemonImpl(
                     "pm", "install-write", "-S", apk.length().toString(),
                     sessionId, "${idx}_${apk.name}", "-"
                 ).redirectErrorStream(true).start()
-                apk.inputStream().use { inp ->
-                    writeProc.outputStream.use { out -> inp.copyTo(out, 256 * 1024) }
+                val writeOutHolder = java.util.concurrent.atomic.AtomicReference("")
+                val readerThread = Thread({
+                    val txt = runCatching { writeProc.inputStream.bufferedReader().use { it.readText() } }.getOrDefault("")
+                    writeOutHolder.set(txt.trim())
+                }, "RevDaemonPmWriteReader").apply {
+                    isDaemon = true
+                    start()
                 }
-                val writeOut = writeProc.inputStream.bufferedReader().readText().trim()
-                val ok = writeProc.waitFor(120, TimeUnit.SECONDS) && writeProc.exitValue() == 0
+                val streamErr = runCatching {
+                    apk.inputStream().use { inp ->
+                        writeProc.outputStream.use { out -> inp.copyTo(out, 256 * 1024) }
+                    }
+                }.exceptionOrNull()
+                val finished = writeProc.waitFor(120, TimeUnit.SECONDS)
+                if (!finished) {
+                    writeProc.destroyForcibly()
+                    runCatching { writeProc.inputStream.close() }
+                }
+                runCatching { readerThread.join(1_500L) }
+                val writeOut = writeOutHolder.get()
+                val ok = streamErr == null && finished && writeProc.exitValue() == 0
                 if (!ok) {
                     RevDaemonSystemOps.runFixedProcess(listOf("pm", "install-abandon", sessionId), 10)
-                    return errorJson("ERR_INSTALL_WRITE", "pm install-write failed for ${apk.name}: $writeOut")
+                    val detail = when {
+                        !finished -> "Timed out after 120s"
+                        streamErr != null -> streamErr.message ?: "Stream write error"
+                        else -> writeOut
+                    }
+                    return errorJson("ERR_INSTALL_WRITE", "pm install-write failed for ${apk.name}: $detail")
                 }
             }
 
@@ -831,9 +864,20 @@ class RevDaemonImpl(
                     }
                 }
             }.getOrNull()
-            if (fromFile != null && fromFile > 0) return fromFile
+            if (fromFile != null && fromFile > 0) return fromFile % 100_000
+
+            for (statPath in listOf("/data/data/$pkg", "/data/user_de/0/$pkg")) {
+                val stUid = runCatching { android.system.Os.stat(statPath).st_uid }.getOrNull()
+                if (stUid != null && stUid > 0) return stUid % 100_000
+            }
+
             val res = RevDaemonSystemOps.runFixedProcess(listOf("pm", "list", "packages", "-U", pkg), 6)
-            return RevDaemonSystemOps.parsePmPackageUid(res.second, pkg)
+            val parsed = RevDaemonSystemOps.parsePmPackageUid(res.second, pkg)
+            if (parsed > 0) return parsed % 100_000
+
+            val allUsersRes = RevDaemonSystemOps.runFixedProcess(listOf("pm", "list", "packages", "-U", "--user", "all", pkg), 6)
+            val allParsed = RevDaemonSystemOps.parsePmPackageUid(allUsersRes.second, pkg)
+            return if (allParsed > 0) allParsed % 100_000 else -1
         }
     }
 }

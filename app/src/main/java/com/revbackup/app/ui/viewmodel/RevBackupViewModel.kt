@@ -236,8 +236,9 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
 
 
     private val prefsRepo = AppPreferencesRepository(application.applicationContext)
-    val engine: RevEngine = RevEngineFactory.create(
-        AppEngineEnvironmentFactory.create(application.applicationContext, prefsRepo)
+    val engine: RevEngine = AppEngineEnvironmentFactory.getSharedEngine(
+        application.applicationContext,
+        prefsRepo
     )
 
     val overview: StateFlow<EnvironmentOverview> = engine.overview

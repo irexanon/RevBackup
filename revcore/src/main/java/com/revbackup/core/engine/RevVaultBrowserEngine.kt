@@ -5,6 +5,7 @@ import android.os.Build
 import android.os.Environment
 import com.revbackup.core.api.RevFormatters
 import com.revbackup.core.archive.RevArchiveEngine
+import com.revbackup.core.crypto.RevPasswordKeyring
 import com.revbackup.core.crypto.RevRecoveryKit
 import com.revbackup.core.crypto.RevVaultCrypto
 import com.revbackup.core.model.*
@@ -285,7 +286,8 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
                         preserveTimestamps = preserveTimestamps,
                         engine = "revbackup-zip"
                     )
-                )
+                ),
+                passphrase = if (encrypted) passphrase else ""
             )
             onProgress(100, "verified", src.name)
             appendAudit("path-backup", sourcePath, "ok", "Archived ${files.size} file(s) (${RevFormatters.formatBytes(finalFile.length())})", "ERR_NONE")
@@ -304,8 +306,29 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val dir = File(ref)
-            val mf = unified.inspectBackup(ref, passphrase)
+            val candidatePasses = store.resolveCandidatePasswords("", passphrase)
+            val initialMf = unified.inspectBackup(ref, passphrase)
                 ?: error("ERR_BAD_REF: Path manifest missing")
+            val preliminaryPart = initialMf.parts.firstOrNull { it.archiveFile.isNotBlank() }
+            val preliminaryArchive = File(dir, preliminaryPart?.archiveFile ?: "path.zip")
+            val isEncrypted = initialMf.encrypted || RevVaultCrypto.isEncryptedContainer(preliminaryArchive)
+            val effectivePass = if (isEncrypted) {
+                val targetProbe = when {
+                    File(dir, com.revbackup.core.crypto.RevSealedMetadata.SEALED_META_FILE).exists() ->
+                        File(dir, com.revbackup.core.crypto.RevSealedMetadata.SEALED_META_FILE)
+                    preliminaryArchive.exists() -> preliminaryArchive
+                    else -> null
+                }
+                if (targetProbe != null) {
+                    RevPasswordKeyring.resolveWorkingPassphrase(targetProbe, candidatePasses)?.first
+                        ?: passphrase.ifBlank { candidatePasses.firstOrNull().orEmpty() }
+                } else {
+                    passphrase.ifBlank { candidatePasses.firstOrNull().orEmpty() }
+                }
+            } else ""
+            val mf = if (effectivePass.isNotBlank() && effectivePass != passphrase) {
+                unified.inspectBackup(ref, effectivePass) ?: initialMf
+            } else initialMf
             val targetPath = customTargetPath.ifBlank { mf.folderMeta?.sourcePath.orEmpty() }
             if (targetPath.isBlank()) error("ERR_BAD_REF: Source path missing in manifest")
             val part = mf.parts.firstOrNull { it.archiveFile.isNotBlank() }
@@ -323,6 +346,10 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
                 archiveName.endsWith(".tar.lz4") || archiveName.endsWith(".tar.lz4.rvb2") ||
                 archiveName.endsWith(".tar.gz") || archiveName.endsWith(".tar.gz.rvb2")
             ) {
+                val resolvedTarPass = if (isEncrypted) {
+                    RevPasswordKeyring.resolveWorkingPassphrase(archiveFile, candidatePasses)?.first
+                        ?: effectivePass
+                } else ""
                 val targetDir = File(targetPath).apply { mkdirs() }
                 onProgress(55, "restoring", targetPath)
                 val stats = try {
@@ -338,7 +365,7 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
                             requireExplicitOwnership = false
                         )
                     ),
-                    passphrase = if (mf.encrypted) passphrase else "",
+                    passphrase = resolvedTarPass,
                     cleanRestore = false,
                     onProgress = { pct, item, _, _ ->
                         onProgress(55 + (pct * 45) / 100, "restoring", item)
@@ -357,12 +384,17 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
                 return@runCatching "Restored ${stats.entriesProcessed} file(s) to $targetPath"
             }
 
-            val encrypted = mf.encrypted || RevVaultCrypto.isEncryptedContainer(archiveFile)
+            val encrypted = isEncrypted
             val tempZip = if (encrypted) {
-                if (passphrase.isBlank()) error("ERR_PASSPHRASE_REQUIRED: Passphrase required")
+                if (candidatePasses.isEmpty()) error("ERR_PASSPHRASE_REQUIRED: Passphrase required")
                 onProgress(45, "decrypting", "aes-256-gcm")
                 File(context.cacheDir, "path_dec_${System.currentTimeMillis()}.zip").also {
-                    decryptFileAesGcm(archiveFile, it, passphrase)
+                    RevPasswordKeyring.decryptFileWithFallback(
+                        inputFile = archiveFile,
+                        outputFile = it,
+                        primaryPassphrase = candidatePasses.first(),
+                        oldPasswords = candidatePasses.drop(1)
+                    )
                 }
             } else archiveFile
 
@@ -434,6 +466,7 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
                 put("dests", if (destsFile.exists()) JSONArray(destsFile.readText()) else JSONArray())
                 put("remotes", if (remotesFile.exists()) JSONArray(remotesFile.readText()) else JSONArray())
                 put("schedules", if (schedulesFile.exists()) JSONArray(schedulesFile.readText()) else JSONArray())
+                put("creds", store.exportCredentialsBundleSync(includeCustomSecrets = true))
             }
             val tmpPlain = File(context.cacheDir, "cfg_export_${System.currentTimeMillis()}.json")
             tmpPlain.writeText(bundle.toString(2))
@@ -466,6 +499,7 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
                 obj.optJSONArray("dests")?.let { destsFile.writeText(it.toString(2)) }
                 obj.optJSONArray("remotes")?.let { remotesFile.writeText(it.toString(2)) }
                 obj.optJSONArray("schedules")?.let { schedulesFile.writeText(it.toString(2)) }
+                store.importCredentialsBundleSync(obj.optJSONObject("creds"))
                 appendAudit("config-import", enc.name, "ok", "Merged encrypted config archive", "ERR_NONE")
                 "Imported configuration from ${enc.name}"
             } finally {

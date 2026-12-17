@@ -432,11 +432,21 @@ class RevRootPhoneAndRcloneManager(
             pb.environment()["SSL_CERT_DIR"] = "/system/etc/security/cacerts"
             pb.environment()["HOME"] = context.filesDir.absolutePath
             val p = pb.start()
+            val outHolder = AtomicReference("")
+            val reader = Thread({
+                outHolder.set(runCatching { p.inputStream.bufferedReader().use { it.readText() } }.getOrDefault(""))
+            }, "RevRcloneCmdReader").apply {
+                isDaemon = true
+                start()
+            }
             if (!p.waitFor(timeoutSec.toLong(), TimeUnit.SECONDS)) {
                 p.destroyForcibly()
+                runCatching { p.inputStream.close() }
+                runCatching { reader.join(1_000L) }
                 return -1 to "rclone timed out"
             }
-            p.exitValue() to p.inputStream.bufferedReader().use { it.readText() }
+            runCatching { reader.join(2_000L) }
+            p.exitValue() to outHolder.get()
         }.getOrElse { -1 to (it.message ?: "rclone execution failed") }
     }
 

@@ -1,5 +1,6 @@
 package com.revbackup.core.store
 
+import com.revbackup.core.crypto.RevPasswordKeyring
 import com.revbackup.core.crypto.RevSealedMetadata
 import com.revbackup.core.engine.RevVaultStore
 import com.revbackup.core.model.AdbBackupRecord
@@ -163,7 +164,7 @@ class UnifiedBackupStore(val vault: RevVaultStore) {
         }
 
         val mf = File(dir, "manifest.json")
-        if (finalizeCommit && finalManifest.encrypted && passphrase.isNotBlank() && finalManifest.kind == BackupKind.APP) {
+        if (finalizeCommit && finalManifest.encrypted && passphrase.isNotBlank()) {
             val publicJson = RevSealedMetadata.sealManifest(dir, json, passphrase)
             writeAtomicText(mf, publicJson.toString(2))
         } else {
@@ -331,7 +332,7 @@ class UnifiedBackupStore(val vault: RevVaultStore) {
             legacyLockFile.delete()
         }
         patchManifestField(dir) { put("locked", locked) }
-        inspectBackup(ref)?.let { vault.indexRepository.upsertUnifiedBackup(it) }
+        inspectBackupWithStoredKeys(dir)?.let { vault.indexRepository.upsertUnifiedBackup(it) }
         vault.appendAudit("lock-backup", dir.name, "ok", if (locked) "Locked $ref" else "Unlocked $ref", "ERR_NONE")
         true
     }
@@ -342,7 +343,7 @@ class UnifiedBackupStore(val vault: RevVaultStore) {
         val pinFile = File(dir, ".pinned")
         if (pinned) pinFile.writeText("pinned\n") else pinFile.delete()
         patchManifestField(dir) { put("pinned", pinned) }
-        inspectBackup(ref)?.let { vault.indexRepository.upsertUnifiedBackup(it) }
+        inspectBackupWithStoredKeys(dir)?.let { vault.indexRepository.upsertUnifiedBackup(it) }
         vault.appendAudit("pin-backup", dir.name, "ok", if (pinned) "Pinned $ref" else "Unpinned $ref", "ERR_NONE")
         true
     }
@@ -350,16 +351,38 @@ class UnifiedBackupStore(val vault: RevVaultStore) {
     suspend fun setNoteAndTags(ref: String, note: String, tags: List<String>): Boolean = withContext(Dispatchers.IO) {
         val dir = File(ref)
         if (!isValidBackupDir(dir)) return@withContext false
-        val sidecar = JSONObject().apply {
-            put("note", note)
-            put("tags", JSONArray(tags))
+        val mfFile = File(dir, "manifest.json")
+        val rawJson = runCatching { if (mfFile.exists()) JSONObject(mfFile.readText()) else null }.getOrNull()
+        val isSealed = RevSealedMetadata.hasSealedMetadata(dir) || (rawJson?.optBoolean("metadata_sealed", false) == true)
+
+        if (isSealed && rawJson != null) {
+            val scopeHint = rawJson.optString("package", rawJson.optString("scope_id", dir.parentFile?.name.orEmpty()))
+            val candidates = vault.resolveCandidatePasswords(scopeHint, "")
+            val primary = candidates.firstOrNull().orEmpty()
+            val olds = candidates.drop(1)
+            val unsealed = RevPasswordKeyring.unsealManifestWithFallback(dir, rawJson, primary, olds, strict = false)
+            if (!unsealed.unsealed || unsealed.matchedPassphrase.isBlank()) {
+                return@withContext false
+            }
+            val updatedFull = unsealed.manifest.apply {
+                put("note", note)
+                put("tags", JSONArray(tags))
+            }
+            val resealedPublic = RevSealedMetadata.sealManifest(dir, updatedFull, unsealed.matchedPassphrase)
+            writeAtomicText(mfFile, resealedPublic.toString(2))
+            runCatching { File(dir, "note.json").delete() }
+        } else {
+            val sidecar = JSONObject().apply {
+                put("note", note)
+                put("tags", JSONArray(tags))
+            }
+            writeAtomicText(File(dir, "note.json"), sidecar.toString(2))
+            patchManifestField(dir) {
+                put("note", note)
+                put("tags", JSONArray(tags))
+            }
         }
-        writeAtomicText(File(dir, "note.json"), sidecar.toString(2))
-        patchManifestField(dir) {
-            put("note", note)
-            put("tags", JSONArray(tags))
-        }
-        inspectBackup(ref)?.let { vault.indexRepository.upsertUnifiedBackup(it) }
+        inspectBackupWithStoredKeys(dir)?.let { vault.indexRepository.upsertUnifiedBackup(it) }
         vault.appendAudit("note-set", dir.parentFile?.name ?: dir.name, "ok", "Updated note/tags", "ERR_NONE")
         true
     }
@@ -452,7 +475,7 @@ class UnifiedBackupStore(val vault: RevVaultStore) {
             if (!mfFile.exists()) return
             val canon = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
             if (!seenCanonical.add(canon)) return
-            val parsed = UnifiedManifestCodec.fromDirectory(dir, inferredKind = hintedKind) ?: return
+            val parsed = inspectBackupWithStoredKeys(dir, hintedKind) ?: return
             if (kind != null && parsed.kind != kind) return
             if (!scopeId.isNullOrBlank() && parsed.scopeId != scopeId &&
                 parsed.folderMeta?.sourcePath != scopeId
@@ -509,6 +532,26 @@ class UnifiedBackupStore(val vault: RevVaultStore) {
         }
 
         return collected.sortedByDescending { it.createdAtMs }
+    }
+
+    fun inspectBackupWithStoredKeys(
+        dir: File,
+        hintedKind: BackupKind? = null,
+        explicitPassphrase: String = ""
+    ): UnifiedManifest? {
+        if (!dir.isDirectory || isPendingBackupDir(dir)) return null
+        val mf = File(dir, "manifest.json")
+        if (!mf.exists()) return null
+        if (!RevSealedMetadata.hasSealedMetadata(dir)) {
+            return UnifiedManifestCodec.fromDirectory(dir, inferredKind = hintedKind)
+        }
+        val rawJson = runCatching { JSONObject(mf.readText()) }.getOrNull() ?: return null
+        val scopeHint = rawJson.optString("package", rawJson.optString("scope_id", dir.parentFile?.name.orEmpty()))
+        val candidates = vault.resolveCandidatePasswords(scopeHint, explicitPassphrase)
+        val primary = candidates.firstOrNull().orEmpty()
+        val olds = candidates.drop(1)
+        val unsealed = RevPasswordKeyring.unsealManifestWithFallback(dir, rawJson, primary, olds, strict = false)
+        return UnifiedManifestCodec.fromJson(unsealed.manifest, dir, hintedKind)
     }
 
     private fun isValidBackupDir(dir: File): Boolean {

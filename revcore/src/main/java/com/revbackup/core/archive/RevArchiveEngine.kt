@@ -65,7 +65,8 @@ object RevArchiveEngine {
         val excludeCache: Boolean = true,
         val includeGlobs: List<String> = emptyList(),
         val excludeGlobs: List<String> = emptyList(),
-        val isAppData: Boolean = archivePrefix == "ce" || archivePrefix == "de"
+        val isAppData: Boolean = archivePrefix == "ce" || archivePrefix == "de",
+        val exactPaths: Set<String> = emptySet()
     )
 
     data class RestoreTarget(
@@ -191,7 +192,8 @@ object RevArchiveEngine {
                 } else {
                     BufferedOutputStream(digestFos, IO_BUFFER_SIZE)
                 }
-                baseOut.use { cipherOrBuf ->
+                try {
+                    val cipherOrBuf = baseOut
                     val resolvedCodec = resolveCodecName(codec, outArchiveFile.name)
                     val effectiveLevel = resolveZstdLevel(codec, zstdLevel)
                     if (resolvedCodec == "zstd") {
@@ -374,6 +376,11 @@ object RevArchiveEngine {
                             bufferedTar.flush()
                         }
                     }
+                } catch (t: Throwable) {
+                    (baseOut as? RevVaultCrypto.EncryptingOutputStream)?.abort()
+                    throw t
+                } finally {
+                    runCatching { baseOut.close() }
                 }
             }
 
@@ -449,7 +456,7 @@ object RevArchiveEngine {
         archiveFile: File,
         targetPath: String,
         outFile: File
-    ): Boolean? {
+    ): Boolean? = runCatching {
         RandomAccessFile(archiveFile, "r").use { raf ->
             val fileLen = raf.length()
             if (fileLen < 20L) return null
@@ -464,10 +471,12 @@ object RevArchiveEngine {
             raf.seek(frameStart)
             if (readIntLE(raf) != ZSTD_SKIPPABLE_MAGIC) return null
             val payloadLen = readIntLE(raf)
-            val payload = ByteArray((payloadLen - 12).coerceAtLeast(0))
+            if (payloadLen < 12 || payloadLen > frameTotalSize - 8) return null
+            val payload = ByteArray(payloadLen - 12)
             raf.readFully(payload)
             val indexMap = parseIndexPayload(payload) ?: return null
             val entry = indexMap[targetPath] ?: return false
+            if (entry.frameRawStart < 0L || entry.frameRawStart >= frameStart) return null
 
             raf.seek(entry.frameRawStart)
             val sliceStream = object : InputStream() {
@@ -484,7 +493,7 @@ object RevArchiveEngine {
                 return scanTarStreamForSingleEntry(tarStream, targetPath, outFile)
             }
         }
-    }
+    }.getOrNull()
 
     private fun extractSingleEntryEncryptedIndexed(
         archiveFile: File,
@@ -492,45 +501,52 @@ object RevArchiveEngine {
         outFile: File,
         passphrase: String
     ): Boolean? {
-        RevVaultCrypto.openRandomAccessReader(archiveFile, passphrase).use { reader ->
-            if (reader.chunkCount == 0) return null
-            // Read last 2 chunks (or 1 if chunkCount == 1) to locate RVAIDX01 skippable footer
-            val tailChunkStart = (reader.chunkCount - 2).coerceAtLeast(0)
-            val baos = ByteArrayOutputStream()
-            for (i in tailChunkStart until reader.chunkCount) {
-                baos.write(reader.decryptChunk(i))
-            }
-            val tailBytes = baos.toByteArray()
-            if (tailBytes.size < 20) return null
-            val suffix = tailBytes.copyOfRange(tailBytes.size - 8, tailBytes.size)
-            if (!suffix.contentEquals(INDEX_FOOTER_MAGIC)) return null
-            val frameTotalSize = ByteBuffer.wrap(tailBytes, tailBytes.size - 12, 4).order(ByteOrder.LITTLE_ENDIAN).int
-            if (frameTotalSize <= 20) return null
-            // If index frame spans more than 2 tail chunks, read from exact plain offset
-            val totalPlainApprox = (reader.chunkCount - 1).toLong() * reader.chunkSize +
-                reader.decryptChunk(reader.chunkCount - 1).size
-            val framePlainStart = (totalPlainApprox - frameTotalSize).coerceAtLeast(0L)
-            val indexBytes = reader.openStreamAtPlainOffset(framePlainStart).use { it.readBytes() }
-            if (indexBytes.size < 20) return null
-            val bb = ByteBuffer.wrap(indexBytes).order(ByteOrder.LITTLE_ENDIAN)
-            if (bb.int != ZSTD_SKIPPABLE_MAGIC) return null
-            val payloadLen = bb.int
-            val payload = ByteArray((payloadLen - 12).coerceAtLeast(0))
-            bb.get(payload)
-            val indexMap = parseIndexPayload(payload) ?: return null
-            val entry = indexMap[targetPath] ?: return false
+        // Propagate wrong-password / corrupt-container AEAD errors directly, only falling back on malformed index frames
+        val reader = RevVaultCrypto.openRandomAccessReader(archiveFile, passphrase)
+        return reader.use {
+            runCatching {
+                if (reader.chunkCount == 0) return@runCatching null
+                val tailChunkStart = (reader.chunkCount - 2).coerceAtLeast(0)
+                val baos = ByteArrayOutputStream()
+                for (i in tailChunkStart until reader.chunkCount) {
+                    baos.write(reader.decryptChunk(i))
+                }
+                val tailBytes = baos.toByteArray()
+                if (tailBytes.size < 20) return@runCatching null
+                val suffix = tailBytes.copyOfRange(tailBytes.size - 8, tailBytes.size)
+                if (!suffix.contentEquals(INDEX_FOOTER_MAGIC)) return@runCatching null
+                val frameTotalSize = ByteBuffer.wrap(tailBytes, tailBytes.size - 12, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                if (frameTotalSize <= 20) return@runCatching null
+                val totalPlainApprox = (reader.chunkCount - 1).toLong() * reader.chunkSize +
+                    reader.decryptChunk(reader.chunkCount - 1).size
+                if (frameTotalSize > totalPlainApprox) return@runCatching null
+                val framePlainStart = (totalPlainApprox - frameTotalSize).coerceAtLeast(0L)
+                val indexBytes = reader.openStreamAtPlainOffset(framePlainStart).use { it.readBytes() }
+                if (indexBytes.size < 20) return@runCatching null
+                val bb = ByteBuffer.wrap(indexBytes).order(ByteOrder.LITTLE_ENDIAN)
+                if (bb.int != ZSTD_SKIPPABLE_MAGIC) return@runCatching null
+                val payloadLen = bb.int
+                if (payloadLen < 12 || payloadLen - 12 > bb.remaining()) return@runCatching null
+                val payload = ByteArray(payloadLen - 12)
+                bb.get(payload)
+                val indexMap = parseIndexPayload(payload) ?: return@runCatching null
+                val entry = indexMap[targetPath] ?: return@runCatching false
+                if (entry.frameRawStart < 0L || entry.frameRawStart >= framePlainStart) return@runCatching null
 
-            reader.openStreamAtPlainOffset(entry.frameRawStart).use { plainSlice ->
-                val zis = ZstdInputStream(BufferedInputStream(plainSlice, IO_BUFFER_SIZE)).apply {
-                    setContinuous(true)
-                }
-                zis.use { tarStream ->
-                    if (entry.offsetInFrame > 0L) {
-                        RevTarWire.skipFully(tarStream, entry.offsetInFrame, ByteArray(IO_BUFFER_SIZE))
+                reader.openStreamAtPlainOffset(entry.frameRawStart).use { plainSlice ->
+                    val zis = ZstdInputStream(BufferedInputStream(plainSlice, IO_BUFFER_SIZE)).apply {
+                        setContinuous(true)
                     }
-                    return scanTarStreamForSingleEntry(tarStream, targetPath, outFile)
+                    zis.use { tarStream ->
+                        if (entry.offsetInFrame > 0L) {
+                            RevTarWire.skipFully(tarStream, entry.offsetInFrame, ByteArray(IO_BUFFER_SIZE))
+                        }
+                        scanTarStreamForSingleEntry(tarStream, targetPath, outFile)
+                    }
                 }
-            }
+            }.onFailure { err ->
+                if (err is javax.crypto.AEADBadTagException || err is SecurityException) throw err
+            }.getOrNull()
         }
     }
 
@@ -949,12 +965,27 @@ object RevArchiveEngine {
             val buffered = BufferedInputStream(cipherOrRaw, IO_BUFFER_SIZE)
             openDecompressStream(buffered).use { tarStream ->
                 val headerBuf = ByteArray(RevTarWire.TAR_BLOCK)
+                var pendingPax: Map<String, ByteArray>? = null
                 while (RevTarWire.readExact(tarStream, headerBuf)) {
                     if (RevTarWire.isZeroBlock(headerBuf)) break
                     val hdr = RevTarWire.parseUstarHeader(headerBuf)
+                    val type = hdr.typeFlag
+                    if (type == 'x'.code.toByte()) {
+                        val paxBytes = readEntryBytes(tarStream, hdr.size)
+                        skipTarPadding(tarStream, hdr.size, ioBuf)
+                        pendingPax = RevTarWire.parsePaxPayloadBinary(paxBytes)
+                        continue
+                    }
+                    if (type == 'g'.code.toByte() || type == 'L'.code.toByte() || type == 'K'.code.toByte()) {
+                        skipPayloadAndPadding(tarStream, hdr.size, ioBuf)
+                        continue
+                    }
+                    val pax = pendingPax
+                    pendingPax = null
+                    val entrySize = pax?.get("size")?.let { String(it, Charsets.UTF_8).toLongOrNull() } ?: hdr.size
                     entries++
-                    bytesDone += hdr.size
-                    skipPayloadAndPadding(tarStream, hdr.size, ioBuf)
+                    bytesDone += entrySize
+                    skipPayloadAndPadding(tarStream, entrySize, ioBuf)
                 }
             }
         }
@@ -1149,17 +1180,29 @@ object RevArchiveEngine {
             }
 
             if (st.kind == RevPosixFs.PosixFileKind.DIRECTORY) {
-                val includeDir = src.includeGlobs.isEmpty() ||
-                    src.includeGlobs.any { pat ->
-                        RevSecurityGuards.matchesGlob(relPath, pat) ||
-                            pat.startsWith("$relPath/") ||
-                            pat.startsWith("**")
-                    }
+                val hasExactMatchOrDescendant = src.exactPaths.isEmpty() ||
+                    src.exactPaths.any { it == relPath || it.startsWith("$relPath/") }
+                if (!hasExactMatchOrDescendant) {
+                    continue
+                }
+                val includeDir = if (src.exactPaths.isNotEmpty()) {
+                    relPath in src.exactPaths || src.exactPaths.any { it.startsWith("$relPath/") }
+                } else {
+                    src.includeGlobs.isEmpty() ||
+                        src.includeGlobs.any { pat ->
+                            RevSecurityGuards.matchesGlob(relPath, pat) ||
+                                pat.startsWith("$relPath/") ||
+                                pat.startsWith("**")
+                        }
+                }
                 if (includeDir) {
                     onEntry(entryPath, st, null)
                 }
                 walkAndStream(child, relPath, prefix, src, isCancelled, onEntry, onSpecialSkipped)
             } else {
+                if (src.exactPaths.isNotEmpty() && relPath !in src.exactPaths) {
+                    continue
+                }
                 if (src.includeGlobs.isNotEmpty() &&
                     src.includeGlobs.none { RevSecurityGuards.matchesGlob(relPath, it) }
                 ) {

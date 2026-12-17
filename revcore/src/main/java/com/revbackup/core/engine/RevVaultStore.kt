@@ -15,14 +15,18 @@ import com.revbackup.core.crypto.RevVaultCrypto
 import com.revbackup.core.model.*
 import com.revbackup.core.privilege.RootShell
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
+import java.security.KeyPairGenerator
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.security.spec.ECGenParameterSpec
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -43,6 +47,22 @@ class RevVaultStore(val env: EngineEnvironment) {
         }
         return revDir.apply { mkdirs() }
     }
+    private val stateLock = Any()
+    private val configMutex = Mutex()
+
+    private fun writeAtomicStateText(target: File, text: String) {
+        synchronized(stateLock) {
+            target.parentFile?.mkdirs()
+            val tmp = File(target.parentFile, ".${target.name}.tmp")
+            tmp.writeText(text)
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+        }
+    }
+
     val indexRepository: RevIndexRepository by lazy {
         RevIndexRepository(RevIndexDatabase.getInstance(context))
     }
@@ -436,11 +456,21 @@ class RevVaultStore(val env: EngineEnvironment) {
                 }
             })
         }
-        configFile.writeText(obj.toString(2))
+        writeAtomicStateText(configFile, obj.toString(2))
     }
+
+    suspend fun updateConfig(transform: (AppEngineConfig) -> AppEngineConfig): AppEngineConfig =
+        withContext(Dispatchers.IO) {
+            configMutex.withLock {
+                val next = transform(readConfig())
+                writeConfig(next)
+                next
+            }
+        }
 
     private val localCredsDir: File get() = File(stateDir, "creds").apply { mkdirs() }
     private val oldPasswordsFile: File get() = File(localCredsDir, "pass.history.json")
+    private val ageIdentityFile: File get() = File(localCredsDir, "age_identity.pk8")
 
     suspend fun getLocalPassphraseStatus(packageName: String): PassphraseStatus = withContext(Dispatchers.IO) {
         val g = File(localCredsDir, "pass.global").exists()
@@ -449,37 +479,55 @@ class RevVaultStore(val env: EngineEnvironment) {
     }
 
     suspend fun setLocalGlobalPassphrase(password: String): Boolean = withContext(Dispatchers.IO) {
-        val f = File(localCredsDir, "pass.global")
-        val previous = if (f.exists()) f.readText().trim() else ""
-        if (previous.isNotBlank() && previous != password.trim()) {
-            addOldPasswordSync(previous)
+        synchronized(stateLock) {
+            val f = File(localCredsDir, "pass.global")
+            val previous = if (f.exists()) f.readText().trim() else ""
+            if (previous.isNotBlank() && previous != password.trim()) {
+                addOldPasswordSync(previous)
+            }
+            if (password.isBlank()) {
+                if (f.exists()) f.delete()
+                !f.exists()
+            } else {
+                writeAtomicStateText(f, password.trim())
+                f.exists()
+            }
         }
-        if (password.isBlank()) f.delete() else f.writeText(password.trim())
-        f.exists()
     }
 
     suspend fun setLocalAppPassphrase(packageName: String, password: String): Boolean = withContext(Dispatchers.IO) {
         if (packageName.isBlank()) return@withContext false
-        val f = File(localCredsDir, "pass.app.$packageName")
-        val previous = if (f.exists()) f.readText().trim() else ""
-        if (previous.isNotBlank() && previous != password.trim()) {
-            addOldPasswordSync(previous)
+        synchronized(stateLock) {
+            val f = File(localCredsDir, "pass.app.$packageName")
+            val previous = if (f.exists()) f.readText().trim() else ""
+            if (previous.isNotBlank() && previous != password.trim()) {
+                addOldPasswordSync(previous)
+            }
+            if (password.isBlank()) {
+                if (f.exists()) f.delete()
+                !f.exists()
+            } else {
+                writeAtomicStateText(f, password.trim())
+                f.exists()
+            }
         }
-        if (password.isBlank()) f.delete() else f.writeText(password.trim())
-        f.exists()
     }
 
-    fun readOldPasswords(): List<String> = runCatching {
-        if (!oldPasswordsFile.exists()) return@runCatching emptyList()
-        val arr = JSONArray(oldPasswordsFile.readText())
-        (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }
-    }.getOrDefault(emptyList())
+    fun readOldPasswords(): List<String> = synchronized(stateLock) {
+        runCatching {
+            if (!oldPasswordsFile.exists()) return@runCatching emptyList()
+            val arr = JSONArray(oldPasswordsFile.readText())
+            (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }
+        }.getOrDefault(emptyList())
+    }
 
     private fun addOldPasswordSync(password: String) {
         val trimmed = password.trim()
         if (trimmed.isBlank()) return
-        val updated = (listOf(trimmed) + readOldPasswords().filterNot { it == trimmed }).take(16)
-        oldPasswordsFile.writeText(JSONArray(updated).toString())
+        synchronized(stateLock) {
+            val updated = (listOf(trimmed) + readOldPasswords().filterNot { it == trimmed }).take(16)
+            writeAtomicStateText(oldPasswordsFile, JSONArray(updated).toString())
+        }
     }
 
     suspend fun addOldPassword(password: String): List<String> = withContext(Dispatchers.IO) {
@@ -488,32 +536,152 @@ class RevVaultStore(val env: EngineEnvironment) {
     }
 
     suspend fun removeOldPassword(index: Int): List<String> = withContext(Dispatchers.IO) {
-        val list = readOldPasswords().toMutableList()
-        if (index in list.indices) {
-            list.removeAt(index)
-            oldPasswordsFile.writeText(JSONArray(list).toString())
+        synchronized(stateLock) {
+            val list = readOldPasswords().toMutableList()
+            if (index in list.indices) {
+                list.removeAt(index)
+                writeAtomicStateText(oldPasswordsFile, JSONArray(list).toString())
+            }
+            list
         }
-        list
     }
 
     suspend fun clearOldPasswords(): Boolean = withContext(Dispatchers.IO) {
-        runCatching { oldPasswordsFile.delete() }.getOrDefault(false)
+        synchronized(stateLock) {
+            runCatching { !oldPasswordsFile.exists() || oldPasswordsFile.delete() }.getOrDefault(false)
+        }
     }
 
-    fun getOrCreateDeviceManagedKey(): String {
+    fun getOrCreateDeviceManagedKey(): String = synchronized(stateLock) {
         val devFile = File(localCredsDir, "pass.device")
+        val vaultKeyFiles = runCatching {
+            allBackupRoots().map { File(it, VAULT_DEVICE_KEY_FILE) }
+        }.getOrDefault(emptyList())
+
         if (devFile.exists()) {
-            val existing = devFile.readText().trim()
-            if (existing.isNotBlank()) return existing
+            val existing = runCatching { devFile.readText().trim() }.getOrDefault("")
+            if (existing.isNotBlank()) {
+                // Record any historical vault-anchored device key into pass.history.json so moved/reinstalled vaults unlock seamlessly
+                vaultKeyFiles.filter { it.exists() }.forEach { vf ->
+                    val vk = runCatching { vf.readText().trim() }.getOrDefault("")
+                    if (vk.isNotBlank() && vk != existing) addOldPasswordSync(vk)
+                }
+                runCatching {
+                    val primaryAnchor = File(backupsRoot, VAULT_DEVICE_KEY_FILE)
+                    if (!primaryAnchor.exists()) writeAtomicStateText(primaryAnchor, existing)
+                }
+                return@synchronized existing
+            }
         }
+
+        // Recover device-managed key from surviving vault root after reinstall / factory reset
+        val recovered = vaultKeyFiles.firstNotNullOfOrNull { vf ->
+            if (vf.exists()) runCatching { vf.readText().trim() }.getOrNull()?.takeIf { it.isNotBlank() } else null
+        }
+        if (recovered != null) {
+            runCatching { writeAtomicStateText(devFile, recovered) }
+            vaultKeyFiles.filter { it.exists() }.forEach { vf ->
+                val vk = runCatching { vf.readText().trim() }.getOrDefault("")
+                if (vk.isNotBlank() && vk != recovered) addOldPasswordSync(vk)
+            }
+            return@synchronized recovered
+        }
+
         val bytes = ByteArray(24)
         SecureRandom().nextBytes(bytes)
         val generated = "revdev_" + bytes.joinToString("") { "%02x".format(it) }
         runCatching {
-            localCredsDir.mkdirs()
-            devFile.writeText(generated)
+            writeAtomicStateText(devFile, generated)
+            writeAtomicStateText(File(backupsRoot, VAULT_DEVICE_KEY_FILE), generated)
         }
-        return generated
+        generated
+    }
+
+    fun exportCredentialsBundleSync(includeCustomSecrets: Boolean): JSONObject = synchronized(stateLock) {
+        JSONObject().apply {
+            val devFile = File(localCredsDir, "pass.device")
+            if (devFile.exists()) {
+                val dk = devFile.readText().trim()
+                if (dk.isNotBlank()) put("device_key", dk)
+            }
+            put("old_passwords", JSONArray(readOldPasswords()))
+            if (includeCustomSecrets) {
+                val globalFile = File(localCredsDir, "pass.global")
+                if (globalFile.exists()) put("global_pass", globalFile.readText().trim())
+                val appPasses = JSONObject()
+                val destPasses = JSONObject()
+                localCredsDir.listFiles()?.forEach { f ->
+                    when {
+                        f.name.startsWith("pass.app.") -> appPasses.put(f.name.removePrefix("pass.app."), f.readText().trim())
+                        f.name.startsWith("dest.") && f.name.endsWith(".pass") -> {
+                            val id = f.name.removePrefix("dest.").removeSuffix(".pass")
+                            destPasses.put(id, f.readText())
+                        }
+                    }
+                }
+                put("app_passes", appPasses)
+                put("dest_passes", destPasses)
+                if (ageIdentityFile.exists()) {
+                    put("age_identity_hex", ageIdentityFile.readBytes().joinToString("") { "%02x".format(it) })
+                }
+            }
+        }
+    }
+
+    fun importCredentialsBundleSync(credsObj: JSONObject?) {
+        if (credsObj == null) return
+        synchronized(stateLock) {
+            credsObj.optJSONArray("old_passwords")?.let { arr ->
+                for (i in (arr.length() - 1) downTo 0) {
+                    val p = arr.optString(i).trim()
+                    if (p.isNotBlank()) addOldPasswordSync(p)
+                }
+            }
+            val importedDevKey = credsObj.optString("device_key", "").trim()
+            if (importedDevKey.isNotBlank()) {
+                val devFile = File(localCredsDir, "pass.device")
+                val prev = if (devFile.exists()) devFile.readText().trim() else ""
+                if (prev.isNotBlank() && prev != importedDevKey) addOldPasswordSync(prev)
+                writeAtomicStateText(devFile, importedDevKey)
+                runCatching { writeAtomicStateText(File(backupsRoot, VAULT_DEVICE_KEY_FILE), importedDevKey) }
+            }
+            val importedGlobal = credsObj.optString("global_pass", "").trim()
+            if (importedGlobal.isNotBlank()) {
+                val gf = File(localCredsDir, "pass.global")
+                val prev = if (gf.exists()) gf.readText().trim() else ""
+                if (prev.isNotBlank() && prev != importedGlobal) addOldPasswordSync(prev)
+                writeAtomicStateText(gf, importedGlobal)
+            }
+            credsObj.optJSONObject("app_passes")?.let { apps ->
+                apps.keys().forEach { pkg ->
+                    val p = apps.optString(pkg, "").trim()
+                    if (pkg.isNotBlank() && p.isNotBlank()) {
+                        val af = File(localCredsDir, "pass.app.$pkg")
+                        val prev = if (af.exists()) af.readText().trim() else ""
+                        if (prev.isNotBlank() && prev != p) addOldPasswordSync(prev)
+                        writeAtomicStateText(af, p)
+                    }
+                }
+            }
+            credsObj.optJSONObject("dest_passes")?.let { dests ->
+                dests.keys().forEach { id ->
+                    val p = dests.optString(id, "")
+                    if (id.isNotBlank() && p.isNotBlank()) {
+                        writeAtomicStateText(File(localCredsDir, "dest.$id.pass"), p)
+                    }
+                }
+            }
+            val idHex = credsObj.optString("age_identity_hex", "").trim()
+            if (idHex.length >= 32 && idHex.length % 2 == 0) {
+                runCatching {
+                    val bytes = ByteArray(idHex.length / 2) { idx ->
+                        idHex.substring(idx * 2, idx * 2 + 2).toInt(16).toByte()
+                    }
+                    ageIdentityFile.parentFile?.mkdirs()
+                    ageIdentityFile.writeBytes(bytes)
+                }
+            }
+        }
     }
 
     fun readEncryptionStrategySync(): String = runCatching {
@@ -529,11 +697,18 @@ class RevVaultStore(val env: EngineEnvironment) {
     fun resolveCandidatePasswords(packageName: String = "", explicitPassphrase: String = ""): List<String> {
         val devFile = File(localCredsDir, "pass.device")
         val devKey = if (devFile.exists()) devFile.readText().trim() else ""
+        val vaultAnchoredKeys = runCatching {
+            allBackupRoots().mapNotNull { root ->
+                val f = File(root, VAULT_DEVICE_KEY_FILE)
+                if (f.exists()) runCatching { f.readText().trim() }.getOrNull()?.takeIf { it.isNotBlank() } else null
+            }
+        }.getOrDefault(emptyList())
         val globalFile = File(localCredsDir, "pass.global")
         val globalKey = if (globalFile.exists()) globalFile.readText().trim() else ""
         val extras = buildList {
             if (globalKey.isNotBlank()) add(globalKey)
             if (devKey.isNotBlank()) add(devKey)
+            addAll(vaultAnchoredKeys)
             addAll(readOldPasswords())
         }.distinct()
         return com.revbackup.core.crypto.RevPasswordKeyring.buildCandidates(
@@ -560,8 +735,10 @@ class RevVaultStore(val env: EngineEnvironment) {
     fun readGlobalPassphrase(): String = resolvePassphrase("")
 
     fun saveDestinationPassword(destId: String, password: String) {
-        val f = File(localCredsDir, "dest.$destId.pass")
-        if (password.isBlank()) f.delete() else f.writeText(password)
+        synchronized(stateLock) {
+            val f = File(localCredsDir, "dest.$destId.pass")
+            if (password.isBlank()) f.delete() else writeAtomicStateText(f, password)
+        }
     }
 
     fun readDestinationPassword(destId: String): String {
@@ -570,12 +747,24 @@ class RevVaultStore(val env: EngineEnvironment) {
     }
 
     suspend fun generateLocalKeypair(): String = withContext(Dispatchers.IO) {
-        val bytes = ByteArray(32)
-        SecureRandom().nextBytes(bytes)
-        val pub = "rev1" + bytes.joinToString("") { "%02x".format(it) }.take(52)
-        val current = readConfig()
-        writeConfig(current.copy(hasAgeKeypair = true, agePublicKey = pub))
-        appendAudit("keygen", "vault", "ok", "Generated local vault encryption keypair", "ERR_NONE")
+        val kpGen = KeyPairGenerator.getInstance("EC").apply {
+            initialize(ECGenParameterSpec("secp256r1"), SecureRandom())
+        }
+        val kp = kpGen.generateKeyPair()
+        synchronized(stateLock) {
+            localCredsDir.mkdirs()
+            val tmp = File(localCredsDir, ".age_identity.pk8.tmp")
+            tmp.writeBytes(kp.private.encoded)
+            if (ageIdentityFile.exists()) ageIdentityFile.delete()
+            if (!tmp.renameTo(ageIdentityFile)) {
+                tmp.copyTo(ageIdentityFile, overwrite = true)
+                tmp.delete()
+            }
+        }
+        val pubDigest = MessageDigest.getInstance("SHA-256").digest(kp.public.encoded)
+        val pub = "rev1" + pubDigest.joinToString("") { "%02x".format(it) }.take(52)
+        updateConfig { it.copy(hasAgeKeypair = true, agePublicKey = pub) }
+        appendAudit("keygen", "vault", "ok", "Generated persistent EC P-256 vault keypair", "ERR_NONE")
         pub
     }
 
@@ -622,7 +811,7 @@ class RevVaultStore(val env: EngineEnvironment) {
                 put("last_test", d.lastTestStatus)
             })
         }
-        destsFile.writeText(arr.toString(2))
+        writeAtomicStateText(destsFile, arr.toString(2))
         appendAudit("dest-add", dest.id, "ok", "Saved ${dest.type} destination '${dest.name}'", "ERR_NONE")
     }
 
@@ -637,7 +826,8 @@ class RevVaultStore(val env: EngineEnvironment) {
                 put("username", d.username); put("last_test", d.lastTestStatus)
             })
         }
-        destsFile.writeText(arr.toString(2))
+        writeAtomicStateText(destsFile, arr.toString(2))
+        saveDestinationPassword(id, "")
         appendAudit("dest-del", id, "ok", "Deleted destination $id", "ERR_NONE")
     }
 
@@ -664,7 +854,7 @@ class RevVaultStore(val env: EngineEnvironment) {
                 put("name", r.name); put("backend", r.backend); put("summary", r.summary)
             })
         }
-        remotesFile.writeText(arr.toString(2))
+        writeAtomicStateText(remotesFile, arr.toString(2))
         appendAudit("remote-add", remote.name, "ok", "Added rclone backend ${remote.backend}", "ERR_NONE")
     }
 
@@ -676,7 +866,7 @@ class RevVaultStore(val env: EngineEnvironment) {
                 put("name", r.name); put("backend", r.backend); put("summary", r.summary)
             })
         }
-        remotesFile.writeText(arr.toString(2))
+        writeAtomicStateText(remotesFile, arr.toString(2))
         appendAudit("remote-del", name, "ok", "Removed rclone remote $name", "ERR_NONE")
     }
 
@@ -790,7 +980,7 @@ class RevVaultStore(val env: EngineEnvironment) {
                 put("config_id", j.configId)
             })
         }
-        schedulesFile.writeText(arr.toString(2))
+        writeAtomicStateText(schedulesFile, arr.toString(2))
     }
 
     fun checkFreeSpaceBytes(requiredBytes: Long, minReserveBytes: Long = 32L * 1024L * 1024L): Result<Long> {
@@ -842,7 +1032,10 @@ class RevVaultStore(val env: EngineEnvironment) {
                         put("timing_spans", JSONObject(timingSpans))
                     }
                 }
-                auditFile.appendText(obj.toString() + "\n")
+                synchronized(stateLock) {
+                    auditFile.parentFile?.mkdirs()
+                    auditFile.appendText(obj.toString() + "\n")
+                }
                 val level = when (status.lowercase(Locale.US)) {
                     "error", "failed", "fail" -> "ERROR"
                     "warn", "warning", "skipped", "partial", "blocked" -> "WARN"
@@ -881,11 +1074,14 @@ class RevVaultStore(val env: EngineEnvironment) {
             put("duration_ms", record.durationMs)
             put("summary", record.summary)
         }.toString()
-        scheduleRunsFile.appendText(line + "\n")
-        runCatching {
-            val lines = scheduleRunsFile.readLines().filter { it.isNotBlank() }
-            if (lines.size > 100) {
-                scheduleRunsFile.writeText(lines.takeLast(100).joinToString("\n") + "\n")
+        synchronized(stateLock) {
+            scheduleRunsFile.parentFile?.mkdirs()
+            scheduleRunsFile.appendText(line + "\n")
+            runCatching {
+                val lines = scheduleRunsFile.readLines().filter { it.isNotBlank() }
+                if (lines.size > 100) {
+                    writeAtomicStateText(scheduleRunsFile, lines.takeLast(100).joinToString("\n") + "\n")
+                }
             }
         }
     }
@@ -939,18 +1135,20 @@ class RevVaultStore(val env: EngineEnvironment) {
     }
 
     suspend fun pruneAuditLog(maxEntries: Int = 100): Int = withContext(Dispatchers.IO) {
-        if (!auditFile.exists()) return@withContext 0
-        val lines = auditFile.readLines().filter { it.isNotBlank() }
-        val removed = (lines.size - maxEntries).coerceAtLeast(0)
-        if (removed > 0) {
-            auditFile.writeText(lines.takeLast(maxEntries).joinToString("\n") + "\n")
+        synchronized(stateLock) {
+            if (!auditFile.exists()) return@withContext 0
+            val lines = auditFile.readLines().filter { it.isNotBlank() }
+            val removed = (lines.size - maxEntries).coerceAtLeast(0)
+            if (removed > 0) {
+                writeAtomicStateText(auditFile, lines.takeLast(maxEntries).joinToString("\n") + "\n")
+            }
+            removed
         }
-        removed
     }
 
     suspend fun clearAuditLog(): Boolean = withContext(Dispatchers.IO) {
         runCatching {
-            auditFile.writeText("")
+            writeAtomicStateText(auditFile, "")
             appendAudit("log-clear", "vault", "ok", "Cleared activity log", "ERR_NONE")
             true
         }.getOrDefault(false)
@@ -977,10 +1175,26 @@ class RevVaultStore(val env: EngineEnvironment) {
 
 
     suspend fun wipeLocalCredentials(): Int = withContext(Dispatchers.IO) {
+        var deletedCount = 0
+        synchronized(stateLock) {
+            localCredsDir.listFiles()?.forEach { f ->
+                if (f.isFile) {
+                    runCatching { f.writeBytes(ByteArray(f.length().toInt().coerceIn(0, 4096))) }
+                    if (f.delete()) deletedCount++
+                }
+            }
+            allBackupRoots().forEach { root ->
+                val anchor = File(root, VAULT_DEVICE_KEY_FILE)
+                if (anchor.exists() && anchor.delete()) deletedCount++
+            }
+        }
         val cfg = readConfig()
-        writeConfig(cfg.copy(hasAgeKeypair = false, agePublicKey = ""))
-        appendAudit("wipe-credentials", "vault", "ok", "Cleared stored device encryption key material", "ERR_NONE")
-        1
+        if (cfg.hasAgeKeypair || cfg.agePublicKey.isNotBlank()) {
+            writeConfig(cfg.copy(hasAgeKeypair = false, agePublicKey = ""))
+            if (deletedCount == 0) deletedCount = 1
+        }
+        appendAudit("wipe-credentials", "vault", "ok", "Cleared $deletedCount stored credential/key file(s)", "ERR_NONE")
+        deletedCount
     }
 
     // ---- Streaming Chunked AEAD (RVB2 AES-256-GCM) Encryption & SHA-256 ----
@@ -1016,6 +1230,7 @@ class RevVaultStore(val env: EngineEnvironment) {
 
 
     companion object {
+        const val VAULT_DEVICE_KEY_FILE = ".rev_device_key"
         fun formatBytes(bytes: Long): String = RevFormatters.formatBytes(bytes)
     }
 }

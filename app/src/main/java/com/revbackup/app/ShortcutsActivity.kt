@@ -8,10 +8,12 @@ import androidx.activity.ComponentActivity
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
+import com.revbackup.app.data.preferences.AppPreferencesRepository
 import com.revbackup.app.service.AppEngineEnvironmentFactory
-import com.revbackup.core.api.RevEngineFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -30,22 +32,24 @@ class ShortcutsActivity : ComponentActivity() {
             KIND_SCHEDULE, KIND_APP_CONFIG, KIND_MESSAGES_BACKUP -> {
                 Toast.makeText(applicationContext, "Starting $label…", Toast.LENGTH_SHORT).show()
                 val appCtx = applicationContext
-                CoroutineScope(Dispatchers.IO).launch {
-                    val engine = RevEngineFactory.create(AppEngineEnvironmentFactory.create(appCtx))
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                    val prefsRepo = AppPreferencesRepository(appCtx)
+                    val engine = AppEngineEnvironmentFactory.getSharedEngine(appCtx, prefsRepo)
                     engine.probeEnvironment(reattachOps = false)
+                    val appTags = runCatching { prefsRepo.preferencesFlow.first().appTags }.getOrDefault(emptyMap())
                     when (kind) {
                         KIND_SCHEDULE -> {
                             val jobs = engine.schedules.loadSchedules().getOrNull().orEmpty()
                             val job = jobs.firstOrNull { it.id == targetId }
                             if (job != null) {
-                                engine.schedules.runScheduleNow(job)
+                                engine.schedules.runScheduleNow(job, appTags = appTags)
                             }
                         }
                         KIND_APP_CONFIG -> {
                             val cfg = engine.system.loadConfig().getOrNull()
                             val appCfg = cfg?.appLabelConfigs?.firstOrNull { it.id == targetId }
                             if (appCfg != null) {
-                                engine.system.runAppLabelConfig(appCfg)
+                                engine.system.runAppLabelConfig(appCfg, appTags = appTags)
                             }
                         }
                         KIND_MESSAGES_BACKUP -> {

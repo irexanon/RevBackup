@@ -5,7 +5,6 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
-import com.revbackup.core.api.RevEngineFactory
 import com.revbackup.core.api.SchedulePlannerMath
 import com.revbackup.core.model.ScheduleJob
 
@@ -51,7 +50,7 @@ object ExactScheduleAlarmScheduler {
     }
 
     suspend fun syncNextExactAlarm(context: Context) {
-        val engine = RevEngineFactory.create(AppEngineEnvironmentFactory.create(context))
+        val engine = AppEngineEnvironmentFactory.getSharedEngine(context)
         val schedules = engine.schedules.loadSchedules().getOrNull().orEmpty()
         syncAll(context, schedules)
     }

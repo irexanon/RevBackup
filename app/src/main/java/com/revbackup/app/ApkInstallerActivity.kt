@@ -40,7 +40,6 @@ import com.revbackup.app.ui.components.StatusPill
 import com.revbackup.app.ui.theme.LocalVaultColors
 import com.revbackup.app.ui.theme.MonoFontFamily
 import com.revbackup.app.ui.theme.RevBackupTheme
-import com.revbackup.core.api.RevEngineFactory
 import com.revbackup.core.api.RevFormatters
 import com.revbackup.core.api.RevResult
 import com.revbackup.core.model.OperationProgress
@@ -88,7 +87,7 @@ class ApkInstallerActivity : ComponentActivity() {
         }
 
         val prefsRepo = AppPreferencesRepository(applicationContext)
-        val engine = RevEngineFactory.create(AppEngineEnvironmentFactory.create(applicationContext, prefsRepo))
+        val engine = AppEngineEnvironmentFactory.getSharedEngine(applicationContext, prefsRepo)
 
         setContent {
             val uiPrefs by prefsRepo.preferencesFlow.collectAsStateWithLifecycle(initialValue = UiPreferences())

@@ -198,12 +198,16 @@ class RevPrivilegedAppEngine(
                 return@withContext Result.success(baseDry.copy(mode = "dry-run", note = note))
             }
             if (request.mode == BackupMode.MIRROR && backend == RevDaemonClient.Backend.ROOT && BackupItemType.DATA in request.items) {
-                val mirrorDir = File(scopeDir, "mirror_latest/ce")
+                val prevMirrorDir = scopeDir.listFiles()
+                    ?.filter { it.isDirectory && !it.name.startsWith(".") }
+                    ?.sortedByDescending { it.name }
+                    ?.firstNotNullOfOrNull { d -> File(d, "mirror_data/ce").takeIf { it.isDirectory } }
+                    ?: File(scopeDir, "mirror_latest/ce")
                 val mirDry = RevDaemonClient.syncDaemonMirror(
                     context = context,
                     backend = backend,
                     sourceDir = "/data/user/${request.userId}/${app.packageName}",
-                    mirrorDir = mirrorDir.absolutePath,
+                    mirrorDir = prevMirrorDir.absolutePath,
                     excludeCache = excludeCache,
                     includeGlobs = includeGlobs,
                     excludeGlobs = excludeGlobs,
@@ -436,7 +440,15 @@ class RevPrivilegedAppEngine(
                     }
 
                     BackupMode.MIRROR -> {
-                        val mirrorRoot = File(scopeDir, "mirror_latest")
+                        if (request.encryptData) {
+                            store.indexRepository.logDiagnostic(
+                                "WARN",
+                                "MIRROR",
+                                app.packageName,
+                                "Mirror mode stores 1:1 file trees without container encryption; use Full or Snapshot mode for encrypted app data."
+                            )
+                        }
+                        val mirrorRoot = File(backupDir, "mirror_data").apply { mkdirs() }
                         if (cePath.isNotBlank()) {
                             val t0 = System.currentTimeMillis()
                             val ceSpace = if (ceBytesEst > 0L) store.checkFreeSpaceBytes(ceBytesEst) else Result.success(0L)
@@ -939,6 +951,8 @@ class RevPrivilegedAppEngine(
             extraFields.put("items_meta", itemsMeta)
 
                 val prevMeta = existingUnified?.appMeta
+                val hasEncryptedPayload = existingUnified?.encrypted == true ||
+                    (encryptData && request.mode != BackupMode.MIRROR)
                 val committed = unified.commitBackup(
                     dir = backupDir,
                     manifest = (existingUnified ?: UnifiedManifest(
@@ -952,7 +966,7 @@ class RevPrivilegedAppEngine(
                     )).copy(
                         mode = request.mode.apiKey,
                         compression = RevArchiveEngine.resolveCodecName(request.compression.apiKey),
-                        encrypted = existingUnified?.encrypted == true || encryptData,
+                        encrypted = hasEncryptedPayload,
                         verified = true,
                         sizeBytes = totalSize,
                         parts = partsList,
@@ -967,7 +981,7 @@ class RevPrivilegedAppEngine(
                             hasNotificationListener = hasNotifListener
                         )
                     ),
-                    passphrase = if (encryptData) effectivePass else "",
+                    passphrase = if (hasEncryptedPayload) effectivePass else "",
                     extraRawFields = extraFields,
                     finalizeCommit = true
                 )
@@ -977,7 +991,7 @@ class RevPrivilegedAppEngine(
                     targetDir = backupDir,
                     packageName = app.packageName,
                     compression = request.compression.apiKey,
-                    encrypted = encryptData
+                    encrypted = hasEncryptedPayload
                 )
                 runCatching { File(scopeDir, ".scan_marker").writeText(System.currentTimeMillis().toString()) }
 
@@ -1317,17 +1331,23 @@ class RevPrivilegedAppEngine(
                                 val targetPath = if (type == "data") "/data/user/$userId/$pkg" else "/data/user_de/$userId/$pkg"
                                 checkDestinationSpace(targetPath, estBytes, cfg).getOrThrow()
                                 RevDaemonClient.forceStop(context, backend, pkg)
+                                val repoPath = io.optString("snapshot_repo")
+                                val sampleEncChunk = File(repoPath, "chunks").listFiles()
+                                    ?.firstOrNull { it.isFile && RevVaultCrypto.isEncryptedContainer(it) }
+                                val passForSnap = if (sampleEncChunk != null) {
+                                    RevPasswordKeyring.resolveWorkingPassphrase(sampleEncChunk, candidatePasswords)?.first ?: effectivePass
+                                } else effectivePass
                                 val snapRes = RevDaemonClient.restoreDaemonSnapshot(
                                     context = context,
                                     backend = backend,
-                                    repoDir = io.optString("snapshot_repo"),
+                                    repoDir = repoPath,
                                     snapshotId = io.optString("snapshot_id"),
                                     targetDir = targetPath,
                                     targetUid = currentUid,
                                     targetGid = currentUid,
                                     restoreSelinux = true,
                                     cleanRestore = cleanRestore,
-                                    passphrase = effectivePass
+                                    passphrase = passForSnap
                                 )
                                 if (!snapRes.optBoolean("ok", false)) {
                                     error(snapRes.optString("message", "Snapshot restore failed"))
@@ -1393,7 +1413,9 @@ class RevPrivilegedAppEngine(
                                     userId = userId,
                                     isRooted = (backend == RevDaemonClient.Backend.ROOT)
                                 )
-                                val passForArc = if (RevVaultCrypto.isEncryptedContainer(arcFile)) effectivePass else ""
+                                val passForArc = if (RevVaultCrypto.isEncryptedContainer(arcFile)) {
+                                    RevPasswordKeyring.resolveWorkingPassphrase(arcFile, candidatePasswords)?.first ?: effectivePass
+                                } else ""
                                 val res = RevDaemonClient.restoreAppDataTree(
                                     context = context,
                                     backend = backend,
@@ -1434,9 +1456,7 @@ class RevPrivilegedAppEngine(
                                     "obb" -> "Android/obb/$pkg"
                                     else -> "Android/media/$pkg"
                                 }
-                                val targetPath = io.optString("source_path").ifBlank {
-                                    "/storage/emulated/$userId/$defaultSub"
-                                }
+                                val targetPath = "/storage/emulated/$userId/$defaultSub"
                                 checkDestinationSpace(targetPath, estBytes, cfg).getOrThrow()
                                 val extUid = if (type == "media") 1023 else (if (currentUid > 0) currentUid else 1023)
                                 val extGid = when (type) {
@@ -1519,12 +1539,19 @@ class RevPrivilegedAppEngine(
                                         runCatching { zipStageDir.deleteRecursively() }
                                     }
                                 } else {
-                                    val passForExt = if (RevVaultCrypto.isEncryptedContainer(arcFile)) effectivePass else ""
+                                    val passForExt = if (RevVaultCrypto.isEncryptedContainer(arcFile)) {
+                                        RevPasswordKeyring.resolveWorkingPassphrase(arcFile, candidatePasswords)?.first ?: effectivePass
+                                    } else ""
+                                    val daemonExtArcPath = RevPathResolver.resolvePrivilegedPath(
+                                        rawPath = arcFile.absolutePath,
+                                        userId = userId,
+                                        isRooted = (backend == RevDaemonClient.Backend.ROOT)
+                                    )
                                     val res = RevDaemonClient.restoreAppDataTree(
                                         context = context,
                                         backend = backend,
                                         packageName = pkg,
-                                        archivePath = arcFile.absolutePath,
+                                        archivePath = daemonExtArcPath,
                                         targetDataDir = targetPath,
                                         targetDeDataDir = "",
                                         targetUid = extUid,
@@ -1573,7 +1600,6 @@ class RevPrivilegedAppEngine(
                     val permMode = cfg.runtimePermissionsRestoreMode.lowercase()
                     var appliedOkCount = 0
                     val permFailures = mutableListOf<String>()
-                    val daemon = RevDaemonClient.getOrBind(context, backend)
 
                     if (cfg.testPdras) {
                         store.indexRepository.logDiagnostic(
@@ -1655,11 +1681,7 @@ class RevPrivilegedAppEngine(
                                 // Install-time normal/signature permission already granted by PackageManager
                                 continue
                             }
-                            if (daemon == null) {
-                                permFailures.add("grant $perm (daemon unavailable)")
-                                continue
-                            }
-                            val ok = runCatching { daemon.grantPermission(pkg, perm) == 0 }.getOrDefault(false) ||
+                            val ok = RevDaemonClient.grantPermission(context, backend, pkg, perm) == 0 ||
                                 context.packageManager.checkPermission(perm, pkg) == PackageManager.PERMISSION_GRANTED
                             if (ok) {
                                 grantedCount++
@@ -1674,11 +1696,7 @@ class RevPrivilegedAppEngine(
 
                         var revokedCount = 0
                         for (perm in toRevoke) {
-                            if (daemon == null) {
-                                permFailures.add("revoke $perm (daemon unavailable)")
-                                continue
-                            }
-                            val ok = runCatching { daemon.revokePermission(pkg, perm) == 0 }.getOrDefault(false) ||
+                            val ok = RevDaemonClient.revokePermission(context, backend, pkg, perm) == 0 ||
                                 context.packageManager.checkPermission(perm, pkg) == PackageManager.PERMISSION_DENIED
                             if (ok) {
                                 revokedCount++
@@ -1701,7 +1719,7 @@ class RevPrivilegedAppEngine(
                                 val op = item.optString("op")
                                 val mode = item.optString("mode")
                                 if (op.isBlank() || mode.isBlank()) continue
-                                val ok = daemon != null && runCatching { daemon.setAppOp(pkg, op, mode) == 0 }.getOrDefault(false)
+                                val ok = RevDaemonClient.setAppOp(context, backend, pkg, op, mode) == 0
                                 if (ok) {
                                     restoredOps++
                                     appliedOkCount++

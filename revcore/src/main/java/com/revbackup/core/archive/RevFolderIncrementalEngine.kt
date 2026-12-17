@@ -1,5 +1,7 @@
 package com.revbackup.core.archive
 
+import com.revbackup.core.crypto.RevSealedMetadata
+import com.revbackup.core.crypto.RevVaultCrypto
 import com.revbackup.core.security.RevSecurityGuards
 import com.revbackup.core.store.BackupKind
 import com.revbackup.core.store.FolderBackupType
@@ -187,20 +189,53 @@ object RevFolderIncrementalEngine {
                 val relPath = if (relBase.isEmpty()) child.name else "$relBase/${child.name}"
                 if (excludeGlobs.any { RevSecurityGuards.matchesGlob(relPath, it) }) continue
                 val st = RevPosixFs.stat(child)
-                if (st.isSpecial || st.isSymlink) continue
-                if (st.isDir) {
-                    walk(child, relPath)
-                } else {
-                    if (includeGlobs.isNotEmpty() && includeGlobs.none { RevSecurityGuards.matchesGlob(relPath, it) }) continue
-                    val prev = prevIndex[relPath]
-                    val sha = if (prev != null && prev.size == st.size && prev.mtimeSec == st.mtimeSec) {
-                        prev.sha256
-                    } else {
-                        RevSecurityGuards.computeSha256(child)
+                if (st.isSpecial) continue
+                when {
+                    st.isSymlink -> {
+                        if (includeGlobs.isNotEmpty() && includeGlobs.none { RevSecurityGuards.matchesGlob(relPath, it) }) continue
+                        val target = st.symlinkTarget.orEmpty()
+                        if (!RevSecurityGuards.isSafeSymlinkTarget(sourceDir, child, target)) continue
+                        val linkSig = "symlink:" + java.security.MessageDigest.getInstance("SHA-256")
+                            .digest(target.toByteArray(Charsets.UTF_8))
+                            .joinToString("") { "%02x".format(it) }
+                        val prev = prevIndex[relPath]
+                        currentFiles[relPath] = TrackedFile(relPath, 0L, st.mtimeSec, linkSig)
+                        if (prev == null || prev.sha256 != linkSig) {
+                            changedRelPaths.add(relPath)
+                        }
                     }
-                    currentFiles[relPath] = TrackedFile(relPath, st.size, st.mtimeSec, sha)
-                    if (prev == null || prev.sha256 != sha) {
-                        changedRelPaths.add(relPath)
+                    st.isDir -> {
+                        val beforeCount = currentFiles.size
+                        walk(child, relPath)
+                        // Track empty directories explicitly so they survive incremental backup & restore
+                        if (currentFiles.size == beforeCount) {
+                            val includeDir = includeGlobs.isEmpty() ||
+                                includeGlobs.any { pat ->
+                                    RevSecurityGuards.matchesGlob(relPath, pat) || pat.startsWith("$relPath/") || pat.startsWith("**")
+                                }
+                            if (includeDir) {
+                                val prev = prevIndex[relPath]
+                                currentFiles[relPath] = TrackedFile(relPath, 0L, st.mtimeSec, "dir")
+                                if (prev == null || prev.sha256 != "dir") {
+                                    changedRelPaths.add(relPath)
+                                }
+                            }
+                        }
+                    }
+                    else -> {
+                        if (includeGlobs.isNotEmpty() && includeGlobs.none { RevSecurityGuards.matchesGlob(relPath, it) }) continue
+                        val prev = prevIndex[relPath]
+                        val sha = if (prev != null && prev.size == st.size && prev.mtimeSec == st.mtimeSec &&
+                            !prev.sha256.startsWith("symlink:") && prev.sha256 != "dir"
+                        ) {
+                            prev.sha256
+                        } else {
+                            RevSecurityGuards.computeSha256(child)
+                        }
+                        currentFiles[relPath] = TrackedFile(relPath, st.size, st.mtimeSec, sha)
+                        if (prev == null || prev.sha256 != sha) {
+                            changedRelPaths.add(relPath)
+                        }
                     }
                 }
             }
@@ -225,15 +260,15 @@ object RevFolderIncrementalEngine {
         if (!isDelta || changedRelPaths.isNotEmpty()) {
             val arcName = if (encrypted) "path.tar.zst.rvb2" else "path.tar.zst"
             val targetArc = File(outDir, arcName)
-            val globs = if (isDelta) changedRelPaths.toList() else includeGlobs
             RevArchiveEngine.packTreesToArchive(
                 sources = listOf(
                     RevArchiveEngine.TreeSource(
                         rootDir = sourceDir,
                         archivePrefix = "",
                         excludeCache = excludeCache,
-                        includeGlobs = globs,
-                        excludeGlobs = excludeGlobs
+                        includeGlobs = if (isDelta) emptyList() else includeGlobs,
+                        excludeGlobs = excludeGlobs,
+                        exactPaths = if (isDelta) changedRelPaths else emptySet()
                     )
                 ),
                 outArchiveFile = targetArc,
@@ -356,7 +391,7 @@ object RevFolderIncrementalEngine {
      * Validates that the incremental backup chain from BASE -> ... -> [leafDir] has no cycles,
      * begins at a BASE backup, and contains every referenced archive file on disk.
      */
-    fun validateChain(leafDir: File): ChainValidationResult {
+    fun validateChain(leafDir: File, passphrase: String = ""): ChainValidationResult {
         if (!leafDir.exists() || !leafDir.isDirectory) {
             return ChainValidationResult(
                 valid = false,
@@ -389,7 +424,7 @@ object RevFolderIncrementalEngine {
                     message = "Missing ancestor backup directory: ${cursor.name}"
                 )
             }
-            val mf = readManifest(File(cursor, MANIFEST_FILE))
+            val mf = readManifest(File(cursor, MANIFEST_FILE), passphrase)
             if (mf == null) {
                 missing += File(cursor, MANIFEST_FILE).absolutePath
                 return ChainValidationResult(
@@ -454,7 +489,7 @@ object RevFolderIncrementalEngine {
         passphrase: String = "",
         onProgress: (percent: Int, currentItem: String) -> Unit = { _, _ -> }
     ): Int {
-        val validation = validateChain(File(ref))
+        val validation = validateChain(File(ref), passphrase)
         require(validation.valid && validation.chain.isNotEmpty()) {
             "ERR_CHAIN_INVALID: ${validation.message.ifBlank { "Incremental backup chain empty or invalid for $ref" }}"
         }
@@ -462,7 +497,7 @@ object RevFolderIncrementalEngine {
         targetDir.mkdirs()
         var totalEntries = 0
         chain.forEachIndexed { idx, stepDir ->
-            val mf = readManifest(File(stepDir, MANIFEST_FILE)) ?: return@forEachIndexed
+            val mf = readManifest(File(stepDir, MANIFEST_FILE), passphrase) ?: return@forEachIndexed
             if (mf.archiveFile.isNotBlank()) {
                 val arcFile = File(stepDir, mf.archiveFile)
                 if (arcFile.exists()) {
@@ -516,33 +551,87 @@ object RevFolderIncrementalEngine {
             ?.first
     }
 
-    private fun readManifest(file: File): IncManifest? {
+    private fun readManifest(file: File, passphrase: String = ""): IncManifest? {
         if (!file.exists()) return null
-        val text = runCatching { file.readText() }.getOrNull() ?: return null
+        val publicText = runCatching { file.readText() }.getOrNull() ?: return null
+        val dir = file.parentFile
+        val sealedText = if (dir != null && passphrase.isNotBlank() && File(dir, RevSealedMetadata.SEALED_META_FILE).exists()) {
+            runCatching {
+                String(RevVaultCrypto.decryptBytes(File(dir, RevSealedMetadata.SEALED_META_FILE).readBytes(), passphrase), Charsets.UTF_8)
+            }.getOrNull()
+        } else null
+        fun pickString(key: String): String =
+            sealedText?.let { extractJsonString(it, key) }?.takeIf { it.isNotBlank() }
+                ?: extractJsonString(publicText, key)
+        fun pickArray(key: String): List<String> =
+            sealedText?.let { extractJsonStringArray(it, key) }?.takeIf { it.isNotEmpty() }
+                ?: extractJsonStringArray(publicText, key)
+
+        val inferredArchive = pickString("archive_file").ifBlank {
+            when {
+                dir != null && File(dir, "path.tar.zst.rvb2").exists() -> "path.tar.zst.rvb2"
+                dir != null && File(dir, "path.tar.zst").exists() -> "path.tar.zst"
+                else -> ""
+            }
+        }
         return IncManifest(
-            sourcePath = extractJsonString(text, "source_path"),
-            createdAt = extractJsonString(text, "created_at"),
-            createdAtMs = extractJsonLong(text, "created_at_ms"),
-            engine = extractJsonString(text, "engine"),
-            kind = extractJsonString(text, "kind"),
-            backupType = extractJsonString(text, "backup_type"),
-            backupId = extractJsonString(text, "backup_id"),
-            baseBackupId = extractJsonString(text, "base_backup_id"),
-            parentBackupId = extractJsonString(text, "parent_backup_id"),
-            baseRef = extractJsonString(text, "base_ref"),
-            parentRef = extractJsonString(text, "parent_ref"),
-            archiveFile = extractJsonString(text, "archive_file"),
-            deletedPaths = extractJsonStringArray(text, "deleted_paths")
+            sourcePath = pickString("source_path"),
+            createdAt = pickString("created_at"),
+            createdAtMs = extractJsonLong(publicText, "created_at_ms"),
+            engine = pickString("engine"),
+            kind = pickString("kind"),
+            backupType = pickString("backup_type"),
+            backupId = pickString("backup_id"),
+            baseBackupId = pickString("base_backup_id"),
+            parentBackupId = pickString("parent_backup_id"),
+            baseRef = pickString("base_ref"),
+            parentRef = pickString("parent_ref"),
+            archiveFile = inferredArchive,
+            deletedPaths = pickArray("deleted_paths")
         )
+    }
+
+    private fun splitJsonObjectsInArray(text: String): List<String> {
+        val objects = ArrayList<String>()
+        var depth = 0
+        var objStart = -1
+        var inString = false
+        var escaped = false
+        for (i in text.indices) {
+            val ch = text[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+                continue
+            }
+            when (ch) {
+                '"' -> inString = true
+                '{' -> {
+                    if (depth == 0) objStart = i
+                    depth++
+                }
+                '}' -> {
+                    depth--
+                    if (depth == 0 && objStart >= 0) {
+                        objects.add(text.substring(objStart, i + 1))
+                        objStart = -1
+                    }
+                }
+            }
+        }
+        return objects
     }
 
     private fun readIndex(file: File): Map<String, TrackedFile> {
         if (!file.exists()) return emptyMap()
         val text = runCatching { file.readText() }.getOrNull() ?: return emptyMap()
         val out = LinkedHashMap<String, TrackedFile>()
-        val objRegex = Regex("""\{[^{}]*\}""")
-        for (m in objRegex.findAll(text)) {
-            val block = m.value
+        for (block in splitJsonObjectsInArray(text)) {
             val p = extractJsonString(block, "path")
             if (p.isNotBlank()) {
                 out[p] = TrackedFile(

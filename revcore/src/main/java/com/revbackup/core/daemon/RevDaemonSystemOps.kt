@@ -39,13 +39,24 @@ internal object RevDaemonSystemOps {
                 pb.environment().putAll(extraEnv)
             }
             val proc = pb.start()
-            val out = proc.inputStream.bufferedReader().readText()
-            val finished = proc.waitFor(timeoutSec.coerceIn(2, 600).toLong(), TimeUnit.SECONDS)
+            val outHolder = java.util.concurrent.atomic.AtomicReference("")
+            val readerThread = Thread({
+                val text = runCatching { proc.inputStream.bufferedReader().use { it.readText() } }.getOrDefault("")
+                outHolder.set(text)
+            }, "RevDaemonProcReader").apply {
+                isDaemon = true
+                start()
+            }
+            val boundedTimeout = timeoutSec.coerceIn(2, 600).toLong()
+            val finished = proc.waitFor(boundedTimeout, TimeUnit.SECONDS)
             if (!finished) {
                 proc.destroyForcibly()
-                return -1 to "Timed out after ${timeoutSec}s"
+                runCatching { proc.inputStream.close() }
+                runCatching { readerThread.join(1_000L) }
+                return 124 to "ERR_TIMEOUT: Timed out after ${boundedTimeout}s"
             }
-            proc.exitValue() to out.trim()
+            runCatching { readerThread.join(2_000L) }
+            proc.exitValue() to outHolder.get().trim()
         }.getOrElse { -1 to (it.message ?: "Process launch failed") }
     }
 

@@ -77,9 +77,10 @@ class BackupForegroundService : Service() {
             releaseWakeLock()
             val sid = activeFgsSessionId
             activeFgsSessionId = null
-            serviceScope.launch {
+            val appCtx = applicationContext
+            cleanupScope.launch {
                 runCatching { fgsLedger.endSession(sid, outcome = "completed") }
-                FgsTimeoutOverrideManager.revertIfActive(applicationContext)
+                FgsTimeoutOverrideManager.revertIfActive(appCtx)
             }
             stopSelf(startId)
         } else {
@@ -107,9 +108,11 @@ class BackupForegroundService : Service() {
         releaseWakeLock()
         val sid = activeFgsSessionId
         activeFgsSessionId = null
-        serviceScope.launch {
+        val appCtx = applicationContext
+        cleanupScope.launch {
+            runCatching { AppEngineEnvironmentFactory.peekSharedEngine()?.cancel(null) }
             runCatching { fgsLedger.endSession(sid, outcome = "timeout") }
-            FgsTimeoutOverrideManager.revertIfActive(applicationContext)
+            FgsTimeoutOverrideManager.revertIfActive(appCtx)
         }
         runCatching {
             ensureChannel(this)
@@ -131,16 +134,24 @@ class BackupForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) stopForeground(STOP_FOREGROUND_REMOVE)
+            else @Suppress("DEPRECATION") stopForeground(true)
+        }
         releaseWakeLock()
         val sid = activeFgsSessionId
         activeFgsSessionId = null
-        runCatching { fgsLedger.endSession(sid, outcome = "stopped") }
-        serviceScope.launch { FgsTimeoutOverrideManager.revertIfActive(applicationContext) }
+        val appCtx = applicationContext
         serviceScope.cancel()
+        cleanupScope.launch {
+            runCatching { if (sid != null) fgsLedger.endSession(sid, outcome = "stopped") }
+            FgsTimeoutOverrideManager.revertIfActive(appCtx)
+        }
         super.onDestroy()
     }
 
     companion object {
+        private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         const val CHANNEL_ID = "revbackup_ops_channel"
         const val DONE_CHANNEL_SOUND_ID = "revbackup_done_channel_sound"
         const val DONE_CHANNEL_SILENT_ID = "revbackup_done_channel_silent"

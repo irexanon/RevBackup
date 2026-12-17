@@ -29,6 +29,19 @@ object RevMirrorEngine {
         val warnings: List<String> = emptyList()
     )
 
+    private val PROTECTED_VAULT_FILES = setOf(
+        "manifest.json",
+        "meta.rvb2",
+        "note.json",
+        "file_index.json",
+        "RECOVERY.txt",
+        ".protectedBackup",
+        ".locked",
+        ".pinned",
+        ".pending_backup",
+        ".nomedia"
+    )
+
     fun syncTree(
         sourceDir: File,
         mirrorDir: File,
@@ -79,7 +92,9 @@ object RevMirrorEngine {
                         if (includeDir) {
                             liveRelativePaths.add(relPath)
                             if (!dryRun) {
-                                RevSecurityGuards.requirePathUnderTarget(mirrorDir, relPath).mkdirs()
+                                val dstDir = RevSecurityGuards.requirePathUnderTarget(mirrorDir, relPath)
+                                dstDir.mkdirs()
+                                RevPosixFs.applyOwnershipAndMode(dstDir, -1, -1, st.mode, false, st.mtimeSec, null)
                             }
                         }
                         walk(child, relPath)
@@ -109,9 +124,13 @@ object RevMirrorEngine {
                         }
                         val dst = RevSecurityGuards.requirePathUnderTarget(mirrorDir, relPath)
                         liveRelativePaths.add(relPath)
-                        val unchanged = dst.exists() && dst.isFile && !RevPosixFs.isSymlink(dst) &&
-                            dst.length() == child.length() &&
-                            RevSecurityGuards.computeSha256(child) == RevSecurityGuards.computeSha256(dst)
+                        val sameSize = dst.exists() && dst.isFile && !RevPosixFs.isSymlink(dst) && dst.length() == child.length()
+                        val srcMtimeSec = child.lastModified() / 1000L
+                        val dstMtimeSec = if (sameSize) dst.lastModified() / 1000L else -1L
+                        val unchanged = sameSize && (
+                            (srcMtimeSec > 0L && srcMtimeSec == dstMtimeSec) ||
+                                RevSecurityGuards.computeSha256(child) == RevSecurityGuards.computeSha256(dst)
+                            )
                         if (unchanged) {
                             skippedUnchanged++
                         } else {
@@ -129,6 +148,7 @@ object RevMirrorEngine {
                                         }
                                     }
                                 }
+                                RevPosixFs.applyOwnershipAndMode(dst, -1, -1, st.mode, false, st.mtimeSec, null)
                                 dst.setLastModified(child.lastModified())
                             }
                             copied++
@@ -147,6 +167,7 @@ object RevMirrorEngine {
             fun pruneMirror(dir: File, relBase: String) {
                 val children = dir.listFiles() ?: return
                 for (child in children) {
+                    if (relBase.isEmpty() && child.name in PROTECTED_VAULT_FILES) continue
                     val relPath = if (relBase.isEmpty()) child.name else "$relBase/${child.name}"
                     val st = RevPosixFs.stat(child)
                     if (st.kind == RevPosixFs.PosixFileKind.DIRECTORY) {

@@ -10,6 +10,7 @@ import android.provider.CallLog
 import android.provider.ContactsContract
 import android.provider.Telephony
 import androidx.core.content.ContextCompat
+import com.revbackup.core.crypto.RevPasswordKeyring
 import com.revbackup.core.engine.RevVaultStore
 import com.revbackup.core.model.CallLogPreviewItem
 import com.revbackup.core.model.MessagePreviewItem
@@ -22,6 +23,7 @@ import com.revbackup.core.model.WifiNetworkEntry
 import com.revbackup.core.privilege.SecurityValidators
 import com.revbackup.core.store.*
 import com.revbackup.core.system.RevSystemManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -83,8 +85,17 @@ class RevPhoneDataEngine(
     suspend fun listSpecialBackupsLocal(): List<SpecialBackupRecord> =
         unified.listPhoneDataBackups()
 
-    suspend fun pruneSpecialBackups(keep: Int): Int =
-        unified.applyRetention(BackupKind.PHONE_DATA, "bundle", BackupRetentionStrategy.Conditional(keep))
+    suspend fun pruneSpecialBackups(keep: Int): Int {
+        val scopes = linkedSetOf("bundle", "phone_data")
+        unified.listBackups(BackupKind.PHONE_DATA).forEach { mf ->
+            if (mf.scopeId.isNotBlank()) scopes.add(mf.scopeId)
+        }
+        var deleted = 0
+        for (sc in scopes) {
+            deleted += unified.applyRetention(BackupKind.PHONE_DATA, sc, BackupRetentionStrategy.Conditional(keep))
+        }
+        return deleted
+    }
 
     suspend fun loadLivePhoneDataCounts(): Map<String, Int> = withContext(Dispatchers.IO) {
         val counts = mutableMapOf<String, Int>()
@@ -158,12 +169,11 @@ class RevPhoneDataEngine(
         onProgress: (Int, String, String) -> Unit
     ): Result<SpecialBackupRecord> = withContext(Dispatchers.IO) {
         runCatching {
-            val supported = if (isRooted && systemManager != null) {
-                setOf("contacts", "calendar", "wallpaper", "messages", "call_logs", "wifi", "bluetooth", "rcs", "dns", "system_settings")
-            } else {
-                setOf("contacts", "calendar", "wallpaper", "messages", "call_logs")
-            }
-            val wanted = categories.filter { it in supported }
+            val allKnown = setOf(
+                "contacts", "calendar", "wallpaper", "messages", "call_logs",
+                "wifi", "bluetooth", "rcs", "dns", "system_settings"
+            )
+            val wanted = categories.filter { it in allKnown }
             if (wanted.isEmpty()) {
                 error("Select at least one phone data category to back up.")
             }
@@ -197,6 +207,7 @@ class RevPhoneDataEngine(
                         )
                     }
                     .onFailure { err ->
+                        if (err is CancellationException) throw err
                         val msg = err.message ?: "$partId failed"
                         val code = when {
                             msg.startsWith("ERR_") -> msg.substringBefore(":")
@@ -223,7 +234,8 @@ class RevPhoneDataEngine(
                         }
                         onProgress(18, "exporting", "contacts")
                         val (jsonArr, vcard, count) = contactsWallpaperStore.exportContacts()
-                        if (portableJson) File(stagingDir, "contacts.json").writeText(jsonArr.toString(2))
+                        // Always include contacts.json so restore preserves full structured fields, plus contacts.vcf
+                        File(stagingDir, "contacts.json").writeText(jsonArr.toString(2))
                         File(stagingDir, "contacts.vcf").writeText(vcard)
                         "$count contacts"
                     }
@@ -236,11 +248,14 @@ class RevPhoneDataEngine(
                         }
                         onProgress(36, "exporting", "messages")
                         val (smsArr, smsXml, count) = messagingStore.exportSmsMessages(maxCount = messagesMaxCount)
-                        if (portableJson) File(stagingDir, "messages_sms.json").writeText(smsArr.toString(2))
+                        File(stagingDir, "messages_sms.json").writeText(smsArr.toString(2))
                         File(stagingDir, "messages_sms.xml").writeText(smsXml)
                         var mmsCount = 0
                         val mmsArr = if (includeMms) {
-                            val (arr, mCount) = messagingStore.exportMmsMetadata(maxCount = messagesMaxCount)
+                            val (arr, mCount) = messagingStore.exportMmsMetadata(
+                                maxCount = messagesMaxCount,
+                                stagingDir = stagingDir
+                            )
                             mmsCount = mCount
                             if (mmsCount > 0) {
                                 File(stagingDir, "messages_mms.json").writeText(arr.toString(2))
@@ -291,14 +306,14 @@ class RevPhoneDataEngine(
                 }
 
                 val rootCatsRequested = wanted.filter { it in setOf("wifi", "bluetooth", "rcs", "dns", "system_settings") }
-                if (!isRooted && rootCatsRequested.isNotEmpty()) {
+                if ((!isRooted || systemManager == null) && rootCatsRequested.isNotEmpty()) {
                     rootCatsRequested.forEach { rc ->
                         notes.add("$rc requires root access")
                         partsList.add(
                             UnifiedBackupPart(
                                 partId = rc,
                                 status = PartStatus.SKIPPED,
-                                errorCode = "ERR_ROOT_REQUIRED",
+                                errorCode = "ERR_UNAVAILABLE",
                                 errorMessage = "$rc requires root access"
                             )
                         )
@@ -395,7 +410,7 @@ class RevPhoneDataEngine(
                         backupId = outDir.name,
                         ref = outDir.absolutePath,
                         kind = BackupKind.PHONE_DATA,
-                        scopeId = "phone_data",
+                        scopeId = scope,
                         title = "Phone Data (${succeededCats.joinToString(", ")})",
                         createdAt = createdIso,
                         createdAtMs = nowMs,
@@ -410,7 +425,8 @@ class RevPhoneDataEngine(
                             portableJson = portableJson,
                             summary = notes.joinToString(", ")
                         )
-                    )
+                    ),
+                    passphrase = if (encrypted) passphrase else ""
                 )
 
                 onProgress(100, "verified", notes.joinToString(", "))
@@ -426,7 +442,7 @@ class RevPhoneDataEngine(
             } finally {
                 stagingDir.deleteRecursively()
             }
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     data class SpecialRestoreOutcome(
@@ -463,12 +479,13 @@ class RevPhoneDataEngine(
         runCatching {
             if (isRooted) grantViaRootIfPossible(categories, write = true)
             val dir = File(ref)
-            val mf = unified.inspectBackup(ref, passphrase)
+            val mf = unified.inspectBackupWithStoredKeys(dir, BackupKind.PHONE_DATA, passphrase)
                 ?: error("ERR_BAD_REF: Special backup manifest missing")
             val archiveName = mf.parts.firstOrNull { it.archiveFile.startsWith("special") }?.archiveFile
+                ?: File(dir, "special.zip.rvb2").takeIf { it.exists() }?.name
                 ?: JSONObject(File(dir, "manifest.json").readText()).optString("archive_file", "special.zip")
             val archiveFile = File(dir, archiveName)
-            val encrypted = mf.encrypted
+            val encrypted = mf.encrypted || archiveFile.name.endsWith(".rvb2")
             if (!archiveFile.exists()) error("ERR_BAD_REF: Archive missing")
 
             onProgress(20, "verifying", archiveFile.name)
@@ -477,16 +494,29 @@ class RevPhoneDataEngine(
                 error("ERR_VERIFY: Backup archive SHA-256 mismatch")
             }
 
+            val candidates = store.resolveCandidatePasswords(mf.scopeId.ifBlank { "phone_data" }, passphrase)
+            val primaryPass = candidates.firstOrNull().orEmpty()
+            val oldPasses = candidates.drop(1)
+
             val stageDir = File(context.cacheDir, "sp_rest_${System.currentTimeMillis()}").apply { mkdirs() }
             try {
-                val zipFile = if (encrypted) {
-                    if (passphrase.isBlank()) error("ERR_PASSPHRASE_REQUIRED: Enter backup password")
+                var workingPass = primaryPass
+                val rawStream = if (encrypted) {
+                    if (candidates.isEmpty()) error("ERR_PASSPHRASE_REQUIRED: Enter backup password")
                     onProgress(35, "decrypting", "aes-256-gcm")
-                    File(stageDir, "dec.zip").also { engine.decryptFileAesGcmPublic(archiveFile, it, passphrase) }
-                } else archiveFile
+                    val opened = RevPasswordKeyring.openDecryptingStreamWithFallback(
+                        file = archiveFile,
+                        primaryPassphrase = primaryPass,
+                        oldPasswords = oldPasses
+                    )
+                    workingPass = opened.matchedPassphrase
+                    opened.stream
+                } else {
+                    FileInputStream(archiveFile)
+                }
 
                 onProgress(50, "extracting", archiveFile.name)
-                ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zis ->
+                ZipInputStream(BufferedInputStream(rawStream)).use { zis ->
                     var entry = zis.nextEntry
                     while (entry != null) {
                         val safeName = SecurityValidators.sanitizeArchiveEntry(entry.name)
@@ -509,6 +539,7 @@ class RevPhoneDataEngine(
                 val timingSpans = linkedMapOf<String, Long>()
 
                 fun recordOutcome(partId: String, label: String, startMs: Long, err: Throwable? = null, skippedMsg: String? = null) {
+                    if (err is CancellationException) throw err
                     val dt = System.currentTimeMillis() - startMs
                     timingSpans[partId] = dt
                     when {
@@ -527,14 +558,21 @@ class RevPhoneDataEngine(
                     }
                 }
 
-                if ("contacts" in targetCats && File(stageDir, "contacts.json").exists()) {
+                val contactsJsonFile = File(stageDir, "contacts.json")
+                val contactsVcfFile = File(stageDir, "contacts.vcf")
+                if ("contacts" in targetCats && (contactsJsonFile.exists() || contactsVcfFile.exists())) {
                     val t0 = System.currentTimeMillis()
                     runCatching {
                         if (!hasPerm(Manifest.permission.WRITE_CONTACTS)) {
                             error("ERR_PERMISSION_CONTACTS: Grant Contacts permission to restore contacts.")
                         }
                         onProgress(60, "restoring", "contacts")
-                        val (added, skipped) = contactsWallpaperStore.importContacts(JSONArray(File(stageDir, "contacts.json").readText()))
+                        val contactsArr = if (contactsJsonFile.exists()) {
+                            JSONArray(contactsJsonFile.readText())
+                        } else {
+                            contactsWallpaperStore.parseVcfToJson(contactsVcfFile.readText())
+                        }
+                        val (added, skipped) = contactsWallpaperStore.importContacts(contactsArr)
                         summary.add("$added contacts added ($skipped skipped)")
                     }.onSuccess { recordOutcome("contacts", "Contacts", t0) }
                      .onFailure { recordOutcome("contacts", "Contacts", t0, err = it) }
@@ -555,26 +593,30 @@ class RevPhoneDataEngine(
 
                 if ("messages" in targetCats) {
                     val smsFile = File(stageDir, "messages_sms.json")
+                    val mmsFile = File(stageDir, "messages_mms.json").takeIf { it.exists() }
+                        ?: File(stageDir, "messages_backup/mms_data/mms_metadata.json").takeIf { it.exists() }
                     val convSms = if (!smsFile.exists()) messagingStore.readMessagesFromConversationBundles(stageDir) else null
-                    if (smsFile.exists() || (convSms != null && convSms.length() > 0)) {
+                    if (smsFile.exists() || mmsFile != null || (convSms != null && convSms.length() > 0)) {
                         val t0 = System.currentTimeMillis()
                         runCatching {
                             onProgress(80, "restoring", "messages")
-                            val smsArr = if (smsFile.exists()) {
-                                runCatching { JSONArray(smsFile.readText()) }.getOrDefault(JSONArray())
-                            } else convSms!!
-                            val count = smsArr.length()
-                            if (smsFile.exists()) {
-                                smsFile.copyTo(File(dir, "messages_sms_export.json"), overwrite = true)
+                            val smsArr = when {
+                                smsFile.exists() -> runCatching { JSONArray(smsFile.readText()) }.getOrDefault(JSONArray())
+                                convSms != null -> convSms
+                                else -> JSONArray()
                             }
-                            val xmlFile = File(stageDir, "messages_sms.xml")
-                            if (xmlFile.exists()) xmlFile.copyTo(File(dir, "messages_sms_export.xml"), overwrite = true)
+                            val mmsArr = mmsFile?.let {
+                                runCatching { JSONArray(it.readText()) }.getOrDefault(JSONArray())
+                            } ?: JSONArray()
+                            val count = smsArr.length() + mmsArr.length()
 
-                            if (store.env.isDefaultSmsApp()) {
-                                val (added, skipped) = messagingStore.importSmsMessages(smsArr)
-                                summary.add("$added SMS restored ($skipped duplicates skipped) — restore your default messaging app now")
+                            if (isDefaultSmsApp()) {
+                                val (smsAdded, smsSkipped) = messagingStore.importSmsMessages(smsArr)
+                                val (mmsAdded, mmsSkipped) = messagingStore.importMmsMessages(mmsArr, stageDir)
+                                val mmsNote = if (mmsAdded > 0 || mmsSkipped > 0) ", $mmsAdded MMS ($mmsSkipped skipped)" else ""
+                                summary.add("$smsAdded SMS restored ($smsSkipped duplicates skipped)$mmsNote — restore your default messaging app now")
                             } else {
-                                error("ERR_DEFAULT_SMS_ROLE: $count SMS extracted, but Android requires setting RevBackup temporarily as Default SMS app to write inbox")
+                                error("ERR_DEFAULT_SMS_ROLE: $count message(s) verified, but Android requires setting RevBackup temporarily as Default SMS app to write inbox")
                             }
                         }.onSuccess { recordOutcome("messages", "Messages", t0) }
                          .onFailure { recordOutcome("messages", "Messages", t0, err = it) }
@@ -606,11 +648,17 @@ class RevPhoneDataEngine(
 
                 if (isRooted && systemManager != null) {
                     val t0 = System.currentTimeMillis()
+                    if (workingPass.isBlank() && candidates.isNotEmpty()) {
+                        val rootArc = dir.listFiles()?.firstOrNull { it.isFile && it.name.startsWith("root_") && it.name.endsWith(".rvb2") }
+                        if (rootArc != null) {
+                            workingPass = RevPasswordKeyring.resolveWorkingPassphrase(rootArc, candidates)?.first.orEmpty()
+                        }
+                    }
                     val rootNotes = systemManager.restoreRootSpecialCategories(
                         categories = targetCats,
                         backupDir = dir,
                         stagingDir = stageDir,
-                        passphrase = passphrase,
+                        passphrase = workingPass,
                         onProgress = onProgress
                     )
                     val dt = System.currentTimeMillis() - t0
@@ -654,7 +702,7 @@ class RevPhoneDataEngine(
             } finally {
                 stageDir.deleteRecursively()
             }
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     private val safTreeEngine = RevSafTreeEngine(context, localEngine)
