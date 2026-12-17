@@ -125,13 +125,19 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
 
     suspend fun prunePathBackups(sourcePath: String, keep: Int): Int = withContext(Dispatchers.IO) {
         if (keep <= 0) return@withContext 0
-        val matching = unified.listFolderUnifiedBackups().filter {
-            it.folderMeta?.sourcePath == sourcePath && !it.locked && !it.pinned
+        val allForPath = unified.listFolderUnifiedBackups().filter {
+            it.folderMeta?.sourcePath == sourcePath &&
+                !File(it.ref, UnifiedBackupStore.PENDING_MARKER_FILE).exists()
         }.sortedByDescending { it.createdAtMs }
-        if (matching.size <= keep) return@withContext 0
+        val fullBackups = allForPath.filter { it.runStatus == RunStatus.SUCCESS }
+        if (fullBackups.size <= keep) return@withContext 0
+        val newestFullRef = fullBackups.firstOrNull()?.ref
+        val keepRefs = fullBackups.take(keep).map { it.ref }.toSet()
         var removed = 0
-        matching.drop(keep).forEach { rec ->
-            if (unified.deleteBackup(rec.ref)) removed++
+        allForPath.forEach { rec ->
+            if (!rec.locked && !rec.pinned && rec.ref != newestFullRef && rec.ref !in keepRefs) {
+                if (unified.deleteBackup(rec.ref)) removed++
+            }
         }
         if (removed > 0) {
             appendAudit("prune-path", sourcePath, "ok", "Pruned $removed old folder backup(s), kept $keep", "ERR_NONE")

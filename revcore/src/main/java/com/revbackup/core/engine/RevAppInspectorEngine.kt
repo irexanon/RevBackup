@@ -240,23 +240,45 @@ class RevAppInspectorEngine(
             }
             val valid = runCatching {
                 val m = JSONObject(mfFile.readText())
-                val itemsMeta = m.optJSONArray("items_meta")
-                if (itemsMeta != null && itemsMeta.length() > 0) {
+                val partsArr = m.optJSONArray("parts") ?: m.optJSONArray("items_meta")
+                if (partsArr != null && partsArr.length() > 0) {
                     var allMatch = true
-                    for (i in 0 until itemsMeta.length()) {
-                        val io = itemsMeta.getJSONObject(i)
-                        val arcFile = File(dir, io.optString("archive"))
-                        val expected = io.optString("sha256", "")
-                        if (!arcFile.exists() || (expected.isNotBlank() && sha256OfFile(arcFile) != expected)) {
-                            allMatch = false
-                            break
+                    var checkedAny = false
+                    for (i in 0 until partsArr.length()) {
+                        val io = partsArr.getJSONObject(i)
+                        val status = io.optString("status", "SUCCESS").uppercase(Locale.US)
+                        if (status != "SUCCESS") continue
+                        val arcName = io.optString("archive").ifBlank { io.optString("archive_file") }
+                        val snapRepo = io.optString("snapshot_repo")
+                        val mirrorDir = io.optString("mirror_dir")
+                        if (arcName.isNotBlank()) {
+                            checkedAny = true
+                            val arcFile = File(dir, arcName)
+                            val expected = io.optString("sha256", "")
+                            if (!arcFile.isFile || (expected.isNotBlank() && sha256OfFile(arcFile) != expected)) {
+                                allMatch = false
+                                break
+                            }
+                        } else if (snapRepo.isNotBlank()) {
+                            checkedAny = true
+                            if (!File(snapRepo).isDirectory) {
+                                allMatch = false
+                                break
+                            }
+                        } else if (mirrorDir.isNotBlank()) {
+                            checkedAny = true
+                            if (!File(mirrorDir).isDirectory) {
+                                allMatch = false
+                                break
+                            }
                         }
                     }
-                    allMatch
+                    allMatch && checkedAny
                 } else {
-                    val arcFile = File(dir, m.optString("archive_file", "apk.zip"))
+                    val arcName = m.optString("archive_file", "apk.zip")
+                    val arcFile = File(dir, arcName)
                     val expected = m.optString("sha256", "")
-                    arcFile.exists() && (expected.isBlank() || sha256OfFile(arcFile) == expected)
+                    arcFile.isFile && (expected.isBlank() || sha256OfFile(arcFile) == expected)
                 }
             }.getOrDefault(false)
 
@@ -290,65 +312,89 @@ class RevAppInspectorEngine(
             val pkg = rawManifest.optString("package", dir.parentFile?.name.orEmpty())
             val effectivePass = passphrase.ifBlank { resolvePassphrase(pkg) }
             val (manifest, _) = RevSealedMetadata.unsealManifest(dir, rawManifest, effectivePass, strict = true)
-            val archiveName = manifest.optString("archive_file", "apk.zip")
-            val expectedSha = manifest.optString("sha256", "")
             val encrypted = manifest.optBoolean("encrypted", false)
-            val archiveFile = File(dir, archiveName)
-            if (!archiveFile.exists()) error("ERR_MISSING_ARCHIVE: $archiveName not found")
-
-            onProgress(25, "verifying", "sha256")
-            if (expectedSha.isNotBlank() && sha256OfFile(archiveFile) != expectedSha) {
-                error("ERR_VERIFY: SHA-256 mismatch (archive may be corrupted)")
+            val partsArr = manifest.optJSONArray("parts") ?: manifest.optJSONArray("items_meta")
+            val explicitPrimary = manifest.optString("archive_file", "")
+            val archiveName = when {
+                explicitPrimary.isNotBlank() -> explicitPrimary
+                partsArr == null -> "apk.zip"
+                else -> ""
             }
+            val expectedSha = manifest.optString("sha256", "")
 
-            val archiveIsEncrypted = encrypted || RevVaultCrypto.isEncryptedContainer(archiveFile)
-            if (archiveIsEncrypted && effectivePass.isBlank()) {
-                error("ERR_PASSPHRASE_REQUIRED: Enter passphrase to decrypt & verify archive")
-            }
-
-            onProgress(55, "verifying", archiveName)
-            var verifiedMembers = 0
-            try {
-                val isTarBasedArchive = archiveName.endsWith(".tar.zst") ||
-                    archiveName.endsWith(".tar.gz") ||
-                    archiveName.endsWith(".tar.lz4") ||
-                    archiveName.endsWith(".tar") ||
-                    (archiveName.endsWith(".rvb2") && !archiveName.contains(".zip."))
-                if (isTarBasedArchive) {
-                    val stats = RevArchiveEngine.verifyArchive(archiveFile, if (archiveIsEncrypted) effectivePass else "")
-                    verifiedMembers += stats.entriesProcessed
+            fun verifyZipStream(file: File, isEnc: Boolean): Int {
+                val rawStream = if (isEnc) {
+                    RevVaultCrypto.openDecryptingStream(file, effectivePass)
                 } else {
-                    val rawStream = if (archiveIsEncrypted) {
-                        RevVaultCrypto.openDecryptingStream(archiveFile, effectivePass)
-                    } else {
-                        BufferedInputStream(FileInputStream(archiveFile), 256 * 1024)
-                    }
-                    val buf = ByteArray(256 * 1024)
-                    ZipInputStream(rawStream).use { zis ->
-                        var entry = zis.nextEntry
-                        while (entry != null) {
-                            val name = entry.name
-                            if (name.startsWith("/") || name.contains("..")) {
-                                error("ERR_UNSAFE_ARCHIVE: Path traversal detected in member '$name'")
-                            }
-                            if (!entry.isDirectory) {
-                                while (zis.read(buf) > 0) { /* stream-verify CRC without writing plaintext */ }
-                                verifiedMembers++
-                            }
-                            zis.closeEntry()
-                            entry = zis.nextEntry
+                    BufferedInputStream(FileInputStream(file), 256 * 1024)
+                }
+                val buf = ByteArray(256 * 1024)
+                var count = 0
+                ZipInputStream(rawStream).use { zis ->
+                    var entry = zis.nextEntry
+                    while (entry != null) {
+                        val name = entry.name
+                        if (name.startsWith("/") || name.contains("..")) {
+                            error("ERR_UNSAFE_ARCHIVE: Path traversal detected in member '$name'")
                         }
+                        if (!entry.isDirectory) {
+                            while (zis.read(buf) > 0) { /* stream-verify CRC without writing plaintext */ }
+                            count++
+                        }
+                        zis.closeEntry()
+                        entry = zis.nextEntry
                     }
                 }
+                return count
+            }
 
-                // Also verify additional items_meta archives (data.rvb2, external, obb, media)
-                val itemsMeta = manifest.optJSONArray("items_meta")
-                val checkedArchives = mutableSetOf(archiveName)
-                if (itemsMeta != null) {
-                    for (i in 0 until itemsMeta.length()) {
-                        val io = itemsMeta.getJSONObject(i)
-                        val itemArcName = io.optString("archive")
-                        if (itemArcName.isBlank() || !checkedArchives.add(itemArcName)) continue
+            var verifiedMembers = 0
+            val checkedArchives = mutableSetOf<String>()
+            try {
+                if (archiveName.isNotBlank()) {
+                    val archiveFile = File(dir, archiveName)
+                    if (!archiveFile.exists()) error("ERR_MISSING_ARCHIVE: $archiveName not found")
+                    onProgress(25, "verifying", "sha256")
+                    if (expectedSha.isNotBlank() && sha256OfFile(archiveFile) != expectedSha) {
+                        error("ERR_VERIFY: SHA-256 mismatch (archive may be corrupted)")
+                    }
+                    val archiveIsEncrypted = encrypted || RevVaultCrypto.isEncryptedContainer(archiveFile)
+                    if (archiveIsEncrypted && effectivePass.isBlank()) {
+                        error("ERR_PASSPHRASE_REQUIRED: Enter passphrase to decrypt & verify archive")
+                    }
+                    onProgress(55, "verifying", archiveName)
+                    val isTarBasedArchive = archiveName.endsWith(".tar.zst") ||
+                        archiveName.endsWith(".tar.gz") ||
+                        archiveName.endsWith(".tar.lz4") ||
+                        archiveName.endsWith(".tar") ||
+                        (archiveName.endsWith(".rvb2") && !archiveName.contains(".zip."))
+                    verifiedMembers += if (isTarBasedArchive) {
+                        RevArchiveEngine.verifyArchive(archiveFile, if (archiveIsEncrypted) effectivePass else "").entriesProcessed
+                    } else {
+                        verifyZipStream(archiveFile, archiveIsEncrypted)
+                    }
+                    checkedArchives.add(archiveName)
+                }
+
+                // Also verify additional parts/items_meta archives (data.rvb2, external, obb, media)
+                if (partsArr != null) {
+                    for (i in 0 until partsArr.length()) {
+                        val io = partsArr.getJSONObject(i)
+                        val status = io.optString("status", "SUCCESS").uppercase(Locale.US)
+                        if (status != "SUCCESS") continue
+                        val itemArcName = io.optString("archive").ifBlank { io.optString("archive_file") }
+                        if (itemArcName.isBlank()) {
+                            val snapRepo = io.optString("snapshot_repo")
+                            val mirrorDir = io.optString("mirror_dir")
+                            if (snapRepo.isNotBlank() && !File(snapRepo).isDirectory) {
+                                error("ERR_MISSING_ARCHIVE: Snapshot repository missing: $snapRepo")
+                            }
+                            if (mirrorDir.isNotBlank() && !File(mirrorDir).isDirectory) {
+                                error("ERR_MISSING_ARCHIVE: Mirror directory missing: $mirrorDir")
+                            }
+                            continue
+                        }
+                        if (!checkedArchives.add(itemArcName)) continue
                         val itemFile = File(dir, itemArcName)
                         if (!itemFile.exists()) error("ERR_MISSING_ARCHIVE: $itemArcName not found")
                         val itemSha = io.optString("sha256", "")
@@ -364,9 +410,10 @@ class RevAppInspectorEngine(
                             itemArcName.endsWith(".tar.lz4") ||
                             itemArcName.endsWith(".tar") ||
                             (itemArcName.endsWith(".rvb2") && !itemArcName.contains(".zip."))
-                        if (itemIsTar) {
-                            val stats = RevArchiveEngine.verifyArchive(itemFile, if (itemEnc) effectivePass else "")
-                            verifiedMembers += stats.entriesProcessed
+                        verifiedMembers += if (itemIsTar) {
+                            RevArchiveEngine.verifyArchive(itemFile, if (itemEnc) effectivePass else "").entriesProcessed
+                        } else {
+                            verifyZipStream(itemFile, itemEnc)
                         }
                     }
                 }

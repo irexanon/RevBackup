@@ -32,7 +32,7 @@ import java.util.UUID
 object RevSnapshotEngine {
     private const val CHUNK_SIZE = 256 * 1024
     private const val SNAPSHOT_EXT = ".revsnap"
-    private val DEFAULT_CACHE_DIRS = setOf("cache", "code_cache", "no_backup")
+    private val DEFAULT_CACHE_DIRS = setOf("cache", "code_cache")
 
     data class SnapshotResult(
         val snapshotId: String,
@@ -85,6 +85,7 @@ object RevSnapshotEngine {
         dryRun: Boolean = false,
         pinned: Boolean = false,
         note: String = "",
+        isAppData: Boolean = false,
         onProgress: (percent: Int, currentItem: String) -> Unit = { _, _ -> }
     ): SnapshotResult {
         require(sourceDir.exists() && sourceDir.isDirectory) {
@@ -116,8 +117,12 @@ object RevSnapshotEngine {
         fun walk(dir: File, relBase: String) {
             val children = dir.listFiles()?.sortedBy { it.name } ?: return
             for (child in children) {
-                if (excludeCache && relBase.isEmpty() && child.name in DEFAULT_CACHE_DIRS) continue
+                if (relBase.isEmpty()) {
+                    if (isAppData && (child.name == "code_cache" || child.name == "lib")) continue
+                    if (excludeCache && child.name in DEFAULT_CACHE_DIRS) continue
+                }
                 val relPath = if (relBase.isEmpty()) child.name else "$relBase/${child.name}"
+                if (isAppData && relPath.startsWith("shared_prefs/com.google.android.gms.")) continue
                 if (excludeGlobs.any { RevSecurityGuards.matchesGlob(relPath, it) }) continue
 
                 val st = RevPosixFs.stat(child)

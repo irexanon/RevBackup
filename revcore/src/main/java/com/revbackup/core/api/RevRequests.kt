@@ -83,7 +83,8 @@ sealed interface EngineRestoreRequest {
         val deepSpoof: Boolean = false,
         val allowDowngrade: Boolean = false,
         val inPlaceDowngrade: Boolean = false,
-        val includeMagiskDenyList: Boolean = false
+        val includeMagiskDenyList: Boolean = false,
+        val ssaidPackages: Set<String> = emptySet()
     ) : EngineRestoreRequest
 
     data class SpecialPhoneData(

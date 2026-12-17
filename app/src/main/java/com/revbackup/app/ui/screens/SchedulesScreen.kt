@@ -793,6 +793,7 @@ fun SchedulesScreen(
                                 item {
                                     val (statusText, statusColor, statusBg) = when (job.lastRunStatus) {
                                         "ok" -> Triple("Last run OK", vault.onVerifiedContainer, vault.verifiedContainer)
+                                        "partial" -> Triple("Completed with issues", vault.onWarningContainer, vault.warningContainer)
                                         "blocked" -> Triple(SchedulePlannerMath.humanizeBlockReason(job.lastBlockReason).ifBlank { "Skipped" }, vault.onWarningContainer, vault.warningContainer)
                                         "retry_pending" -> Triple("Retry #${job.consecutiveFailures} in 15m", vault.onWarningContainer, vault.warningContainer)
                                         else -> Triple("Last run failed", vault.onDangerContainer, vault.dangerContainer)
@@ -960,7 +961,7 @@ fun SchedulesScreen(
                         scheduleNotices.take(4).forEach { notice ->
                             val badgeColor = when (notice.status) {
                                 "ok" -> vault.verified
-                                "blocked", "retry_pending" -> vault.warning
+                                "partial", "blocked", "retry_pending" -> vault.warning
                                 else -> vault.danger
                             }
                             Row(

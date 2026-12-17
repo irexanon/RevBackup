@@ -4,13 +4,19 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import com.revbackup.core.api.EngineEnvironment
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.BufferedInputStream
@@ -38,16 +44,44 @@ class LocalPackageInstaller(private val env: EngineEnvironment) {
         }
     }
 
+    fun isPackageInstalled(packageName: String, expectedVersionCode: Long = -1L): Boolean {
+        return runCatching {
+            val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo(packageName, 0)
+            }
+            val vc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                pi.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                pi.versionCode.toLong()
+            }
+            expectedVersionCode <= 0L || vc == expectedVersionCode
+        }.getOrDefault(false)
+    }
+
+    private suspend fun awaitVerifiedInstall(packageName: String, expectedVersionCode: Long): Boolean {
+        repeat(6) { attempt ->
+            if (isPackageInstalled(packageName, expectedVersionCode)) return true
+            if (attempt < 5) delay(250L)
+        }
+        return false
+    }
+
     /**
      * Stages and commits base + split APK files via Android's standard PackageInstaller session.
-     * Awaits the OS install prompt / completion status cleanly without requiring root.
+     * Subscribes to [InstallResultBus] before committing, correlates events by [sessionId],
+     * verifies completion via [PackageManager], and fails cleanly on timeout or unverified install.
      */
     suspend fun installApks(
         packageName: String,
         apkFiles: List<File>,
-        onProgress: (percent: Int, phase: String, item: String) -> Unit = { _, _, _ -> }
+        onProgress: (percent: Int, phase: String, item: String) -> Unit = { _, _, _ -> },
+        expectedVersionCode: Long = -1L
     ): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
+        val res = runCatching {
             val validApks = apkFiles.filter { it.exists() && it.isFile && it.name.endsWith(".apk", ignoreCase = true) }
             if (validApks.isEmpty()) error("ERR_NO_APK: No APK files found inside backup archive")
 
@@ -56,6 +90,7 @@ class LocalPackageInstaller(private val env: EngineEnvironment) {
                 error("ERR_INSTALL_PERMISSION: Enable 'Install unknown apps' for RevBackup, then tap Restore again.")
             }
 
+            val wasAlreadyAtExpectedVersion = isPackageInstalled(packageName, expectedVersionCode)
             val installer = context.packageManager.packageInstaller
             val totalSize = validApks.sumOf { it.length() }.coerceAtLeast(1L)
             val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
@@ -68,6 +103,7 @@ class LocalPackageInstaller(private val env: EngineEnvironment) {
 
             val sessionId = installer.createSession(params)
             val session = installer.openSession(sessionId)
+            var committed = false
             try {
                 var writtenBytes = 0L
                 val buf = ByteArray(64 * 1024)
@@ -90,6 +126,8 @@ class LocalPackageInstaller(private val env: EngineEnvironment) {
                 val callbackIntent = (if (receiverCls != null) Intent(context, receiverCls) else Intent().setPackage(context.packageName)).apply {
                     action = "${env.installResultActionPrefix}.$sessionId"
                     putExtra(PackageInstaller.EXTRA_PACKAGE_NAME, packageName)
+                    putExtra(PackageInstaller.EXTRA_SESSION_ID, sessionId)
+                    putExtra("rev_session_id", sessionId)
                 }
                 val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
@@ -98,37 +136,65 @@ class LocalPackageInstaller(private val env: EngineEnvironment) {
                 }
                 val pendingIntent = PendingIntent.getBroadcast(context, sessionId, callbackIntent, flags)
 
-                onProgress(90, "awaiting-install", packageName)
-                session.commit(pendingIntent.intentSender)
+                coroutineScope {
+                    val sessionEvents = Channel<InstallSessionEvent>(Channel.UNLIMITED)
+                    val collectorJob = launch(start = CoroutineStart.UNDISPATCHED) {
+                        InstallResultBus.events
+                            .filter { ev ->
+                                ev.sessionId == sessionId || (ev.sessionId == -1 && ev.packageName == packageName)
+                            }
+                            .collect { ev -> sessionEvents.trySend(ev) }
+                    }
+                    try {
+                        onProgress(90, "awaiting-install", packageName)
+                        session.commit(pendingIntent.intentSender)
+                        committed = true
+                        runCatching { session.close() }
 
-                val firstEvent = withTimeoutOrNull(5000L) {
-                    InstallResultBus.events.filter { it.packageName == packageName || it.packageName.isBlank() }.first()
-                }
-                if (firstEvent != null && firstEvent.isPendingUserAction) {
-                    val finalEvent = withTimeoutOrNull(60_000L) {
-                        InstallResultBus.events.filter {
-                            !it.isPendingUserAction && (it.packageName == packageName || it.packageName.isBlank())
-                        }.first()
-                    }
-                    if (finalEvent == null) {
-                        return@runCatching "Installer prompt opened for $packageName."
-                    }
-                    if (finalEvent.status == PackageInstaller.STATUS_SUCCESS) {
-                        return@runCatching "Restored & installed $packageName (${validApks.size} APK file(s))."
-                    }
-                    error("ERR_INSTALL: ${finalEvent.message}")
-                } else if (firstEvent != null) {
-                    if (firstEvent.status == PackageInstaller.STATUS_SUCCESS) {
-                        return@runCatching "Restored & installed $packageName (${validApks.size} APK file(s))."
-                    }
-                    error("ERR_INSTALL: ${firstEvent.message}")
-                }
+                        val firstEvent = withTimeoutOrNull(15_000L) {
+                            sessionEvents.receive()
+                        }
+                        val terminalEvent = if (firstEvent != null && firstEvent.isPendingUserAction) {
+                            withTimeoutOrNull(90_000L) {
+                                var ev = sessionEvents.receive()
+                                while (ev.isPendingUserAction) {
+                                    ev = sessionEvents.receive()
+                                }
+                                ev
+                            }
+                        } else {
+                            firstEvent
+                        }
 
-                "Submitted install session for $packageName (${validApks.size} APK file(s))."
+                        if (terminalEvent != null) {
+                            if (terminalEvent.status != PackageInstaller.STATUS_SUCCESS) {
+                                error("ERR_INSTALL: ${terminalEvent.message}")
+                            }
+                            if (!awaitVerifiedInstall(packageName, expectedVersionCode)) {
+                                error("ERR_INSTALL_UNVERIFIED: Installer reported success for $packageName, but package could not be verified via PackageManager.")
+                            }
+                            return@coroutineScope "Restored & installed $packageName (${validApks.size} APK file(s))."
+                        }
+
+                        if (!wasAlreadyAtExpectedVersion && isPackageInstalled(packageName, expectedVersionCode)) {
+                            return@coroutineScope "Restored & installed $packageName (${validApks.size} APK file(s))."
+                        }
+                        error("ERR_INSTALL_TIMEOUT: Installation of $packageName timed out or was not confirmed.")
+                    } finally {
+                        collectorJob.cancel()
+                        sessionEvents.close()
+                    }
+                }
             } catch (t: Throwable) {
-                runCatching { session.abandon() }
+                if (!committed) {
+                    runCatching { session.abandon() }
+                } else {
+                    runCatching { session.close() }
+                }
                 throw t
             }
         }
+        res.onFailure { if (it is CancellationException) throw it }
+        res
     }
 }

@@ -238,6 +238,12 @@ class RevShizukuService : IRevDaemon.Stub {
     override fun setNotificationBubblePreference(packageName: String, userId: Int, bubblePref: Int): Boolean =
         delegate.setNotificationBubblePreference(packageName, userId, bubblePref)
 
+    override fun grantPermission(packageName: String, permission: String): Int =
+        delegate.grantPermission(packageName, permission)
+
+    override fun revokePermission(packageName: String, permission: String): Int =
+        delegate.revokePermission(packageName, permission)
+
     @Suppress("unused")
     fun destroy() {}
 }

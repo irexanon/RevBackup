@@ -1796,11 +1796,12 @@ fun AppsScreen(
                     shape = CircleShape,
                     onClick = {
                         showBatchRestoreDialog = false
-                        val ssaidList = if (!isRooted || !includeSsaid || ssaidAllSelected) emptyList() else ssaidPackages.toList()
+                        val effectiveIncludeSsaid = isRooted && includeSsaid && (ssaidAllSelected || ssaidPackages.isNotEmpty())
+                        val ssaidList = if (!effectiveIncludeSsaid || ssaidAllSelected) emptyList() else ssaidPackages.toList()
                         onStartBatchRestore(
                             passphrase,
                             isRooted && spoofPlayStore,
-                            isRooted && includeSsaid,
+                            effectiveIncludeSsaid,
                             ssaidList,
                             isRooted && includeNetpolicy,
                             isRooted && dataOnly

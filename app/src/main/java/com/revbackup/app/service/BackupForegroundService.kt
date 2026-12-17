@@ -318,7 +318,13 @@ class BackupForegroundService : Service() {
                     } else if (progress.done && !progress.ok && progress.errorMessage.isNotBlank()) {
                         append(progress.errorMessage)
                     } else if (progress.done) {
-                        append(if (progress.ok) "Completed" else "Stopped")
+                        append(
+                            when (progress.runStatus) {
+                                com.revbackup.core.model.OperationRunStatus.COMPLETED_WITH_ISSUES -> "Completed with issues"
+                                com.revbackup.core.model.OperationRunStatus.CANCELLED -> "Cancelled"
+                                else -> if (progress.ok) "Completed" else "Stopped"
+                            }
+                        )
                     } else {
                         append(progress.phase.replaceFirstChar { it.uppercase() })
                         if (progress.of > 0) append(" (${progress.n}/${progress.of})")

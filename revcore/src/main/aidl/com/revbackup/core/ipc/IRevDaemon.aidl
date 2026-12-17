@@ -196,4 +196,6 @@ interface IRevDaemon {
     boolean setAppLocales(String packageName, int userId, String localesCsv);
     String getNotificationChannelState(String packageName, int userId);
     boolean setNotificationBubblePreference(String packageName, int userId, int bubblePref);
+    int grantPermission(String packageName, String permission);
+    int revokePermission(String packageName, String permission);
 }

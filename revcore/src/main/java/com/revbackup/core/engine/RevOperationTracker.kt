@@ -184,6 +184,8 @@ internal class RevOperationTracker(
                 done = true,
                 ok = false,
                 phase = "cancelled",
+                runStatus = com.revbackup.core.model.OperationRunStatus.CANCELLED,
+                errorCode = "ERR_CANCELLED",
                 errorMessage = "Cancelled by user"
             )
         )

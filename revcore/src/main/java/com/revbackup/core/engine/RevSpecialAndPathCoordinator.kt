@@ -20,7 +20,10 @@ import com.revbackup.core.store.UnifiedFolderMeta
 import com.revbackup.core.store.UnifiedManifest
 import com.revbackup.core.store.UnifiedManifestCodec
 import com.revbackup.core.system.RevSystemManager
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
@@ -45,6 +48,44 @@ internal class RevSpecialAndPathCoordinator(
     private suspend fun resolveActiveDaemonBackend(): RevDaemonClient.Backend? =
         PrivilegeManager.resolveDaemonBackend(env.appContext)
 
+    private fun launchTrackedOp(
+        opid: String,
+        title: String,
+        opType: String,
+        auditOp: String,
+        auditTarget: String,
+        block: suspend kotlinx.coroutines.CoroutineScope.() -> Unit
+    ) {
+        val job = tracker.scope.launch {
+            try {
+                block()
+            } catch (ce: CancellationException) {
+                withContext(NonCancellable) {
+                    val existing = tracker.activeOps.value.firstOrNull { it.opid == opid }
+                    tracker.upsertOp(
+                        (existing ?: OperationProgress(opid = opid, title = title, type = opType)).copy(
+                            phase = "cancelled",
+                            done = true,
+                            ok = false,
+                            runStatus = OperationRunStatus.CANCELLED,
+                            errorCode = "ERR_CANCELLED",
+                            errorMessage = "Cancelled by user",
+                            summaryDetail = "Cancelled"
+                        )
+                    )
+                    store.appendAudit(auditOp, auditTarget, "CANCELLED", "Cancelled by user", "ERR_CANCELLED")
+                }
+                throw ce
+            } finally {
+                withContext(NonCancellable) {
+                    tracker.runningJobs.remove(opid)
+                    tracker.notifyForegroundStopIfIdle()
+                }
+            }
+        }
+        tracker.runningJobs[opid] = job
+    }
+
     fun startSpecialBackup(
         categories: List<String>,
         password: String,
@@ -56,7 +97,7 @@ internal class RevSpecialAndPathCoordinator(
         val title = "Phone Data Backup"
         tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "special-backup", percent = 10, phase = "exporting"))
         tracker.notifyForegroundStart(title)
-        val job = tracker.scope.launch {
+        launchTrackedOp(opid, title, "special-backup", "special-backup", categories.joinToString(",")) {
             val prefs = env.readHostPrefs()
             val wantsEncrypt = (categories.contains("messages") && prefs.messagesEncrypt) ||
                 (categories.contains("call_logs") && prefs.callLogsEncrypt)
@@ -76,34 +117,54 @@ internal class RevSpecialAndPathCoordinator(
                 tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "special-backup", percent = pct, phase = phase, item = item))
             }
             res.onSuccess { rec ->
-                if (categories.contains("messages") && prefs.messagesMaxBackups > 0) {
+                if (rec.runStatus == OperationRunStatus.SUCCESS && categories.contains("messages") && prefs.messagesMaxBackups > 0) {
                     runCatching {
                         val existing = store.unifiedStore.listPhoneDataBackups()
                             .filter { it.categories.any { c -> c == "messages" || c == "rcs" } }
                             .sortedByDescending { it.createdAt }
-                        existing.drop(prefs.messagesMaxBackups).forEach { oldRec ->
-                            store.unifiedStore.deleteBackup(oldRec.ref)
+                        val fullExisting = existing.filter { it.runStatus == OperationRunStatus.SUCCESS }
+                        val keepRefs = fullExisting.take(prefs.messagesMaxBackups).map { it.ref }.toSet()
+                        val newestFull = fullExisting.firstOrNull()?.ref
+                        if (fullExisting.size > prefs.messagesMaxBackups) {
+                            existing.forEach { oldRec ->
+                                val mf = store.unifiedStore.inspectBackup(oldRec.ref)
+                                if (oldRec.ref != newestFull && oldRec.ref !in keepRefs && mf?.locked != true && mf?.pinned != true) {
+                                    store.unifiedStore.deleteBackup(oldRec.ref)
+                                }
+                            }
                         }
                     }
                 }
-                if (categories.contains("call_logs") && prefs.callLogsMaxBackups > 0) {
+                if (rec.runStatus == OperationRunStatus.SUCCESS && categories.contains("call_logs") && prefs.callLogsMaxBackups > 0) {
                     runCatching {
                         val existing = store.unifiedStore.listPhoneDataBackups()
                             .filter { it.categories.any { c -> c == "call_logs" } }
                             .sortedByDescending { it.createdAt }
-                        existing.drop(prefs.callLogsMaxBackups).forEach { oldRec ->
-                            store.unifiedStore.deleteBackup(oldRec.ref)
+                        val fullExisting = existing.filter { it.runStatus == OperationRunStatus.SUCCESS }
+                        val keepRefs = fullExisting.take(prefs.callLogsMaxBackups).map { it.ref }.toSet()
+                        val newestFull = fullExisting.firstOrNull()?.ref
+                        if (fullExisting.size > prefs.callLogsMaxBackups) {
+                            existing.forEach { oldRec ->
+                                val mf = store.unifiedStore.inspectBackup(oldRec.ref)
+                                if (oldRec.ref != newestFull && oldRec.ref !in keepRefs && mf?.locked != true && mf?.pinned != true) {
+                                    store.unifiedStore.deleteBackup(oldRec.ref)
+                                }
+                            }
                         }
                     }
                 }
                 val uploadTarget = cloudCoordinator.resolveUploadDestination(destId, prefs.autoCloudUpload, prefs.autoCloudWifiOnly)
                 var cloudNote = ""
-                if (uploadTarget != null) {
+                if (uploadTarget != null && rec.runStatus != OperationRunStatus.FAILED) {
                     tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "special-backup", percent = 92, phase = "uploading", item = uploadTarget.first.name))
                     val upRes = cloudCoordinator.uploadDirToDestination(uploadTarget.first, uploadTarget.second, "_special", File(rec.ref))
                     if (upRes.isSuccess) cloudNote = " & synced to ${uploadTarget.first.name}"
                 }
-                val finalPhase = if (rec.runStatus == OperationRunStatus.COMPLETED_WITH_ISSUES) "completed_with_issues" else "verified"
+                val finalPhase = when (rec.runStatus) {
+                    OperationRunStatus.FAILED -> "failed"
+                    OperationRunStatus.COMPLETED_WITH_ISSUES -> "completed_with_issues"
+                    else -> "verified"
+                }
                 tracker.upsertOp(
                     OperationProgress(
                         opid = opid, title = title, type = "special-backup", percent = 100,
@@ -122,6 +183,7 @@ internal class RevSpecialAndPathCoordinator(
                 )
                 onRefreshVault()
             }.onFailure { err ->
+                if (err is CancellationException) throw err
                 val friendly = FriendlyErrorTranslator.humanize("ERR_SPECIAL_BACKUP", err.message.orEmpty())
                 store.appendAudit("special-backup", categories.joinToString(","), "FAILED", friendly, "ERR_SPECIAL_BACKUP")
                 tracker.upsertOp(
@@ -135,10 +197,7 @@ internal class RevSpecialAndPathCoordinator(
                 )
                 tracker.emitMessage(friendly)
             }
-            tracker.runningJobs.remove(opid)
-            tracker.notifyForegroundStopIfIdle()
         }
-        tracker.runningJobs[opid] = job
         return opid
     }
 
@@ -147,7 +206,7 @@ internal class RevSpecialAndPathCoordinator(
         val title = "Phone Data Restore"
         tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "special-restore", percent = 10, phase = "restoring"))
         tracker.notifyForegroundStart(title)
-        val job = tracker.scope.launch {
+        launchTrackedOp(opid, title, "special-restore", "special-restore", categories.joinToString(",")) {
             val res = phoneDataEngine.restoreSpecialWithOutcomes(
                 ref = ref, categories = categories, passphrase = password.ifBlank { store.readGlobalPassphrase() },
                 onProgress = { pct, phase, item ->
@@ -156,7 +215,11 @@ internal class RevSpecialAndPathCoordinator(
                 systemManager = systemManager, isRooted = isRooted
             )
             res.onSuccess { outcome ->
-                val finalPhase = if (outcome.runStatus == OperationRunStatus.COMPLETED_WITH_ISSUES) "completed_with_issues" else "restored"
+                val finalPhase = when (outcome.runStatus) {
+                    OperationRunStatus.FAILED -> "failed"
+                    OperationRunStatus.COMPLETED_WITH_ISSUES -> "completed_with_issues"
+                    else -> "restored"
+                }
                 tracker.upsertOp(
                     OperationProgress(
                         opid = opid, title = title, type = "special-restore", percent = 100,
@@ -169,6 +232,7 @@ internal class RevSpecialAndPathCoordinator(
                 )
                 tracker.emitMessage(outcome.summary)
             }.onFailure { err ->
+                if (err is CancellationException) throw err
                 val friendly = FriendlyErrorTranslator.humanize("ERR_SPECIAL_RESTORE", err.message.orEmpty())
                 store.appendAudit("special-restore", categories.joinToString(","), "FAILED", friendly, "ERR_SPECIAL_RESTORE")
                 tracker.upsertOp(
@@ -182,10 +246,7 @@ internal class RevSpecialAndPathCoordinator(
                 )
                 tracker.emitMessage(friendly)
             }
-            tracker.runningJobs.remove(opid)
-            tracker.notifyForegroundStopIfIdle()
         }
-        tracker.runningJobs[opid] = job
         return opid
     }
 
@@ -202,7 +263,7 @@ internal class RevSpecialAndPathCoordinator(
         val title = "Folder Backup: $displayName"
         tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-backup", percent = 10, phase = "scanning"))
         tracker.notifyForegroundStart(title)
-        val job = tracker.scope.launch {
+        launchTrackedOp(opid, title, "path-backup", "path-backup", sourcePath) {
             val startMs = System.currentTimeMillis()
             val prefs = env.readHostPrefs()
             val effectivePass = password.ifBlank { if (prefs.foldersEncrypt) store.readGlobalPassphrase() else "" }
@@ -586,6 +647,7 @@ internal class RevSpecialAndPathCoordinator(
                 tracker.emitMessage("Backed up $displayName$cloudNote")
                 onRefreshVault()
             }.onFailure { err ->
+                if (err is CancellationException) throw err
                 val friendly = FriendlyErrorTranslator.humanize("ERR_PATH_BACKUP", err.message.orEmpty())
                 store.appendAudit("path-backup", sourcePath, "FAILED", friendly, "ERR_PATH_BACKUP")
                 tracker.upsertOp(
@@ -599,10 +661,7 @@ internal class RevSpecialAndPathCoordinator(
                 )
                 tracker.emitMessage(friendly)
             }
-            tracker.runningJobs.remove(opid)
-            tracker.notifyForegroundStopIfIdle()
         }
-        tracker.runningJobs[opid] = job
         return opid
     }
 
@@ -611,7 +670,7 @@ internal class RevSpecialAndPathCoordinator(
         val title = "Folder Restore"
         tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-restore", percent = 10))
         tracker.notifyForegroundStart(title)
-        val job = tracker.scope.launch {
+        launchTrackedOp(opid, title, "path-restore", "path-restore", customTargetPath.ifBlank { ref }) {
             val startMs = System.currentTimeMillis()
             val candidatePass = password.ifBlank { store.readGlobalPassphrase() }
             val unifiedMf = store.unifiedStore.inspectBackup(ref, candidatePass)
@@ -710,6 +769,7 @@ internal class RevSpecialAndPathCoordinator(
                 )
                 tracker.emitMessage(msg)
             }.onFailure { err ->
+                if (err is CancellationException) throw err
                 val friendly = FriendlyErrorTranslator.humanize("ERR_PATH_RESTORE", err.message.orEmpty())
                 store.appendAudit("path-restore", srcPath.ifBlank { ref }, "FAILED", friendly, "ERR_PATH_RESTORE")
                 tracker.upsertOp(
@@ -723,10 +783,7 @@ internal class RevSpecialAndPathCoordinator(
                 )
                 tracker.emitMessage(friendly)
             }
-            tracker.runningJobs.remove(opid)
-            tracker.notifyForegroundStopIfIdle()
         }
-        tracker.runningJobs[opid] = job
         return opid
     }
 
@@ -735,7 +792,7 @@ internal class RevSpecialAndPathCoordinator(
         val title = "Folder Backup"
         tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-backup", percent = 8, phase = "scanning"))
         tracker.notifyForegroundStart(title)
-        val job = tracker.scope.launch {
+        launchTrackedOp(opid, title, "path-backup", "saf-backup", treeUri.toString()) {
             val prefs = env.readHostPrefs()
             val effectivePass = password.ifBlank { if (prefs.foldersEncrypt) store.readGlobalPassphrase() else "" }
             val res = phoneDataEngine.backupSafFolderTree(treeUri, effectivePass, prefs.foldersIncludeHidden, prefs.foldersSkipCache) { pct, phase, item ->
@@ -749,17 +806,15 @@ internal class RevSpecialAndPathCoordinator(
                     val upRes = cloudCoordinator.uploadDirToDestination(uploadTarget.first, uploadTarget.second, "_paths", File(rec.ref))
                     if (upRes.isSuccess) cloudNote = " & synced to ${uploadTarget.first.name}"
                 }
-                tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-backup", percent = 100, phase = "verified", done = true, ok = true, summaryDetail = "${rec.sourcePath}$cloudNote"))
+                tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-backup", percent = 100, phase = "verified", done = true, ok = true, runStatus = OperationRunStatus.SUCCESS, summaryDetail = "${rec.sourcePath}$cloudNote"))
                 tracker.emitMessage("Backed up ${rec.sourcePath}$cloudNote")
                 onRefreshVault()
             }.onFailure { err ->
-                tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-backup", percent = 100, phase = "failed", done = true, ok = false, errorMessage = err.message.orEmpty()))
+                if (err is CancellationException) throw err
+                tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-backup", percent = 100, phase = "failed", done = true, ok = false, runStatus = OperationRunStatus.FAILED, errorMessage = err.message.orEmpty()))
                 tracker.emitMessage(err.message ?: "Folder backup failed")
             }
-            tracker.runningJobs.remove(opid)
-            tracker.notifyForegroundStopIfIdle()
         }
-        tracker.runningJobs[opid] = job
         return opid
     }
 
@@ -768,22 +823,20 @@ internal class RevSpecialAndPathCoordinator(
         val title = "Folder Restore (SAF)"
         tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-restore", percent = 10))
         tracker.notifyForegroundStart(title)
-        val job = tracker.scope.launch {
+        launchTrackedOp(opid, title, "path-restore", "saf-restore", ref) {
             val effectivePass = password.ifBlank { store.readGlobalPassphrase() }
             val res = phoneDataEngine.restoreSafFolderTree(ref, targetTreeUri, effectivePass) { pct, phase, item ->
                 tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-restore", percent = pct, phase = phase, item = item))
             }
             res.onSuccess { msg ->
-                tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-restore", percent = 100, phase = "restored", done = true, ok = true, summaryDetail = msg))
+                tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-restore", percent = 100, phase = "restored", done = true, ok = true, runStatus = OperationRunStatus.SUCCESS, summaryDetail = msg))
                 tracker.emitMessage(msg)
             }.onFailure { err ->
-                tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-restore", percent = 100, phase = "failed", done = true, ok = false, errorMessage = err.message.orEmpty()))
+                if (err is CancellationException) throw err
+                tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-restore", percent = 100, phase = "failed", done = true, ok = false, runStatus = OperationRunStatus.FAILED, errorMessage = err.message.orEmpty()))
                 tracker.emitMessage(err.message ?: "SAF folder restore failed")
             }
-            tracker.runningJobs.remove(opid)
-            tracker.notifyForegroundStopIfIdle()
         }
-        tracker.runningJobs[opid] = job
         return opid
     }
 
@@ -796,22 +849,20 @@ internal class RevSpecialAndPathCoordinator(
         val title = "/data/adb Backup (${paths.size} paths)"
         tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "adb-backup", percent = 10, phase = "archiving"))
         tracker.notifyForegroundStart(title)
-        val job = tracker.scope.launch {
+        launchTrackedOp(opid, title, "adb-backup", "adb-backup", "/data/adb") {
             val res = systemManager.backupAdbPaths(paths, encrypt, password) { pct, phase, item ->
                 tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "adb-backup", percent = pct, phase = phase, item = item))
             }
             res.onSuccess { rec ->
-                tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "adb-backup", percent = 100, phase = "verified", done = true, ok = true, summaryDetail = "Saved ${rec.paths.size} paths (${RevVaultStore.formatBytes(rec.sizeBytes)})"))
+                tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "adb-backup", percent = 100, phase = "verified", done = true, ok = true, runStatus = OperationRunStatus.SUCCESS, summaryDetail = "Saved ${rec.paths.size} paths (${RevVaultStore.formatBytes(rec.sizeBytes)})"))
                 tracker.emitMessage("Backed up ${rec.paths.size} /data/adb paths")
                 onRefreshVault()
             }.onFailure { err ->
-                tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "adb-backup", percent = 100, phase = "failed", done = true, ok = false, errorMessage = err.message.orEmpty()))
+                if (err is CancellationException) throw err
+                tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "adb-backup", percent = 100, phase = "failed", done = true, ok = false, runStatus = OperationRunStatus.FAILED, errorMessage = err.message.orEmpty()))
                 tracker.emitMessage(err.message ?: "/data/adb backup failed")
             }
-            tracker.runningJobs.remove(opid)
-            tracker.notifyForegroundStopIfIdle()
         }
-        tracker.runningJobs[opid] = job
         return opid
     }
 
@@ -824,21 +875,19 @@ internal class RevSpecialAndPathCoordinator(
         val title = "/data/adb Restore"
         tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "adb-restore", percent = 15, phase = "restoring"))
         tracker.notifyForegroundStart(title)
-        val job = tracker.scope.launch {
+        launchTrackedOp(opid, title, "adb-restore", "adb-restore", ref) {
             val res = systemManager.restoreAdbPaths(ref, paths, password) { pct, phase, item ->
                 tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "adb-restore", percent = pct, phase = phase, item = item))
             }
             res.onSuccess { msg ->
-                tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "adb-restore", percent = 100, phase = "restored", done = true, ok = true, summaryDetail = msg))
+                tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "adb-restore", percent = 100, phase = "restored", done = true, ok = true, runStatus = OperationRunStatus.SUCCESS, summaryDetail = msg))
                 tracker.emitMessage(msg)
             }.onFailure { err ->
-                tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "adb-restore", percent = 100, phase = "failed", done = true, ok = false, errorMessage = err.message.orEmpty()))
+                if (err is CancellationException) throw err
+                tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "adb-restore", percent = 100, phase = "failed", done = true, ok = false, runStatus = OperationRunStatus.FAILED, errorMessage = err.message.orEmpty()))
                 tracker.emitMessage(err.message ?: "/data/adb restore failed")
             }
-            tracker.runningJobs.remove(opid)
-            tracker.notifyForegroundStopIfIdle()
         }
-        tracker.runningJobs[opid] = job
         return opid
     }
 }

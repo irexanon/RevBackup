@@ -72,7 +72,50 @@ class UnifiedBackupStore(val vault: RevVaultStore) {
             n++
         }
         candidate.mkdirs()
+        runCatching { File(candidate, PENDING_MARKER_FILE).writeText(System.currentTimeMillis().toString()) }
         return candidate
+    }
+
+    fun isPendingBackupDir(dir: File): Boolean =
+        File(dir, PENDING_MARKER_FILE).exists()
+
+    /**
+     * Sweeps and removes incomplete backup directories left behind by an interrupted two-phase commit
+     * or process death.
+     */
+    suspend fun cleanupIncompleteBackups(): Int = withContext(Dispatchers.IO) {
+        var cleaned = 0
+        suspend fun sweepDir(dir: File) {
+            if (!dir.isDirectory) return
+            if (isPendingBackupDir(dir)) {
+                val ref = dir.absolutePath
+                if (runCatching { dir.deleteRecursively() }.getOrDefault(false)) {
+                    cleaned++
+                    runCatching { vault.indexRepository.deleteUnifiedByRef(ref) }
+                }
+            }
+        }
+        for (root in vault.allBackupRoots()) {
+            if (!root.isDirectory) continue
+            for (pkgDir in File(root, BackupKind.APP.rootSubdir).listFiles()?.filter { it.isDirectory }.orEmpty()) {
+                for (child in pkgDir.listFiles().orEmpty()) sweepDir(child)
+            }
+            for (scopeDir in File(root, BackupKind.PHONE_DATA.rootSubdir).listFiles()?.filter { it.isDirectory }.orEmpty()) {
+                sweepDir(scopeDir)
+                for (child in scopeDir.listFiles().orEmpty()) sweepDir(child)
+            }
+            for (folderDir in File(root, BackupKind.FOLDER.rootSubdir).listFiles()?.filter { it.isDirectory }.orEmpty()) {
+                sweepDir(folderDir)
+                for (child in folderDir.listFiles().orEmpty()) sweepDir(child)
+            }
+            for (adbDir in File(root, BackupKind.ADB.rootSubdir).listFiles().orEmpty()) {
+                sweepDir(adbDir)
+            }
+        }
+        if (cleaned > 0) {
+            vault.appendAudit("cleanup-incomplete", "vault", "ok", "Removed $cleaned incomplete backup(s)", "ERR_NONE")
+        }
+        cleaned
     }
 
     /**
@@ -83,12 +126,15 @@ class UnifiedBackupStore(val vault: RevVaultStore) {
      *   or returns a FAILED manifest without polluting the backup catalog.
      * - If at least one usable part succeeded (e.g., APK-only backup when DATA failed), keeps the
      *   backup with `runStatus = RunStatus.COMPLETED_WITH_ISSUES` so the user never loses what succeeded.
+     * - When [finalizeCommit] is false, keeps the `.pending_backup` marker in place and skips indexing
+     *   so an interrupted multi-step backup never looks complete.
      */
     suspend fun commitBackup(
         dir: File,
         manifest: UnifiedManifest,
         passphrase: String = "",
-        extraRawFields: JSONObject? = null
+        extraRawFields: JSONObject? = null,
+        finalizeCommit: Boolean = true
     ): UnifiedManifest = withContext(Dispatchers.IO) {
         val usableSuccess = manifest.parts.any { it.status == PartStatus.SUCCESS }
         if (!usableSuccess) {
@@ -96,12 +142,13 @@ class UnifiedBackupStore(val vault: RevVaultStore) {
             return@withContext manifest.copy(runStatus = RunStatus.FAILED)
         }
 
-        val hasFailure = manifest.parts.any { it.status == PartStatus.FAILED }
-        val finalStatus = if (hasFailure) RunStatus.COMPLETED_WITH_ISSUES else RunStatus.SUCCESS
+        val hasIssue = manifest.parts.any { it.hasIssue }
+        val finalStatus = if (hasIssue) RunStatus.COMPLETED_WITH_ISSUES else RunStatus.SUCCESS
         val dirSize = vault.calculateDirectorySize(dir).coerceAtLeast(manifest.sizeBytes)
         val finalManifest = manifest.copy(
             ref = dir.absolutePath,
             backupId = manifest.backupId.ifBlank { dir.name },
+            verified = if (finalizeCommit) manifest.verified else false,
             sizeBytes = dirSize,
             runStatus = finalStatus
         )
@@ -116,7 +163,7 @@ class UnifiedBackupStore(val vault: RevVaultStore) {
         }
 
         val mf = File(dir, "manifest.json")
-        if (finalManifest.encrypted && passphrase.isNotBlank() && finalManifest.kind == BackupKind.APP) {
+        if (finalizeCommit && finalManifest.encrypted && passphrase.isNotBlank() && finalManifest.kind == BackupKind.APP) {
             val publicJson = RevSealedMetadata.sealManifest(dir, json, passphrase)
             writeAtomicText(mf, publicJson.toString(2))
         } else {
@@ -129,6 +176,15 @@ class UnifiedBackupStore(val vault: RevVaultStore) {
         if (finalManifest.pinned) {
             runCatching { File(dir, ".pinned").writeText("pinned\n") }
         }
+
+        if (!finalizeCommit) {
+            if (!isPendingBackupDir(dir)) {
+                runCatching { File(dir, PENDING_MARKER_FILE).writeText(System.currentTimeMillis().toString()) }
+            }
+            return@withContext finalManifest
+        }
+
+        runCatching { File(dir, PENDING_MARKER_FILE).delete() }
 
         indexMutex.withLock {
             runCatching { vault.indexRepository.upsertUnifiedBackup(finalManifest) }
@@ -154,9 +210,14 @@ class UnifiedBackupStore(val vault: RevVaultStore) {
         finalManifest
     }
 
-    suspend fun inspectBackup(ref: String, passphrase: String = ""): UnifiedManifest? = withContext(Dispatchers.IO) {
+    suspend fun inspectBackup(
+        ref: String,
+        passphrase: String = "",
+        includePending: Boolean = false
+    ): UnifiedManifest? = withContext(Dispatchers.IO) {
         val dir = File(ref)
         if (!dir.exists() || !dir.isDirectory) return@withContext null
+        if (!includePending && isPendingBackupDir(dir)) return@withContext null
         UnifiedManifestCodec.fromDirectory(dir, passphrase = passphrase)
     }
 
@@ -333,18 +394,41 @@ class UnifiedBackupStore(val vault: RevVaultStore) {
         nowMs: Long = System.currentTimeMillis()
     ): Int = withContext(Dispatchers.IO) {
         val all = listBackups(kind, scopeId, refreshIndex = false)
+            .filter { !isPendingBackupDir(File(it.ref)) }
             .sortedByDescending { it.createdAtMs }
         val candidates = all.filter { !it.locked && !it.pinned }
+        val fullSuccess = candidates.filter { it.runStatus == RunStatus.SUCCESS }
         val toDelete = when (strategy) {
-            is BackupRetentionStrategy.Single -> candidates.drop(1)
+            is BackupRetentionStrategy.Single -> {
+                val keptRefs = buildSet {
+                    fullSuccess.firstOrNull()?.let { add(it.ref) }
+                    candidates.firstOrNull()?.let { if (isEmpty()) add(it.ref) }
+                }
+                candidates.filter { it.ref !in keptRefs }
+            }
             is BackupRetentionStrategy.Conditional -> {
                 val keep = strategy.maxNumOfBackups.coerceAtLeast(1)
-                candidates.drop(keep)
+                val keptRefs = if (fullSuccess.isNotEmpty()) {
+                    val keptSuccess = fullSuccess.take(keep)
+                    val oldestKeptSuccessMs = keptSuccess.last().createdAtMs
+                    buildSet {
+                        keptSuccess.forEach { add(it.ref) }
+                        // Also keep any newer partial backup without letting it evict kept full SUCCESS backups
+                        candidates.filter { it.createdAtMs > oldestKeptSuccessMs }.forEach { add(it.ref) }
+                    }
+                } else {
+                    candidates.take(keep).map { it.ref }.toSet()
+                }
+                candidates.filter { it.ref !in keptRefs }
             }
             is BackupRetentionStrategy.Dated -> {
                 val cutoffMs = nowMs - (strategy.maxAgeDays.coerceAtLeast(1) * 86_400_000L)
-                // Always keep the newest backup even if older than cutoff
-                candidates.drop(1).filter { it.createdAtMs in 1 until cutoffMs }
+                // Always keep the newest backup AND the newest full SUCCESS backup even if older than cutoff
+                val protectedRefs = setOfNotNull(
+                    candidates.firstOrNull()?.ref,
+                    fullSuccess.firstOrNull()?.ref
+                )
+                candidates.filter { it.ref !in protectedRefs && it.createdAtMs in 1 until cutoffMs }
             }
         }
         var removed = 0
@@ -363,6 +447,7 @@ class UnifiedBackupStore(val vault: RevVaultStore) {
 
         fun tryAdd(dir: File, hintedKind: BackupKind) {
             if (!dir.isDirectory) return
+            if (isPendingBackupDir(dir)) return
             val mfFile = File(dir, "manifest.json")
             if (!mfFile.exists()) return
             val canon = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
@@ -458,4 +543,8 @@ class UnifiedBackupStore(val vault: RevVaultStore) {
 
     private fun sanitizeScopeSegment(scopeId: String): String =
         scopeId.trim().replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "default" }
+
+    companion object {
+        const val PENDING_MARKER_FILE = ".pending_backup"
+    }
 }

@@ -13,6 +13,12 @@ class InstallResultReceiver : BroadcastReceiver() {
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
         val pkg = intent.getStringExtra(PackageInstaller.EXTRA_PACKAGE_NAME).orEmpty()
         val msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()
+        val sessionId = intent.getIntExtra(
+            "rev_session_id",
+            intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
+        ).let { id ->
+            if (id >= 0) id else intent.action?.substringAfterLast('.')?.toIntOrNull() ?: -1
+        }
 
         when (status) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
@@ -31,7 +37,8 @@ class InstallResultReceiver : BroadcastReceiver() {
                         packageName = pkg,
                         status = status,
                         message = "Confirm installation on screen",
-                        isPendingUserAction = true
+                        isPendingUserAction = true,
+                        sessionId = sessionId
                     )
                 )
             }
@@ -40,7 +47,8 @@ class InstallResultReceiver : BroadcastReceiver() {
                     InstallSessionEvent(
                         packageName = pkg,
                         status = status,
-                        message = "Installed $pkg successfully"
+                        message = "Installed $pkg successfully",
+                        sessionId = sessionId
                     )
                 )
             }
@@ -57,7 +65,8 @@ class InstallResultReceiver : BroadcastReceiver() {
                     InstallSessionEvent(
                         packageName = pkg,
                         status = status,
-                        message = friendly
+                        message = friendly,
+                        sessionId = sessionId
                     )
                 )
             }

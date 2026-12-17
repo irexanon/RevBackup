@@ -91,12 +91,20 @@ class RevSystemManager(
 
     suspend fun restoreNetpolicy(uid: Int, policy: JSONObject?): Boolean = withContext(Dispatchers.IO) {
         if (uid <= 0 || policy == null) return@withContext false
+        val restrictBg = policy.optBoolean(
+            "restrict_background",
+            policy.optBoolean("restrict_background_blacklist", false)
+        )
+        val whitelist = policy.optBoolean(
+            "whitelist",
+            policy.optBoolean("restrict_background_whitelist", false)
+        )
         RevDaemonClient.setNetpolicy(
             context,
             RevDaemonClient.Backend.ROOT,
             uid,
-            policy.optBoolean("restrict_background", false),
-            policy.optBoolean("whitelist", false)
+            restrictBg,
+            whitelist
         )
     }
 
@@ -187,10 +195,13 @@ class RevSystemManager(
         entriesToAdd: List<String>,
         backend: RevDaemonClient.Backend
     ): Boolean = withContext(Dispatchers.IO) {
-        if (entriesToAdd.isEmpty()) return@withContext false
-        val current = RevDaemonClient.getSystemSetting(context, backend, "secure", settingKey).optString("value", "")
+        if (entriesToAdd.isEmpty()) return@withContext true
+        val currentRes = RevDaemonClient.getSystemSetting(context, backend, "secure", settingKey)
+        if (!currentRes.optBoolean("ok", false)) return@withContext false
+        val current = currentRes.optString("value", "")
         val merged = mergeComponentEntries(current, entriesToAdd)
-        if (merged.isBlank() || merged == current) return@withContext false
+        if (merged.isBlank()) return@withContext false
+        if (merged == current) return@withContext true
         RevDaemonClient.putSystemSetting(context, backend, "secure", settingKey, merged)
     }
 
@@ -575,6 +586,7 @@ class RevSystemManager(
         localEngine.backupsRoot.walkTopDown()
             .filter { it.isFile && it.name.endsWith(".tmp") }
             .forEach { runCatching { it.delete() } }
+        runCatching { localEngine.unifiedStore.cleanupIncompleteBackups() }
         localEngine.pruneAuditLog(200)
     }
 

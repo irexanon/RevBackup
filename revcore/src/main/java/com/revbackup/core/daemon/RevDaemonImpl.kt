@@ -31,8 +31,10 @@ class RevDaemonImpl(
 ) : IRevDaemon.Stub() {
 
     private fun resolveBypassPath(rawPath: String): String {
-        val isDaemonRoot = Process.myUid() == 0 || modeLabel.equals("root", ignoreCase = true)
-        return RevPathResolver.resolvePrivilegedPath(rawPath, userId = 0, isRooted = isDaemonRoot)
+        val myUid = Process.myUid()
+        val isDaemonPrivileged = myUid == 0 || myUid == 2000 ||
+            modeLabel.equals("root", ignoreCase = true) || modeLabel.equals("shizuku", ignoreCase = true)
+        return RevPathResolver.resolvePrivilegedPath(rawPath, userId = 0, isRooted = isDaemonPrivileged)
     }
 
     private fun enforceCallerAuthorized() {
@@ -308,8 +310,18 @@ class RevDaemonImpl(
                 return errorJson("ERR_PATH_REJECTED", "Disallowed source data path")
             }
             val legacyAlt = if (resolvedCe.startsWith("/data/user/0/")) "/data/data/$packageName" else null
+            val isPrivateCe = resolvedCe.startsWith("/data/user/") || resolvedCe.startsWith("/data/data/")
             resolveExistingDir(resolvedCe, legacyAlt)?.let { ceDir ->
-                sources.add(RevArchiveEngine.TreeSource(ceDir, "ce", excludeCache, includeGlobs?.toList().orEmpty(), excludeGlobs?.toList().orEmpty()))
+                sources.add(
+                    RevArchiveEngine.TreeSource(
+                        rootDir = ceDir,
+                        archivePrefix = "ce",
+                        excludeCache = excludeCache,
+                        includeGlobs = includeGlobs?.toList().orEmpty(),
+                        excludeGlobs = excludeGlobs?.toList().orEmpty(),
+                        isAppData = isPrivateCe
+                    )
+                )
             }
         }
         if (sourceDeDataDir.isNotBlank()) {
@@ -317,7 +329,16 @@ class RevDaemonImpl(
                 return errorJson("ERR_PATH_REJECTED", "Disallowed source DE path")
             }
             resolveExistingDir(sourceDeDataDir)?.let { deDir ->
-                sources.add(RevArchiveEngine.TreeSource(deDir, "de", excludeCache, includeGlobs?.toList().orEmpty(), excludeGlobs?.toList().orEmpty()))
+                sources.add(
+                    RevArchiveEngine.TreeSource(
+                        rootDir = deDir,
+                        archivePrefix = "de",
+                        excludeCache = excludeCache,
+                        includeGlobs = includeGlobs?.toList().orEmpty(),
+                        excludeGlobs = excludeGlobs?.toList().orEmpty(),
+                        isAppData = true
+                    )
+                )
             }
         }
         if (sources.isEmpty()) {
@@ -389,12 +410,21 @@ class RevDaemonImpl(
                 return errorJson("ERR_PATH_REJECTED", "Disallowed target data path")
             }
             val isPrivateAppData = resolvedTarget.startsWith("/data/user/") || resolvedTarget.startsWith("/data/data/")
+            val existingStat = if (!isPrivateAppData) {
+                runCatching { android.system.Os.stat(resolvedTarget) }.getOrNull()
+            } else null
+            val effUid = if (targetUid > 0) targetUid else (existingStat?.st_uid ?: -1)
+            val effGid = if (!isPrivateAppData && existingStat != null && existingStat.st_gid > 0) {
+                existingStat.st_gid
+            } else {
+                targetGid
+            }
             targets.add(
                 RevArchiveEngine.RestoreTarget(
                     archivePrefix = "ce",
                     targetDir = File(resolvedTarget),
-                    targetUid = targetUid,
-                    targetGid = targetGid,
+                    targetUid = effUid,
+                    targetGid = effGid,
                     cacheGid = cacheGid,
                     restoreSelinux = restoreSelinux,
                     requireExplicitOwnership = isPrivateAppData
@@ -509,11 +539,23 @@ class RevDaemonImpl(
         if (!RevSecurityGuards.isValidPackageName(packageName) || permissions.isNullOrEmpty()) return 0
         var granted = 0
         for (perm in permissions) {
-            if (!perm.matches(Regex("^[A-Za-z0-9_.]+$"))) continue
-            val (code, _) = RevDaemonSystemOps.runFixedProcess(listOf("pm", "grant", packageName, perm), 8)
-            if (code == 0) granted++
+            if (grantPermission(packageName, perm) == 0) granted++
         }
         return granted
+    }
+
+    override fun grantPermission(packageName: String, permission: String): Int {
+        enforceCallerAuthorized()
+        if (!RevSecurityGuards.isValidPackageName(packageName)) return -1
+        if (!permission.matches(Regex("^[A-Za-z0-9_.]+$"))) return -1
+        return RevDaemonSystemOps.runFixedProcess(listOf("pm", "grant", packageName, permission), 8).first
+    }
+
+    override fun revokePermission(packageName: String, permission: String): Int {
+        enforceCallerAuthorized()
+        if (!RevSecurityGuards.isValidPackageName(packageName)) return -1
+        if (!permission.matches(Regex("^[A-Za-z0-9_.]+$"))) return -1
+        return RevDaemonSystemOps.runFixedProcess(listOf("pm", "revoke", packageName, permission), 8).first
     }
 
     override fun setAppOp(packageName: String, op: String, mode: String): Int {

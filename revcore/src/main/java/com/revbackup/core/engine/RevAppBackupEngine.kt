@@ -3,21 +3,27 @@ package com.revbackup.core.engine
 import android.content.Context
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.content.pm.PermissionInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.os.Build
 import android.os.Environment
+import android.os.StatFs
 import com.revbackup.core.api.RevFormatters
+import com.revbackup.core.archive.RevArchiveEngine
 import com.revbackup.core.crypto.RevPasswordKeyring
 import com.revbackup.core.crypto.RevRecoveryKit
 import com.revbackup.core.crypto.RevVaultCrypto
 import com.revbackup.core.daemon.RevDaemonClient
 import com.revbackup.core.installer.LocalPackageInstaller
 import com.revbackup.core.model.*
+import com.revbackup.core.privilege.PrivilegeProvider
 import com.revbackup.core.privilege.RootShell
+import com.revbackup.core.privilege.StandardPrivilegeProvider
 import com.revbackup.core.security.RevSecurityGuards
 import com.revbackup.core.store.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -55,66 +61,162 @@ class RevAppBackupEngine(
     private suspend fun appendAudit(op: String, target: String, status: String, detail: String, code: String = "") =
         store.appendAudit(op, target, status, detail, code)
 
+    private fun checkTargetFreeSpace(
+        targetDir: File,
+        requiredBytes: Long,
+        cfg: AppEngineConfig,
+        minReserveBytes: Long = 32L * 1024L * 1024L
+    ): Result<Long> {
+        if (cfg.skipSpaceChecks || !cfg.spacePreflight) return Result.success(Long.MAX_VALUE)
+        var probe: File? = targetDir
+        while (probe != null && !probe.exists()) {
+            probe = probe.parentFile
+        }
+        val validProbe = probe ?: return Result.success(Long.MAX_VALUE)
+        val freeBytes = runCatching { StatFs(validProbe.absolutePath).availableBytes }.getOrDefault(0L)
+        if (freeBytes <= 0L) return Result.success(freeBytes)
+        val needed = requiredBytes.coerceAtLeast(0L) + minReserveBytes
+        return if (freeBytes < needed) {
+            Result.failure(
+                IllegalStateException(
+                    "ERR_LOW_SPACE: Need ${formatBytes(needed)} free space, only ${formatBytes(freeBytes)} available"
+                )
+            )
+        } else {
+            Result.success(freeBytes)
+        }
+    }
+
     suspend fun backupAppApk(
         app: AppEntry,
         request: BackupRequest,
         onProgress: (percent: Int, phase: String, item: String) -> Unit
-    ): Result<BackupRecord> = backupAppApk(app, request, sealMetadata = true, onProgress = onProgress)
+    ): Result<BackupRecord> = backupAppApk(
+        app = app,
+        request = request,
+        sealMetadata = true,
+        skipExternalParts = false,
+        privilegeProvider = StandardPrivilegeProvider(),
+        finalizeCommit = true,
+        onProgress = onProgress
+    )
 
     suspend fun backupAppApk(
         app: AppEntry,
         request: BackupRequest,
         sealMetadata: Boolean,
         skipExternalParts: Boolean = false,
+        privilegeProvider: PrivilegeProvider = StandardPrivilegeProvider(),
+        finalizeCommit: Boolean = true,
         onProgress: (percent: Int, phase: String, item: String) -> Unit
     ): Result<BackupRecord> = withContext(Dispatchers.IO) {
-        runCatching {
-            val sourceFiles = buildList {
-                if (app.sourceDir.isNotBlank()) {
-                    val f = File(app.sourceDir)
-                    if (f.exists() && f.canRead()) add("base.apk" to f)
-                }
-                app.splitSourceDirs.forEachIndexed { idx, path ->
-                    val f = File(path)
-                    if (f.exists() && f.canRead()) add("split_${idx}_${f.name}" to f)
-                }
-            }
-            if (sourceFiles.isEmpty()) {
-                error("ERR_NO_APK: Cannot read APK files for ${app.packageName}")
-            }
-
-            val extRoot = Environment.getExternalStorageDirectory()
-            val readableExtras = linkedMapOf<BackupItemType, File>()
-            if (!skipExternalParts && extRoot != null) {
-                if (BackupItemType.MEDIA in request.items) {
-                    File(extRoot, "Android/media/${app.packageName}").takeIf { it.exists() && it.canRead() }?.let {
-                        readableExtras[BackupItemType.MEDIA] = it
+        var allocatedDir: File? = null
+        var commitFinished = false
+        try {
+            val res = runCatching {
+                val unavailableParts = mutableListOf<UnifiedBackupPart>()
+                if (!skipExternalParts) {
+                    val requestedWithExtras = buildSet {
+                        addAll(request.items)
+                        if (request.includeSsaid) add(BackupItemType.SSAID)
+                    }
+                    val plan = BackupPlanner.planAppBackup(app, requestedWithExtras, privilegeProvider)
+                    if (request.items.isNotEmpty() && BackupItemType.APK !in request.items && plan.includedItems.isEmpty()) {
+                        val reason = plan.parts.firstOrNull()?.reason?.ifBlank { plan.blockReason } ?: plan.blockReason
+                        error("ERR_UNAVAILABLE: $reason")
+                    }
+                    for (planned in plan.parts) {
+                        if (planned.status == PlanPartStatus.UNAVAILABLE_MODE) {
+                            unavailableParts.add(
+                                UnifiedBackupPart(
+                                    partId = planned.itemType.apiKey,
+                                    status = PartStatus.SKIPPED,
+                                    errorCode = "ERR_UNAVAILABLE",
+                                    errorMessage = planned.reason
+                                )
+                            )
+                        }
+                    }
+                    if (request.includeNetpolicy) {
+                        unavailableParts.add(
+                            UnifiedBackupPart(
+                                partId = "netpolicy",
+                                status = PartStatus.SKIPPED,
+                                errorCode = "ERR_UNAVAILABLE",
+                                errorMessage = "Capturing or restoring network policy requires Root."
+                            )
+                        )
                     }
                 }
-                if (BackupItemType.OBB in request.items) {
-                    File(extRoot, "Android/obb/${app.packageName}").takeIf { it.exists() && it.canRead() }?.let {
-                        readableExtras[BackupItemType.OBB] = it
+                val unavailableIds = unavailableParts.map { it.partId }.toSet()
+
+                val sourceFiles = buildList {
+                    if (app.sourceDir.isNotBlank()) {
+                        val f = File(app.sourceDir)
+                        if (f.exists() && f.canRead()) add("base.apk" to f)
+                    }
+                    app.splitSourceDirs.forEachIndexed { idx, path ->
+                        val f = File(path)
+                        if (f.exists() && f.canRead()) add("split_${idx}_${f.name}" to f)
                     }
                 }
-                if (BackupItemType.EXTERNAL in request.items) {
-                    File(extRoot, "Android/data/${app.packageName}").takeIf { it.exists() && it.canRead() }?.let {
-                        readableExtras[BackupItemType.EXTERNAL] = it
+                if (sourceFiles.isEmpty()) {
+                    error("ERR_NO_APK: Cannot read APK files for ${app.packageName}")
+                }
+
+                val extRoot = Environment.getExternalStorageDirectory()
+                val readableExtras = linkedMapOf<BackupItemType, File>()
+                if (!skipExternalParts && extRoot != null) {
+                    for ((itemType, relSub) in listOf(
+                        BackupItemType.MEDIA to "Android/media/${app.packageName}",
+                        BackupItemType.OBB to "Android/obb/${app.packageName}",
+                        BackupItemType.EXTERNAL to "Android/data/${app.packageName}"
+                    )) {
+                        if (itemType !in request.items || itemType.apiKey in unavailableIds) continue
+                        val dir = File(extRoot, relSub)
+                        if (!dir.exists()) {
+                            // On Android 11+, scoped storage may hide or block Android/data and Android/obb
+                            if ((itemType == BackupItemType.EXTERNAL || itemType == BackupItemType.OBB) &&
+                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                            ) {
+                                unavailableParts.add(
+                                    UnifiedBackupPart(
+                                        partId = itemType.apiKey,
+                                        status = PartStatus.SKIPPED,
+                                        errorCode = "ERR_UNAVAILABLE",
+                                        errorMessage = "Android 11+ restricts ${relSub.substringBeforeLast('/')}; enable Shizuku or Root.",
+                                        sourcePath = dir.absolutePath
+                                    )
+                                )
+                            }
+                        } else if (!dir.canRead() || dir.listFiles() == null) {
+                            unavailableParts.add(
+                                UnifiedBackupPart(
+                                    partId = itemType.apiKey,
+                                    status = PartStatus.SKIPPED,
+                                    errorCode = "ERR_UNAVAILABLE",
+                                    errorMessage = "Cannot read $relSub without Shizuku or Root access.",
+                                    sourcePath = dir.absolutePath
+                                )
+                            )
+                        } else {
+                            readableExtras[itemType] = dir
+                        }
                     }
                 }
-            }
 
-            val totalBytes = sourceFiles.sumOf { it.second.length() } +
-                readableExtras.values.sumOf { calculateDirectorySize(it) }
-            val cfg = store.readConfig()
-            val (freeBytes, _) = getStorageStats()
-            if (!cfg.skipSpaceChecks && cfg.spacePreflight && freeBytes > 0 && totalBytes > freeBytes) {
-                error("ERR_NO_SPACE: Need $totalBytes bytes, only $freeBytes bytes available")
-            }
+                val apkBytes = sourceFiles.sumOf { it.second.length() }
+                val totalBytes = apkBytes +
+                    readableExtras.values.sumOf { calculateDirectorySize(it) }
+                val cfg = store.readConfig()
+                if (!request.dryRun) {
+                    store.checkFreeSpaceBytes(apkBytes).getOrThrow()
+                }
 
-            val backedItems = buildList {
-                add("apk")
-                readableExtras.keys.forEach { add(it.apiKey) }
-            }
+                val backedItems = buildList {
+                    add("apk")
+                    readableExtras.keys.forEach { add(it.apiKey) }
+                }
 
             if (request.dryRun) {
                 onProgress(100, "dry-run", "apk")
@@ -139,6 +241,7 @@ class RevAppBackupEngine(
                 scopeId = app.packageName,
                 suffixHint = app.versionCode.toString()
             )
+            allocatedDir = backupDir
 
             // Save app icon locally so uninstalled backups retain their icon cleanly
             runCatching {
@@ -160,7 +263,7 @@ class RevAppBackupEngine(
             }
 
             var requestedPermCount = 0
-            val grantedPerms = runCatching {
+            val (grantedPerms, deniedPerms) = runCatching {
                 val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     store.env.packageManager.getPackageInfo(
                         app.packageName,
@@ -173,10 +276,22 @@ class RevAppBackupEngine(
                 val names = pi.requestedPermissions.orEmpty()
                 requestedPermCount = names.size
                 val flags = pi.requestedPermissionsFlags ?: IntArray(0)
-                names.indices.filter { idx ->
-                    idx < flags.size && (flags[idx] and PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0
-                }.map { names[it] }
-            }.getOrDefault(emptyList())
+                val granted = mutableListOf<String>()
+                val denied = mutableListOf<String>()
+                for (idx in names.indices) {
+                    val permName = names[idx]
+                    val isGranted = idx < flags.size && (flags[idx] and PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0
+                    if (isGranted) {
+                        granted.add(permName)
+                    } else {
+                        val pInfo = runCatching { store.env.packageManager.getPermissionInfo(permName, 0) }.getOrNull()
+                        val isRuntime = pInfo != null &&
+                            ((pInfo.protectionLevel and PermissionInfo.PROTECTION_MASK_BASE) == PermissionInfo.PROTECTION_DANGEROUS)
+                        if (isRuntime) denied.add(permName)
+                    }
+                }
+                granted to denied
+            }.getOrDefault(emptyList<String>() to emptyList<String>())
 
             val sharedLibs = app.sharedLibs.ifEmpty {
                 runCatching {
@@ -259,8 +374,24 @@ class RevAppBackupEngine(
             var totalArchiveSize = finalApkArchive.length()
 
             // Archive readable shared media/obb/external folders independently per part
+            val excludeCache = !(request.backupCacheOverride ?: cfg.includeCache)
             readableExtras.entries.forEachIndexed { idx, (itemType, srcDir) ->
                 val partStart = System.currentTimeMillis()
+                val estPartBytes = calculateDirectorySize(srcDir)
+                val spaceCheck = if (estPartBytes > 0L) store.checkFreeSpaceBytes(estPartBytes) else Result.success(0L)
+                if (spaceCheck.isFailure) {
+                    partsList.add(
+                        UnifiedBackupPart(
+                            partId = itemType.apiKey,
+                            status = PartStatus.FAILED,
+                            errorCode = "ERR_LOW_SPACE",
+                            errorMessage = spaceCheck.exceptionOrNull()?.message ?: "ERR_LOW_SPACE",
+                            durationMs = System.currentTimeMillis() - partStart,
+                            sourcePath = srcDir.absolutePath
+                        )
+                    )
+                    return@forEachIndexed
+                }
                 val finalPart = File(backupDir, if (shouldEncrypt) "${itemType.apiKey}.zip.rvb2" else "${itemType.apiKey}.zip")
                 val partTmp = File(context.cacheDir, ".rev_part_${System.currentTimeMillis()}_${itemType.apiKey}.tmp")
                 val basePct = 60 + (idx * 8)
@@ -278,6 +409,9 @@ class RevAppBackupEngine(
                             ZipOutputStream(baseOut).use { zos ->
                                 srcDir.walkTopDown().filter { it.isFile && it.canRead() }.forEach { file ->
                                     val rel = file.relativeTo(srcDir).path.replace('\\', '/')
+                                    if (excludeCache && (rel == "cache" || rel.startsWith("cache/") || rel == "code_cache" || rel.startsWith("code_cache/"))) {
+                                        return@forEach
+                                    }
                                     if (request.excludeGlobs.any { RevSecurityGuards.matchesGlob(rel, it) }) return@forEach
                                     if (request.includeGlobs.isNotEmpty() &&
                                         request.includeGlobs.none { RevSecurityGuards.matchesGlob(rel, it) }
@@ -326,6 +460,7 @@ class RevAppBackupEngine(
                         )
                     }
                 }.onFailure { err ->
+                    if (err is CancellationException) throw err
                     partsList.add(
                         UnifiedBackupPart(
                             partId = itemType.apiKey,
@@ -336,6 +471,12 @@ class RevAppBackupEngine(
                             sourcePath = srcDir.absolutePath
                         )
                     )
+                }
+            }
+
+            for (unavail in unavailableParts) {
+                if (partsList.none { it.partId == unavail.partId }) {
+                    partsList.add(unavail)
                 }
             }
 
@@ -370,7 +511,7 @@ class RevAppBackupEngine(
                     mode = request.mode.apiKey,
                     compression = request.compression.apiKey,
                     encrypted = shouldEncrypt,
-                    verified = true,
+                    verified = finalizeCommit,
                     sizeBytes = totalArchiveSize,
                     dest = request.destId,
                     userId = request.userId,
@@ -388,29 +529,41 @@ class RevAppBackupEngine(
                         deviceAbi = RootShell.primaryAbi(),
                         deviceRoot = "Standard Mode",
                         grantedPermissions = grantedPerms,
+                        deniedPermissions = deniedPerms,
                         requestedPermissionsCount = requestedPermCount
                     )
                 ),
                 passphrase = if (sealMetadata && shouldEncrypt) effectivePass else "",
-                extraRawFields = extraRaw
+                extraRawFields = extraRaw,
+                finalizeCommit = finalizeCommit
             )
+            commitFinished = true
 
-            // Update scan marker for fast change detection
-            runCatching {
-                File(unified.scopeRoot(BackupKind.APP, app.packageName), ".scan_marker").writeText(nowMs.toString())
+            if (finalizeCommit) {
+                // Update scan marker for fast change detection
+                runCatching {
+                    File(unified.scopeRoot(BackupKind.APP, app.packageName), ".scan_marker").writeText(nowMs.toString())
+                }
+
+                val finalBackedTypes = committed.succeededPartIds
+                onProgress(100, "verified", finalBackedTypes.joinToString("+"))
+                appendAudit(
+                    op = "backup",
+                    target = app.packageName,
+                    status = if (committed.runStatus == RunStatus.COMPLETED_WITH_ISSUES) "partial" else "ok",
+                    detail = "Saved ${finalBackedTypes.joinToString("+")} (${formatBytes(committed.sizeBytes)}${if (shouldEncrypt) ", encrypted" else ""})",
+                    code = "ERR_NONE"
+                )
             }
 
-            val finalBackedTypes = committed.succeededPartIds
-            onProgress(100, "verified", finalBackedTypes.joinToString("+"))
-            appendAudit(
-                op = "backup",
-                target = app.packageName,
-                status = if (committed.runStatus == RunStatus.COMPLETED_WITH_ISSUES) "partial" else "ok",
-                detail = "Saved ${finalBackedTypes.joinToString("+")} (${formatBytes(committed.sizeBytes)}${if (shouldEncrypt) ", encrypted" else ""})",
-                code = "ERR_NONE"
-            )
-
             committed.toBackupRecord()
+            }
+            res.onFailure { if (it is CancellationException) throw it }
+            res
+        } finally {
+            if (!commitFinished) {
+                allocatedDir?.let { dir -> runCatching { dir.deleteRecursively() } }
+            }
         }
     }
 
@@ -423,9 +576,53 @@ class RevAppBackupEngine(
         installerPackage: String = "",
         allowDowngrade: Boolean = false,
         inPlaceDowngrade: Boolean = false,
+        allowInteractiveFallback: Boolean = true,
         onProgress: (Int, String, String) -> Unit
-    ): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
+    ): Result<String> {
+        val outRes = restoreAppLocalWithOutcomes(
+            ref = ref,
+            passphrase = passphrase,
+            selectedItems = selectedItems,
+            installer = installer,
+            silentBackend = silentBackend,
+            installerPackage = installerPackage,
+            allowDowngrade = allowDowngrade,
+            inPlaceDowngrade = inPlaceDowngrade,
+            allowInteractiveFallback = allowInteractiveFallback,
+            onProgress = onProgress
+        )
+        return outRes.fold(
+            onSuccess = { outcome ->
+                if (outcome.runStatus == OperationRunStatus.FAILED) {
+                    val errMsg = outcome.partResults
+                        .firstOrNull { it.status == PartOutcomeStatus.FAILED }
+                        ?.errorMessage
+                        ?.ifBlank { outcome.summary }
+                        ?: outcome.summary
+                    Result.failure(IllegalStateException(errMsg))
+                } else {
+                    Result.success(outcome.summary)
+                }
+            },
+            onFailure = { Result.failure(it) }
+        )
+    }
+
+    suspend fun restoreAppLocalWithOutcomes(
+        ref: String,
+        passphrase: String,
+        selectedItems: Set<BackupItemType>,
+        installer: LocalPackageInstaller,
+        silentBackend: RevDaemonClient.Backend? = null,
+        installerPackage: String = "",
+        allowDowngrade: Boolean = false,
+        inPlaceDowngrade: Boolean = false,
+        allowInteractiveFallback: Boolean = true,
+        privilegeProvider: PrivilegeProvider = StandardPrivilegeProvider(),
+        skipUnavailablePlanning: Boolean = false,
+        onProgress: (Int, String, String) -> Unit
+    ): Result<RevPrivilegedAppEngine.RestoreExecutionOutcome> = withContext(Dispatchers.IO) {
+        val res = runCatching {
             val dir = File(ref)
             val rawMfFile = File(dir, "manifest.json")
             if (!rawMfFile.exists()) error("ERR_BAD_REF: manifest.json missing")
@@ -444,189 +641,521 @@ class RevAppBackupEngine(
                 error("ERR_PASSPHRASE_REQUIRED: Enter passphrase to decrypt backup")
             }
 
-            val wantedKeys = if (selectedItems.isEmpty()) setOf("apk") else selectedItems.map { it.apiKey }.toSet()
+            val cfg = store.readConfig()
+            val effectiveItems = if (selectedItems.isEmpty()) setOf(BackupItemType.APK) else selectedItems
+            val wantedKeys = effectiveItems.map { it.apiKey }.toSet()
             val stageDir = File(context.cacheDir, "vdb_rest_${System.currentTimeMillis()}").apply { mkdirs() }
             val summaryParts = mutableListOf<String>()
+            val partOutcomes = mutableListOf<PartOutcome>()
+            val timingSpans = linkedMapOf<String, Long>()
             if (unsealRes.usedFallbackPassword) {
                 summaryParts.add("decrypted via keyring")
             }
 
             try {
-                // Restore readable shared media/obb/external parts if selected
-                for (part in unifiedMf.parts) {
-                    val type = part.partId
-                    if (type == "apk" || type !in wantedKeys) continue
-                    if (part.status != PartStatus.SUCCESS || part.archiveFile.isBlank()) continue
-                    val arcFile = File(dir, part.archiveFile)
-                    val targetPath = part.sourcePath
-                    if (!arcFile.exists() || targetPath.isBlank()) continue
-                    onProgress(20, "verifying", type)
-                    if (part.sha256.isNotBlank() && sha256OfFile(arcFile) != part.sha256) {
-                        summaryParts.add("$type skipped (SHA mismatch)")
-                        continue
-                    }
-                    val partStream = if (encrypted || RevVaultCrypto.isEncryptedContainer(arcFile)) {
-                        RevPasswordKeyring.openDecryptingStreamWithFallback(arcFile, effectivePass, oldPasses).stream
-                    } else {
-                        BufferedInputStream(FileInputStream(arcFile), 256 * 1024)
-                    }
-                    val targetDir = File(targetPath).apply { mkdirs() }
-                    val canonicalTarget = targetDir.canonicalPath + File.separator
-                    var restoredFiles = 0
-                    runCatching {
-                        ZipInputStream(partStream).use { zis ->
-                            var entry = zis.nextEntry
-                            while (entry != null) {
-                                if (!entry.isDirectory && !entry.name.contains("..") && !entry.name.startsWith("/")) {
-                                    val out = File(targetDir, entry.name)
-                                    if (out.canonicalPath.startsWith(canonicalTarget)) {
-                                        out.parentFile?.mkdirs()
-                                        FileOutputStream(out).use { zis.copyTo(it) }
-                                        restoredFiles++
-                                    }
-                                }
-                                zis.closeEntry()
-                                entry = zis.nextEntry
-                            }
-                        }
-                        if (restoredFiles > 0) summaryParts.add("$restoredFiles $type file(s)")
-                    }.onFailure {
-                        summaryParts.add("$type failed (${it.message})")
-                    }
-                }
-
-                // Restore & install APK (base + split APKs)
+                // 1. Restore & install APK FIRST (base + split APKs)
                 if ("apk" in wantedKeys) {
-                    val apkPart = unifiedMf.parts.firstOrNull { it.partId == "apk" }
-                    val archiveName = apkPart?.archiveFile?.ifBlank { null }
-                        ?: rawManifest.optString("archive_file", "apk.zip")
-                    val expectedSha = apkPart?.sha256?.ifBlank { null }
-                        ?: rawManifest.optString("sha256", "")
-                    val archiveFile = File(dir, archiveName)
-                    if (!archiveFile.exists()) error("ERR_MISSING_ARCHIVE: $archiveName not found")
+                    val apkStart = System.currentTimeMillis()
+                    val apkAttempt = runCatching {
+                        val apkPart = unifiedMf.parts.firstOrNull { it.partId == "apk" }
+                        val archiveName = apkPart?.archiveFile?.ifBlank { null }
+                            ?: rawManifest.optString("archive_file", "apk.zip")
+                        val expectedSha = apkPart?.sha256?.ifBlank { null }
+                            ?: rawManifest.optString("sha256", "")
+                        val archiveFile = File(dir, archiveName)
+                        if (!archiveFile.exists()) error("ERR_MISSING_ARCHIVE: $archiveName not found")
 
-                    onProgress(35, "verifying", "sha256")
-                    if (expectedSha.isNotBlank() && sha256OfFile(archiveFile) != expectedSha) {
-                        error("ERR_VERIFY: APK archive SHA-256 mismatch")
-                    }
+                        val apkSizeEst = (apkPart?.sizeBytes?.takeIf { it > 0L } ?: archiveFile.length()).coerceAtLeast(1L)
+                        checkTargetFreeSpace(stageDir, apkSizeEst, cfg).getOrThrow()
+                        checkTargetFreeSpace(Environment.getDataDirectory(), apkSizeEst, cfg).getOrThrow()
 
-                    val apkStream = try {
-                        if (encrypted || RevVaultCrypto.isEncryptedContainer(archiveFile)) {
-                            onProgress(45, "decrypting", "aes-256-gcm")
-                            RevPasswordKeyring.openDecryptingStreamWithFallback(archiveFile, effectivePass, oldPasses).stream
-                        } else {
-                            BufferedInputStream(FileInputStream(archiveFile), 256 * 1024)
+                        onProgress(35, "verifying", "sha256")
+                        if (expectedSha.isNotBlank() && sha256OfFile(archiveFile) != expectedSha) {
+                            error("ERR_VERIFY: APK archive SHA-256 mismatch")
                         }
-                    } catch (_: AEADBadTagException) {
-                        error("ERR_WRONG_PASSWORD: Wrong password or corrupted archive")
-                    }
 
-                    onProgress(55, "extracting", "apk")
-                    val apkStage = File(stageDir, "apks").apply { mkdirs() }
-                    val canonicalRoot = apkStage.canonicalPath + File.separator
-                    val extractedApks = mutableListOf<File>()
-                    try {
-                        ZipInputStream(apkStream).use { zis ->
-                            var entry = zis.nextEntry
-                            while (entry != null) {
-                                val name = entry.name
-                                if (name.startsWith("/") || name.contains("..")) {
-                                    error("ERR_UNSAFE_ARCHIVE: Unsafe entry '$name'")
-                                }
-                                val out = File(apkStage, name)
-                                if (!out.canonicalPath.startsWith(canonicalRoot)) {
-                                    error("ERR_UNSAFE_ARCHIVE: Entry escapes staging root")
-                                }
-                                if (!entry.isDirectory) {
-                                    out.parentFile?.mkdirs()
-                                    FileOutputStream(out).use { zis.copyTo(it, 256 * 1024) }
-                                    if (out.name.endsWith(".apk", ignoreCase = true)) extractedApks.add(out)
-                                }
-                                zis.closeEntry()
-                                entry = zis.nextEntry
+                        val apkStream = try {
+                            if (encrypted || RevVaultCrypto.isEncryptedContainer(archiveFile)) {
+                                onProgress(45, "decrypting", "aes-256-gcm")
+                                RevPasswordKeyring.openDecryptingStreamWithFallback(archiveFile, effectivePass, oldPasses).stream
+                            } else {
+                                BufferedInputStream(FileInputStream(archiveFile), 256 * 1024)
                             }
+                        } catch (_: AEADBadTagException) {
+                            error("ERR_WRONG_PASSWORD: Wrong password or corrupted archive")
                         }
-                    } catch (_: AEADBadTagException) {
-                        error("ERR_WRONG_PASSWORD: Wrong password or corrupted archive")
-                    }
 
-                    val installedVc = runCatching {
-                        val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            store.env.packageManager.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0L))
-                        } else {
-                            @Suppress("DEPRECATION")
-                            store.env.packageManager.getPackageInfo(pkg, 0)
-                        }
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pi.longVersionCode else @Suppress("DEPRECATION") pi.versionCode.toLong()
-                    }.getOrDefault(-1L)
-                    val backupVc = unifiedMf.appMeta?.versionCode ?: 0L
-                    val isDowngrade = installedVc > 0L && backupVc > 0L && backupVc < installedVc
-
-                    val cfg = store.readConfig()
-                    val effectiveInstaller = when {
-                        installerPackage.isNotBlank() -> installerPackage
-                        cfg.forcePlayStoreInstaller -> "com.android.vending"
-                        else -> unifiedMf.appMeta?.installerPackage.orEmpty()
-                    }
-
-                    var downgradeInstallMsg: String? = null
-                    if (isDowngrade && silentBackend == RevDaemonClient.Backend.ROOT && extractedApks.isNotEmpty()) {
-                        if (!allowDowngrade) {
-                            error("ERR_APK_DOWNGRADE: Installed version ($installedVc) is newer than backup ($backupVc). Enable APK downgrade in Restore options to proceed.")
-                        }
-                        val quotedApks = extractedApks.joinToString(" ") { RootShell.shellSingleQuote(it.absolutePath) }
-                        val instArg = if (effectiveInstaller.isNotBlank()) "-i ${RootShell.shellSingleQuote(effectiveInstaller)} " else ""
-                        if (inPlaceDowngrade) {
-                            onProgress(72, "downgrading-inplace", pkg)
-                            val res = RootShell.execRoot("pm install -r -d $instArg$quotedApks", timeoutSec = 90)
-                            if (res.ok && res.stdout.contains("Success", ignoreCase = true)) {
-                                downgradeInstallMsg = "Downgraded $pkg in-place (v$installedVc -> v$backupVc)"
+                        onProgress(55, "extracting", "apk")
+                        val apkStage = File(stageDir, "apks").apply { mkdirs() }
+                        val canonicalRoot = apkStage.canonicalPath + File.separator
+                        val extractedApks = mutableListOf<File>()
+                        try {
+                            ZipInputStream(apkStream).use { zis ->
+                                var entry = zis.nextEntry
+                                while (entry != null) {
+                                    val name = entry.name
+                                    if (name.startsWith("/") || name.contains("..")) {
+                                        error("ERR_UNSAFE_ARCHIVE: Unsafe entry '$name'")
+                                    }
+                                    val out = File(apkStage, name)
+                                    if (!out.canonicalPath.startsWith(canonicalRoot)) {
+                                        error("ERR_UNSAFE_ARCHIVE: Entry escapes staging root")
+                                    }
+                                    if (!entry.isDirectory) {
+                                        out.parentFile?.mkdirs()
+                                        FileOutputStream(out).use { zis.copyTo(it, 256 * 1024) }
+                                        if (out.name.endsWith(".apk", ignoreCase = true)) extractedApks.add(out)
+                                    }
+                                    zis.closeEntry()
+                                    entry = zis.nextEntry
+                                }
                             }
-                        } else {
-                            // Capture automatic .downgrade pre-uninstall safety snapshot of existing APK
-                            onProgress(68, "safety-snapshot", pkg)
-                            runCatching {
-                                val currentAi = store.env.packageManager.getApplicationInfo(pkg, 0)
-                                val safetyDir = File(unified.scopeRoot(BackupKind.APP, pkg), ".downgrade").apply { mkdirs() }
-                                val srcApk = File(currentAi.sourceDir)
-                                if (srcApk.exists() && srcApk.canRead()) {
-                                    srcApk.copyTo(File(safetyDir, "pre_downgrade_${installedVc}.apk"), overwrite = true)
+                        } catch (_: AEADBadTagException) {
+                            error("ERR_WRONG_PASSWORD: Wrong password or corrupted archive")
+                        }
+                        if (extractedApks.isEmpty()) {
+                            error("ERR_NO_APK: No APK files extracted from $archiveName")
+                        }
+
+                        val installedVc = runCatching {
+                            val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                store.env.packageManager.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0L))
+                            } else {
+                                @Suppress("DEPRECATION")
+                                store.env.packageManager.getPackageInfo(pkg, 0)
+                            }
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pi.longVersionCode else @Suppress("DEPRECATION") pi.versionCode.toLong()
+                        }.getOrDefault(-1L)
+                        val backupVc = unifiedMf.appMeta?.versionCode ?: 0L
+                        val isDowngrade = installedVc > 0L && backupVc > 0L && backupVc < installedVc
+
+                        val effectiveInstaller = when {
+                            installerPackage.isNotBlank() -> installerPackage
+                            cfg.forcePlayStoreInstaller -> "com.android.vending"
+                            else -> unifiedMf.appMeta?.installerPackage.orEmpty()
+                        }
+
+                        var downgradeInstallMsg: String? = null
+                        if (isDowngrade && silentBackend == RevDaemonClient.Backend.ROOT && extractedApks.isNotEmpty()) {
+                            if (!allowDowngrade) {
+                                error("ERR_APK_DOWNGRADE: Installed version ($installedVc) is newer than backup ($backupVc). Enable APK downgrade in Restore options to proceed.")
+                            }
+                            val quotedApks = extractedApks.joinToString(" ") { RootShell.shellSingleQuote(it.absolutePath) }
+                            val instArg = if (effectiveInstaller.isNotBlank()) "-i ${RootShell.shellSingleQuote(effectiveInstaller)} " else ""
+                            if (inPlaceDowngrade) {
+                                onProgress(72, "downgrading-inplace", pkg)
+                                val res = RootShell.execRoot("pm install -r -d $instArg$quotedApks", timeoutSec = 90)
+                                if (res.ok && res.stdout.contains("Success", ignoreCase = true) && installer.isPackageInstalled(pkg, backupVc)) {
+                                    downgradeInstallMsg = "Downgraded $pkg in-place (v$installedVc -> v$backupVc)"
+                                } else {
+                                    val detail = (res.stderr + " " + res.stdout).trim().ifBlank { "exit ${res.exitCode}" }
+                                    error("ERR_DOWNGRADE_INPLACE: In-place downgrade failed for $pkg: $detail")
+                                }
+                            } else {
+                                // Capture verified restorable pre-uninstall safety copy of ALL currently installed APKs (base + splits)
+                                onProgress(68, "safety-snapshot", pkg)
+                                val safetyDir = File(unified.scopeRoot(BackupKind.APP, pkg), ".downgrade").apply {
+                                    deleteRecursively()
+                                    mkdirs()
+                                }
+                                val savedSafetyApks = runCatching {
+                                    val currentAi = store.env.packageManager.getApplicationInfo(pkg, 0)
+                                    val currentPaths = buildList {
+                                        if (!currentAi.sourceDir.isNullOrBlank()) add("base_${installedVc}.apk" to File(currentAi.sourceDir))
+                                        currentAi.splitSourceDirs?.forEachIndexed { idx, sp ->
+                                            if (sp.isNotBlank()) add("split_${idx}_${File(sp).name}" to File(sp))
+                                        }
+                                    }
+                                    if (currentPaths.isEmpty()) emptyList()
+                                    else currentPaths.map { (dstName, srcFile) ->
+                                        if (!srcFile.exists() || !srcFile.canRead() || srcFile.length() <= 0L) {
+                                            error("Installed APK unreadable: ${srcFile.absolutePath}")
+                                        }
+                                        val dst = File(safetyDir, dstName)
+                                        srcFile.copyTo(dst, overwrite = true)
+                                        if (!dst.exists() || dst.length() != srcFile.length()) {
+                                            error("Safety APK copy incomplete: ${dst.absolutePath}")
+                                        }
+                                        dst
+                                    }
+                                }.getOrElse { emptyList() }
+                                if (savedSafetyApks.isEmpty()) {
+                                    error("ERR_DOWNGRADE_NO_SAFETY_APK: Refusing clean downgrade for $pkg because a restorable copy of the installed APK(s) could not be saved.")
+                                }
+                                // Also snapshot private data tarball when reasonably sized as an extra safety net before pm uninstall -k
+                                val userId = unifiedMf.userId
+                                val ceDataPath = "/data/user/$userId/$pkg"
+                                val safetyDataTar = File(safetyDir, "pre_downgrade_data.tar")
+                                val (freeBeforeSnap, _) = getStorageStats(safetyDir)
+                                if (freeBeforeSnap > 128L * 1024L * 1024L) {
+                                    RootShell.execRoot(
+                                        "if [ -d ${RootShell.shellSingleQuote(ceDataPath)} ]; then " +
+                                            "sz=\$(du -sk ${RootShell.shellSingleQuote(ceDataPath)} 2>/dev/null | awk '{print \$1}'); " +
+                                            "if [ -n \"\$sz\" ] && [ \"\$sz\" -lt 65536 ]; then " +
+                                            "tar -cf ${RootShell.shellSingleQuote(safetyDataTar.absolutePath)} -C ${RootShell.shellSingleQuote(ceDataPath)} . 2>/dev/null || true; " +
+                                            "fi; fi",
+                                        timeoutSec = 30
+                                    )
                                 }
                                 File(safetyDir, "meta.txt").writeText("pkg=$pkg\nfrom_vc=$installedVc\nto_vc=$backupVc\nts=${store.nowIso()}\n")
-                            }
-                            onProgress(74, "uninstalling-newer", pkg)
-                            RootShell.execRoot("pm uninstall ${RootShell.shellSingleQuote(pkg)}", timeoutSec = 45)
-                            onProgress(82, "installing-older", pkg)
-                            val res = RootShell.execRoot("pm install -r $instArg$quotedApks", timeoutSec = 90)
-                            if (res.ok && res.stdout.contains("Success", ignoreCase = true)) {
-                                downgradeInstallMsg = "Downgraded $pkg cleanly with .downgrade safety snapshot (v$installedVc -> v$backupVc)"
+
+                                onProgress(74, "uninstalling-newer", pkg)
+                                val uninstRes = RootShell.execRoot("pm uninstall -k ${RootShell.shellSingleQuote(pkg)}", timeoutSec = 45)
+                                if (!uninstRes.ok || !uninstRes.stdout.contains("Success", ignoreCase = true)) {
+                                    val uninstDetail = (uninstRes.stderr + " " + uninstRes.stdout).trim().ifBlank { "exit ${uninstRes.exitCode}" }
+                                    error("ERR_DOWNGRADE_UNINSTALL: Aborting downgrade; failed to uninstall $pkg with -k (data kept intact): $uninstDetail")
+                                }
+
+                                onProgress(82, "installing-older", pkg)
+                                var installRes = RootShell.execRoot("pm install -r -d $instArg$quotedApks", timeoutSec = 90)
+                                if (!installRes.ok || !installRes.stdout.contains("Success", ignoreCase = true)) {
+                                    installRes = RootShell.execRoot("pm install -r $instArg$quotedApks", timeoutSec = 90)
+                                }
+                                val installedAfter = installer.isPackageInstalled(pkg, backupVc)
+                                if (installRes.ok && installRes.stdout.contains("Success", ignoreCase = true) && installedAfter) {
+                                    downgradeInstallMsg = "Downgraded $pkg cleanly while keeping data (v$installedVc -> v$backupVc)"
+                                } else {
+                                    val installErr = (installRes.stderr + " " + installRes.stdout).trim().ifBlank { "exit ${installRes.exitCode}" }
+                                    onProgress(88, "rolling-back-apk", pkg)
+                                    val safetyQuoted = savedSafetyApks.joinToString(" ") { RootShell.shellSingleQuote(it.absolutePath) }
+                                    val rollbackRes = RootShell.execRoot("pm install -r -d $instArg$safetyQuoted", timeoutSec = 90)
+                                    val rollbackInstalled = installer.isPackageInstalled(pkg, installedVc)
+                                    if (rollbackRes.ok && rollbackRes.stdout.contains("Success", ignoreCase = true) && rollbackInstalled) {
+                                        error("ERR_DOWNGRADE_INSTALL: Downgrade install of $pkg v$backupVc failed ($installErr); reinstalled original v$installedVc safely with data intact.")
+                                    } else {
+                                        val rbErr = (rollbackRes.stderr + " " + rollbackRes.stdout).trim().ifBlank { "exit ${rollbackRes.exitCode}" }
+                                        error("ERR_DOWNGRADE_ROLLBACK_FAILED: Downgrade install failed ($installErr) and automatic reinstall of original v$installedVc failed ($rbErr). Safety copy kept at ${safetyDir.absolutePath}")
+                                    }
+                                }
                             }
                         }
-                    }
 
-                    val daemonInstallMsg = downgradeInstallMsg ?: if (silentBackend != null && extractedApks.isNotEmpty()) {
-                        onProgress(75, "installing", pkg)
-                        val dRes = RevDaemonClient.installApks(
-                            context = context,
-                            backend = silentBackend,
-                            packageName = pkg,
-                            apkPaths = extractedApks.map { it.absolutePath },
-                            installerPackage = effectiveInstaller
+                        val installMsg = when {
+                            downgradeInstallMsg != null -> downgradeInstallMsg
+                            silentBackend != null -> {
+                                onProgress(75, "installing", pkg)
+                                val dRes = RevDaemonClient.installApks(
+                                    context = context,
+                                    backend = silentBackend,
+                                    packageName = pkg,
+                                    apkPaths = extractedApks.map { it.absolutePath },
+                                    installerPackage = effectiveInstaller
+                                )
+                                val verifiedSilent = dRes.optBoolean("ok", false) && (
+                                    installer.isPackageInstalled(pkg, backupVc) ||
+                                        RevDaemonClient.queryPackageState(context, silentBackend, pkg, unifiedMf.userId).optBoolean("installed", false)
+                                )
+                                if (verifiedSilent) {
+                                    "Installed $pkg silently via RevCore"
+                                } else {
+                                    val silentErr = dRes.optString("message", dRes.optString("code", "Silent install failed")).ifBlank { "Silent install could not be verified" }
+                                    if (!allowInteractiveFallback) {
+                                        error("ERR_SILENT_INSTALL: $silentErr")
+                                    }
+                                    val fbMsg = installer.installApks(
+                                        packageName = pkg,
+                                        apkFiles = extractedApks,
+                                        onProgress = onProgress,
+                                        expectedVersionCode = backupVc
+                                    ).getOrElse { fbErr ->
+                                        error("ERR_INSTALL: ${fbErr.message} (silent install failed: $silentErr)")
+                                    }
+                                    "$fbMsg (silent install failed: $silentErr)"
+                                }
+                            }
+                            else -> {
+                                installer.installApks(
+                                    packageName = pkg,
+                                    apkFiles = extractedApks,
+                                    onProgress = onProgress,
+                                    expectedVersionCode = backupVc
+                                ).getOrThrow()
+                            }
+                        }
+                        installMsg to extractedApks.sumOf { it.length() }
+                    }
+                    val apkDt = System.currentTimeMillis() - apkStart
+                    timingSpans["apk"] = apkDt
+                    apkAttempt.onSuccess { (installMsg, bytes) ->
+                        summaryParts.add(0, installMsg)
+                        partOutcomes.add(
+                            PartOutcome(
+                                partId = "apk",
+                                label = "APK",
+                                status = PartOutcomeStatus.SUCCESS,
+                                bytesProcessed = bytes,
+                                durationMs = apkDt
+                            )
                         )
-                        if (dRes.optBoolean("ok", false)) "Installed $pkg silently via RevCore" else null
-                    } else null
-                    val installMsg = daemonInstallMsg ?: installer.installApks(pkg, extractedApks, onProgress).getOrThrow()
-                    summaryParts.add(0, installMsg)
+                    }.onFailure { err ->
+                        if (err is CancellationException) throw err
+                        val errMsg = err.message ?: "APK restore failed"
+                        val code = if (errMsg.startsWith("ERR_")) errMsg.substringBefore(":") else "ERR_APK_RESTORE"
+                        partOutcomes.add(
+                            PartOutcome(
+                                partId = "apk",
+                                label = "APK",
+                                status = PartOutcomeStatus.FAILED,
+                                durationMs = apkDt,
+                                errorCode = code,
+                                errorMessage = errMsg
+                            )
+                        )
+                        for (remKey in (wantedKeys - "apk")) {
+                            partOutcomes.add(
+                                PartOutcome(
+                                    partId = remKey,
+                                    label = remKey.uppercase(),
+                                    status = PartOutcomeStatus.SKIPPED,
+                                    errorCode = "ERR_NOT_INSTALLED",
+                                    errorMessage = "App must be installed to restore other data parts"
+                                )
+                            )
+                        }
+                        appendAudit("restore", pkg, "error", errMsg, code)
+                        return@runCatching RevPrivilegedAppEngine.RestoreExecutionOutcome(
+                            summary = errMsg,
+                            partResults = partOutcomes,
+                            runStatus = OperationRunStatus.FAILED,
+                            timingSpans = timingSpans
+                        )
+                    }
                 }
 
-                val finalMsg = summaryParts.ifEmpty { listOf("Verified backup contents.") }.joinToString(" · ")
-                onProgress(100, "restored", pkg)
-                appendAudit("restore", pkg, "ok", finalMsg, "ERR_NONE")
-                finalMsg
+                // 2. If non-APK parts are requested, ensure target app is actually installed
+                val nonApkKeys = wantedKeys - "apk"
+                if (nonApkKeys.isNotEmpty()) {
+                    val pkgInstalled = installer.isPackageInstalled(pkg, -1L) || (
+                        silentBackend != null &&
+                            RevDaemonClient.queryPackageState(context, silentBackend, pkg, unifiedMf.userId).optBoolean("installed", false)
+                    )
+                    if (!pkgInstalled) {
+                        for (remKey in nonApkKeys) {
+                            partOutcomes.add(
+                                PartOutcome(
+                                    partId = remKey,
+                                    label = remKey.uppercase(),
+                                    status = PartOutcomeStatus.SKIPPED,
+                                    errorCode = "ERR_NOT_INSTALLED",
+                                    errorMessage = "App must be installed to restore other data parts"
+                                )
+                            )
+                        }
+                        val notInstMsg = "ERR_PACKAGE_NOT_INSTALLED: App must be installed to restore other data parts"
+                        appendAudit("restore", pkg, "error", notInstMsg, "ERR_NOT_INSTALLED")
+                        return@runCatching RevPrivilegedAppEngine.RestoreExecutionOutcome(
+                            summary = notInstMsg,
+                            partResults = partOutcomes,
+                            runStatus = OperationRunStatus.FAILED,
+                            timingSpans = timingSpans
+                        )
+                    }
+                }
+
+                // 3. Record explicit SKIPPED/ERR_UNAVAILABLE outcomes for parts unavailable in current mode
+                val unavailableIds = mutableSetOf<String>()
+                if (!skipUnavailablePlanning && nonApkKeys.isNotEmpty()) {
+                    val plan = BackupPlanner.planAppRestore(
+                        record = unifiedMf.toBackupRecord(),
+                        requestedItems = effectiveItems,
+                        provider = privilegeProvider
+                    )
+                    for (planned in plan.parts) {
+                        if (planned.itemType != BackupItemType.APK && planned.status == PlanPartStatus.UNAVAILABLE_MODE) {
+                            unavailableIds.add(planned.itemType.apiKey)
+                            partOutcomes.add(
+                                PartOutcome(
+                                    partId = planned.itemType.apiKey,
+                                    label = planned.itemType.label,
+                                    status = PartOutcomeStatus.SKIPPED,
+                                    errorCode = "ERR_UNAVAILABLE",
+                                    errorMessage = planned.reason
+                                )
+                            )
+                        }
+                    }
+                }
+
+                // 4. Restore readable shared media/obb/external parts AFTER APK install
+                for (part in unifiedMf.parts) {
+                    val type = part.partId
+                    if (type == "apk" || type !in wantedKeys || type in unavailableIds) continue
+                    if (part.status != PartStatus.SUCCESS || part.archiveFile.isBlank()) continue
+                    val partStart = System.currentTimeMillis()
+                    val partAttempt = runCatching {
+                        val arcFile = File(dir, part.archiveFile)
+                        val defaultSub = when (type) {
+                            "external" -> "Android/data/$pkg"
+                            "obb" -> "Android/obb/$pkg"
+                            "media" -> "Android/media/$pkg"
+                            else -> ""
+                        }
+                        val targetPath = part.sourcePath.ifBlank {
+                            val extBase = Environment.getExternalStorageDirectory()?.absolutePath.orEmpty()
+                            if (extBase.isNotBlank() && defaultSub.isNotBlank()) "$extBase/$defaultSub" else ""
+                        }
+                        if (!arcFile.exists()) error("ERR_MISSING_ARCHIVE: Archive ${part.archiveFile} not found for $type")
+                        if (targetPath.isBlank()) error("ERR_INVALID_TARGET: Missing target path for $type")
+
+                        onProgress(88, "verifying", type)
+                        if (part.sha256.isNotBlank() && sha256OfFile(arcFile) != part.sha256) {
+                            error("ERR_VERIFY: Checksum mismatch for $type")
+                        }
+
+                        val targetDir = File(targetPath)
+                        val estBytes = part.sizeBytes.takeIf { it > 0L } ?: arcFile.length()
+                        checkTargetFreeSpace(targetDir, estBytes, cfg).getOrThrow()
+                        if (!targetDir.exists() && !targetDir.mkdirs()) {
+                            error("ERR_UNWRITABLE: Cannot create target directory $targetPath without privilege")
+                        }
+
+                        val baseArcName = part.archiveFile.lowercase().removeSuffix(".rvb2").removeSuffix(".enc")
+                        val isTarArchive = baseArcName.contains(".tar")
+                        var restoredFiles = 0
+                        if (isTarArchive) {
+                            val passForTar = if (encrypted || RevVaultCrypto.isEncryptedContainer(arcFile)) effectivePass else ""
+                            var stats = RevArchiveEngine.unpackArchiveToTargets(
+                                archiveFile = arcFile,
+                                targets = listOf(
+                                    RevArchiveEngine.RestoreTarget(
+                                        archivePrefix = "ce",
+                                        targetDir = targetDir,
+                                        restoreSelinux = false,
+                                        requireExplicitOwnership = false
+                                    )
+                                ),
+                                passphrase = passForTar,
+                                cleanRestore = false
+                            )
+                            if (stats.entriesProcessed == 0) {
+                                stats = RevArchiveEngine.unpackArchiveToTargets(
+                                    archiveFile = arcFile,
+                                    targets = listOf(
+                                        RevArchiveEngine.RestoreTarget(
+                                            archivePrefix = "",
+                                            targetDir = targetDir,
+                                            restoreSelinux = false,
+                                            requireExplicitOwnership = false
+                                        )
+                                    ),
+                                    passphrase = passForTar,
+                                    cleanRestore = false
+                                )
+                            }
+                            restoredFiles = stats.entriesProcessed
+                        } else {
+                            val partStream = try {
+                                if (encrypted || RevVaultCrypto.isEncryptedContainer(arcFile)) {
+                                    RevPasswordKeyring.openDecryptingStreamWithFallback(arcFile, effectivePass, oldPasses).stream
+                                } else {
+                                    BufferedInputStream(FileInputStream(arcFile), 256 * 1024)
+                                }
+                            } catch (_: AEADBadTagException) {
+                                error("ERR_WRONG_PASSWORD: Wrong password or corrupted archive for $type")
+                            }
+                            val canonicalTarget = targetDir.canonicalPath + File.separator
+                            try {
+                                ZipInputStream(partStream).use { zis ->
+                                    var entry = zis.nextEntry
+                                    while (entry != null) {
+                                        if (entry.name.contains("..") || entry.name.startsWith("/")) {
+                                            error("ERR_UNSAFE_ARCHIVE: Unsafe entry '${entry.name}' in $type")
+                                        }
+                                        val out = File(targetDir, entry.name)
+                                        if (!out.canonicalPath.startsWith(canonicalTarget)) {
+                                            error("ERR_UNSAFE_ARCHIVE: Entry escapes target root in $type")
+                                        }
+                                        if (entry.isDirectory) {
+                                            out.mkdirs()
+                                        } else {
+                                            out.parentFile?.mkdirs()
+                                            FileOutputStream(out).use { zis.copyTo(it, 256 * 1024) }
+                                            restoredFiles++
+                                        }
+                                        zis.closeEntry()
+                                        entry = zis.nextEntry
+                                    }
+                                }
+                            } catch (_: AEADBadTagException) {
+                                error("ERR_WRONG_PASSWORD: Wrong password or corrupted archive for $type")
+                            }
+                        }
+                        if (restoredFiles == 0 && arcFile.length() > 0L) {
+                            error("ERR_EMPTY_EXTRACT: Archive ${part.archiveFile} extracted 0 entries")
+                        }
+                        restoredFiles
+                    }
+                    val dt = System.currentTimeMillis() - partStart
+                    timingSpans[type] = dt
+                    partAttempt.onSuccess { restoredFiles ->
+                        summaryParts.add("$restoredFiles $type file(s)")
+                        partOutcomes.add(
+                            PartOutcome(
+                                partId = type,
+                                label = type.uppercase(),
+                                status = PartOutcomeStatus.SUCCESS,
+                                bytesProcessed = part.sizeBytes,
+                                durationMs = dt
+                            )
+                        )
+                    }.onFailure { err ->
+                        if (err is CancellationException) throw err
+                        val errMsg = err.message ?: "$type restore failed"
+                        val code = if (errMsg.startsWith("ERR_")) errMsg.substringBefore(":") else "ERR_${type.uppercase()}"
+                        partOutcomes.add(
+                            PartOutcome(
+                                partId = type,
+                                label = type.uppercase(),
+                                status = PartOutcomeStatus.FAILED,
+                                durationMs = dt,
+                                errorCode = code,
+                                errorMessage = errMsg
+                            )
+                        )
+                    }
+                }
+
+                val failedCount = partOutcomes.count { it.status == PartOutcomeStatus.FAILED }
+                val succeededCount = partOutcomes.count { it.status == PartOutcomeStatus.SUCCESS }
+                val hasUnavailableIssue = partOutcomes.any {
+                    it.status == PartOutcomeStatus.SKIPPED && it.errorCode in UnifiedBackupPart.ISSUE_SKIP_CODES
+                }
+                val runStatus = when {
+                    failedCount == 0 && !hasUnavailableIssue -> OperationRunStatus.SUCCESS
+                    succeededCount > 0 -> OperationRunStatus.COMPLETED_WITH_ISSUES
+                    failedCount > 0 -> OperationRunStatus.FAILED
+                    else -> OperationRunStatus.COMPLETED_WITH_ISSUES
+                }
+                val finalMsg = when {
+                    summaryParts.isNotEmpty() -> summaryParts.joinToString(" · ")
+                    runStatus == OperationRunStatus.FAILED ->
+                        partOutcomes.firstOrNull { it.status == PartOutcomeStatus.FAILED }?.errorMessage ?: "Restore failed"
+                    else -> "Verified backup contents."
+                }
+                onProgress(100, if (runStatus == OperationRunStatus.FAILED) "failed" else "restored", pkg)
+                appendAudit(
+                    op = "restore",
+                    target = pkg,
+                    status = when (runStatus) {
+                        OperationRunStatus.SUCCESS -> "ok"
+                        OperationRunStatus.COMPLETED_WITH_ISSUES -> "partial"
+                        else -> "error"
+                    },
+                    detail = finalMsg,
+                    code = if (runStatus == OperationRunStatus.SUCCESS) "ERR_NONE" else "ERR_RESTORE"
+                )
+                RevPrivilegedAppEngine.RestoreExecutionOutcome(
+                    summary = finalMsg,
+                    partResults = partOutcomes,
+                    runStatus = runStatus,
+                    timingSpans = timingSpans
+                )
             } finally {
                 stageDir.deleteRecursively()
             }
         }
+        res.onFailure { if (it is CancellationException) throw it }
+        res
     }
 
     suspend fun deleteBackup(ref: String): Boolean = unified.deleteBackup(ref)

@@ -793,6 +793,9 @@ internal object RevDaemonSystemOps {
             return JSONObject().put("ok", false).put("code", "ERR_NOT_FOUND").put("message", "Snapshot source not found: $sourceDir")
         }
         return runCatching {
+            val isAppDataSrc = sourceDir.startsWith("/data/user/") ||
+                sourceDir.startsWith("/data/user_de/") ||
+                sourceDir.startsWith("/data/data/")
             val res = RevSnapshotEngine.createSnapshot(
                 sourceDir = src,
                 repoDir = File(repoDir),
@@ -801,6 +804,7 @@ internal object RevDaemonSystemOps {
                 includeGlobs = includeGlobs,
                 excludeGlobs = excludeGlobs,
                 dryRun = dryRun,
+                isAppData = isAppDataSrc,
                 onProgress = { pct, item ->
                     runCatching { callback?.onProgress(pct, "snapshot", item, 0L, 0L) }
                 }
@@ -882,6 +886,9 @@ internal object RevDaemonSystemOps {
         }
         val dst = File(mirrorDir)
         return runCatching {
+            val isAppDataSrc = sourceDir.startsWith("/data/user/") ||
+                sourceDir.startsWith("/data/user_de/") ||
+                sourceDir.startsWith("/data/data/")
             val stats = RevMirrorEngine.syncTree(
                 sourceDir = src,
                 mirrorDir = dst,
@@ -889,12 +896,19 @@ internal object RevDaemonSystemOps {
                 includeGlobs = includeGlobs,
                 excludeGlobs = excludeGlobs,
                 deleteExtraneous = deleteExtraneous,
-                dryRun = dryRun
+                dryRun = dryRun,
+                isAppData = isAppDataSrc
             )
-            val isPrivateApp = mirrorDir.startsWith("/data/user/") || mirrorDir.startsWith("/data/user_de/") || mirrorDir.startsWith("/data/data/")
-            if (!dryRun && isPrivateApp && targetUid > 0) {
-                val uidStr = "$targetUid:${if (targetGid > 0) targetGid else targetUid}"
-                runFixedProcess(listOf("chown", "-R", uidStr, dst.absolutePath), 30)
+            if (!dryRun && targetUid > 0) {
+                val existingGid = if (!mirrorDir.startsWith("/data/user/") && !mirrorDir.startsWith("/data/user_de/") && !mirrorDir.startsWith("/data/data/")) {
+                    runCatching { android.system.Os.stat(dst.absolutePath).st_gid }.getOrDefault(-1)
+                } else -1
+                val effGid = when {
+                    existingGid > 0 -> existingGid
+                    targetGid > 0 -> targetGid
+                    else -> targetUid
+                }
+                RevPosixFs.chownRecursive(dst, targetUid, effGid)
             }
             if (!dryRun && restoreSelinux) {
                 RevPosixFs.restoreconRecursive(dst)

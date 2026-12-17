@@ -51,7 +51,7 @@ enum class PartStatus(val wireName: String) {
 
     companion object {
         fun fromWire(value: String?): PartStatus = when (value?.trim()?.uppercase(Locale.US)) {
-            "SKIPPED" -> SKIPPED
+            "SKIPPED", "UNAVAILABLE" -> SKIPPED
             "FAILED" -> FAILED
             else -> SUCCESS
         }
@@ -91,7 +91,20 @@ data class UnifiedBackupPart(
     val snapshotRepo: String = "",
     val mirrorDir: String = "",
     val sourcePath: String = ""
-)
+) {
+    val hasIssue: Boolean
+        get() = status == PartStatus.FAILED ||
+            (status == PartStatus.SKIPPED && errorCode in ISSUE_SKIP_CODES)
+
+    companion object {
+        val ISSUE_SKIP_CODES = setOf(
+            "ERR_UNAVAILABLE",
+            "ERR_MODE_UNAVAILABLE",
+            "ERR_UNREADABLE",
+            "ERR_PART_SIZE_LIMIT"
+        )
+    }
+}
 
 data class UnifiedAppMeta(
     val packageName: String,
@@ -105,6 +118,7 @@ data class UnifiedAppMeta(
     val deviceAbi: String = "",
     val deviceRoot: String = "",
     val grantedPermissions: List<String> = emptyList(),
+    val deniedPermissions: List<String> = emptyList(),
     val requestedPermissionsCount: Int = 0,
     val appopsCount: Int = 0,
     val hasSsaid: Boolean = false,
@@ -201,7 +215,7 @@ data class UnifiedManifest(
 
     fun toOperationRunStatus(): OperationRunStatus = when {
         runStatus == RunStatus.FAILED -> OperationRunStatus.FAILED
-        runStatus == RunStatus.COMPLETED_WITH_ISSUES || parts.any { it.status == PartStatus.FAILED } -> {
+        runStatus == RunStatus.COMPLETED_WITH_ISSUES || parts.any { it.hasIssue } -> {
             if (parts.none { it.status == PartStatus.SUCCESS } && parts.any { it.status == PartStatus.FAILED }) {
                 OperationRunStatus.FAILED
             } else {
@@ -408,6 +422,9 @@ object UnifiedManifestCodec {
                 put("device_abi", a.deviceAbi)
                 put("device_root", a.deviceRoot)
                 put("granted_permissions", JSONArray(a.grantedPermissions))
+                if (a.deniedPermissions.isNotEmpty()) {
+                    put("denied_permissions", JSONArray(a.deniedPermissions))
+                }
                 put("requested_permissions_count", a.requestedPermissionsCount)
                 put("appops_count", a.appopsCount)
                 put("has_ssaid", a.hasSsaid)
@@ -505,9 +522,9 @@ object UnifiedManifestCodec {
 
         val parts = parseParts(dir, json, kind)
         val parsedStatus = RunStatus.fromWire(json.optString("run_status", "").ifBlank {
-            if (parts.any { it.status == PartStatus.FAILED }) "COMPLETED_WITH_ISSUES" else "SUCCESS"
+            if (parts.any { it.hasIssue }) "COMPLETED_WITH_ISSUES" else "SUCCESS"
         })
-        val runStatus = if (parsedStatus == RunStatus.SUCCESS && parts.any { it.status == PartStatus.FAILED }) {
+        val runStatus = if (parsedStatus == RunStatus.SUCCESS && parts.any { it.hasIssue }) {
             RunStatus.COMPLETED_WITH_ISSUES
         } else {
             parsedStatus
@@ -563,6 +580,7 @@ object UnifiedManifestCodec {
                         deviceAbi = json.optString("device_abi", ""),
                         deviceRoot = json.optString("device_root", ""),
                         grantedPermissions = readStringList(json, "granted_permissions"),
+                        deniedPermissions = readStringList(json, "denied_permissions"),
                         requestedPermissionsCount = json.optInt("requested_permissions_count", 0),
                         appopsCount = json.optInt("appops_count", 0),
                         hasSsaid = json.optBoolean("has_ssaid", false) || json.optString("ssaid", "").isNotBlank(),

@@ -183,7 +183,7 @@ object RevFolderIncrementalEngine {
             val children = dir.listFiles()?.sortedBy { it.name } ?: return
             for (child in children) {
                 if (!includeHidden && child.name.startsWith(".")) continue
-                if (excludeCache && relBase.isEmpty() && child.name in setOf("cache", "code_cache", "no_backup")) continue
+                if (excludeCache && relBase.isEmpty() && child.name in setOf("cache", "code_cache")) continue
                 val relPath = if (relBase.isEmpty()) child.name else "$relBase/${child.name}"
                 if (excludeGlobs.any { RevSecurityGuards.matchesGlob(relPath, it) }) continue
                 val st = RevPosixFs.stat(child)

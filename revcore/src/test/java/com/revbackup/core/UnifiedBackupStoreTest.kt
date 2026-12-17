@@ -145,4 +145,77 @@ class UnifiedBackupStoreTest {
         assertEquals(RunStatus.FAILED, mFail.runStatus)
         assertFalse(dFail.exists())
     }
+
+    @Test
+    fun pendingBackupsIgnoredAndCleanedAndPartialRunsNeverEvictLastFullSuccess() = runBlocking {
+        val (_, unified) = newStore()
+
+        // 1. Old full SUCCESS backup (APK + DATA)
+        val goodDir = unified.allocateBackupDir(BackupKind.APP, "com.example.safe", "20")
+        File(goodDir, "apk.zip").writeBytes(ByteArray(64) { 1 })
+        File(goodDir, "data.tar.zst").writeBytes(ByteArray(128) { 2 })
+        val goodMf = unified.commitBackup(
+            dir = goodDir,
+            manifest = UnifiedManifest(
+                backupId = goodDir.name,
+                ref = goodDir.absolutePath,
+                kind = BackupKind.APP,
+                scopeId = "com.example.safe",
+                title = "Safe",
+                createdAt = UnifiedManifestCodec.formatMsToIso(1_700_100_000_000L),
+                createdAtMs = 1_700_100_000_000L,
+                parts = listOf(
+                    UnifiedBackupPart("apk", "apk.zip", "sha1", 64L, PartStatus.SUCCESS),
+                    UnifiedBackupPart("data", "data.tar.zst", "sha2", 128L, PartStatus.SUCCESS)
+                ),
+                appMeta = UnifiedAppMeta("com.example.safe", "2.0", 20L)
+            )
+        )
+        assertEquals(RunStatus.SUCCESS, goodMf.runStatus)
+        assertFalse(unified.isPendingBackupDir(goodDir))
+
+        // 2. Newer partial backup where DATA was unavailable in current mode (ERR_UNAVAILABLE -> COMPLETED_WITH_ISSUES)
+        val partialDir = unified.allocateBackupDir(BackupKind.APP, "com.example.safe", "21")
+        File(partialDir, "apk.zip").writeBytes(ByteArray(64) { 3 })
+        val partialMf = unified.commitBackup(
+            dir = partialDir,
+            manifest = UnifiedManifest(
+                backupId = partialDir.name,
+                ref = partialDir.absolutePath,
+                kind = BackupKind.APP,
+                scopeId = "com.example.safe",
+                title = "Safe",
+                createdAt = UnifiedManifestCodec.formatMsToIso(1_700_200_000_000L),
+                createdAtMs = 1_700_200_000_000L,
+                parts = listOf(
+                    UnifiedBackupPart("apk", "apk.zip", "sha3", 64L, PartStatus.SUCCESS),
+                    UnifiedBackupPart("data", "", "", 0L, PartStatus.SKIPPED, "ERR_UNAVAILABLE", "Root access required")
+                ),
+                appMeta = UnifiedAppMeta("com.example.safe", "2.1", 21L)
+            )
+        )
+        assertEquals(RunStatus.COMPLETED_WITH_ISSUES, partialMf.runStatus)
+
+        // 3. Half-finished pending backup directory (crashed mid-run before final commit)
+        val pendingDir = unified.allocateBackupDir(BackupKind.APP, "com.example.safe", "22")
+        File(pendingDir, "apk.zip").writeBytes(ByteArray(64) { 4 })
+        assertTrue(unified.isPendingBackupDir(pendingDir))
+
+        // Pending directory must not appear in listBackups()
+        val visibleBeforeSweep = unified.listBackups(BackupKind.APP, "com.example.safe")
+        assertEquals(2, visibleBeforeSweep.size)
+
+        // Conditional(1) must NOT evict goodDir because partialDir is COMPLETED_WITH_ISSUES (not full SUCCESS)
+        val pruned = unified.applyRetention(BackupKind.APP, "com.example.safe", BackupRetentionStrategy.Conditional(1))
+        assertEquals(0, pruned)
+        assertTrue("Last full SUCCESS backup must survive retention when newer run had issues", goodDir.exists())
+        assertTrue(partialDir.exists())
+
+        // Startup cleanup removes pendingDir while preserving committed backups
+        val swept = unified.cleanupIncompleteBackups()
+        assertEquals(1, swept)
+        assertFalse(pendingDir.exists())
+        assertTrue(goodDir.exists())
+        assertTrue(partialDir.exists())
+    }
 }

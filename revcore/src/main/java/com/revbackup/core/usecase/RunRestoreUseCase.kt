@@ -35,8 +35,19 @@ class RunRestoreUseCase(
         daemonBackend: RevDaemonClient.Backend?,
         onProgress: (percent: Int, phase: String, item: String) -> Unit
     ): RevResult<String> {
-        return when (val out = invokeWithOutcomes(request, privilege, daemonBackend, onProgress)) {
-            is RevResult.Ok -> RevResult.Ok(out.value.summary)
+        return when (val out = invokeWithOutcomes(request, privilege, daemonBackend, onProgress = onProgress)) {
+            is RevResult.Ok -> {
+                if (out.value.runStatus == OperationRunStatus.FAILED) {
+                    val errMsg = out.value.partResults
+                        .firstOrNull { it.status == PartOutcomeStatus.FAILED }
+                        ?.errorMessage
+                        ?.ifBlank { out.value.summary }
+                        ?: out.value.summary
+                    RevResult.Err(RevError.OperationFailed(errMsg, "ERR_RESTORE"))
+                } else {
+                    RevResult.Ok(out.value.summary)
+                }
+            }
             is RevResult.Err -> out
         }
     }
@@ -45,6 +56,7 @@ class RunRestoreUseCase(
         request: RestoreRequest,
         privilege: PrivilegeProvider,
         daemonBackend: RevDaemonClient.Backend?,
+        allowInteractiveFallback: Boolean = true,
         onProgress: (percent: Int, phase: String, item: String) -> Unit
     ): RevResult<RevPrivilegedAppEngine.RestoreExecutionOutcome> {
         val manifestFile = File(request.ref, "manifest.json")
@@ -63,10 +75,12 @@ class RunRestoreUseCase(
         val isRevCoreManifest = runCatching {
             manifestFile.exists() && JSONObject(manifestFile.readText()).optString("engine", "").startsWith("revcore")
         }.getOrDefault(false)
+        val needsPrivilegedRestore = request.items.any { it != com.revbackup.core.model.BackupItemType.APK } ||
+            request.includeSsaid || request.includeNetpolicy || request.deepSpoof || request.asSystem
 
         val res = if (privilege.mode != PrivilegeMode.STANDARD &&
             daemonBackend != null &&
-            (isRevCoreManifest || privilege.mode == PrivilegeMode.ROOT)
+            (isRevCoreManifest || privilege.mode == PrivilegeMode.ROOT || needsPrivilegedRestore)
         ) {
             privilegedAppEngine.restoreAppWithOutcomes(
                 ref = request.ref,
@@ -84,35 +98,24 @@ class RunRestoreUseCase(
                 allowDowngrade = request.allowDowngrade,
                 inPlaceDowngrade = request.inPlaceDowngrade,
                 includeMagiskDenyList = request.includeMagiskDenyList,
+                allowInteractiveFallback = allowInteractiveFallback,
                 onProgress = onProgress
             )
         } else {
-            val t0 = System.currentTimeMillis()
-            appEngine.restoreAppLocal(
+            val installerPkg = if (request.spoofInstaller) "com.android.vending" else ""
+            appEngine.restoreAppLocalWithOutcomes(
                 ref = request.ref,
                 passphrase = request.passphrase,
                 selectedItems = request.items,
                 installer = installer,
                 silentBackend = daemonBackend,
+                installerPackage = installerPkg,
                 allowDowngrade = request.allowDowngrade,
                 inPlaceDowngrade = request.inPlaceDowngrade,
+                allowInteractiveFallback = allowInteractiveFallback,
+                privilegeProvider = privilege,
                 onProgress = onProgress
-            ).map { msg ->
-                val dt = System.currentTimeMillis() - t0
-                RevPrivilegedAppEngine.RestoreExecutionOutcome(
-                    summary = msg,
-                    partResults = listOf(
-                        PartOutcome(
-                            partId = "apk",
-                            label = "APK",
-                            status = PartOutcomeStatus.SUCCESS,
-                            durationMs = dt
-                        )
-                    ),
-                    runStatus = OperationRunStatus.SUCCESS,
-                    timingSpans = mapOf("apk_restore" to dt)
-                )
-            }
+            )
         }
 
         return res.fold(

@@ -15,6 +15,7 @@ object RevSealedMetadata {
     val SENSITIVE_KEYS: Set<String> = setOf(
         "label",
         "granted_permissions",
+        "denied_permissions",
         "appops",
         "ssaid",
         "netpolicy",

@@ -803,7 +803,8 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
                     deepSpoof = spoofInstaller,
                     allowDowngrade = allowDowngrade,
                     inPlaceDowngrade = inPlaceDowngrade,
-                    includeMagiskDenyList = includeMagiskDenyList
+                    includeMagiskDenyList = includeMagiskDenyList,
+                    ssaidPackages = ssaidPackages.toSet()
                 )
             )
         }

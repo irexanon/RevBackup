@@ -132,6 +132,16 @@ class RevBatch2EngineUnitTest {
                 now
             )
         )
+        assertFalse(
+            SchedulePlannerMath.isRetryDue(
+                dailyJob.copy(
+                    lastRunStatus = "retry_pending",
+                    consecutiveFailures = 2,
+                    lastRun = iso.format(Date(now - 20 * 60_000L))
+                ),
+                now
+            )
+        )
     }
 
     @Test

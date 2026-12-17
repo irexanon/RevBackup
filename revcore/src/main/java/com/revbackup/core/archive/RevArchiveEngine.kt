@@ -41,7 +41,7 @@ object RevArchiveEngine {
     private const val FRAME_TARGET_PLAIN_BYTES = 8L * 1024L * 1024L
     private const val ZSTD_SKIPPABLE_MAGIC = 0x184D2A5D
     private val INDEX_FOOTER_MAGIC = byteArrayOf('R'.code.toByte(), 'V'.code.toByte(), 'A'.code.toByte(), 'I'.code.toByte(), 'D'.code.toByte(), 'X'.code.toByte(), '0'.code.toByte(), '1'.code.toByte())
-    private val DEFAULT_CACHE_DIR_NAMES = setOf("cache", "code_cache", "no_backup")
+    private val DEFAULT_CACHE_DIR_NAMES = setOf("cache", "code_cache")
     private val INCOMPRESSIBLE_EXTENSIONS = setOf(
         "jpg", "jpeg", "png", "webp", "mp4", "mkv", "zip", "apk",
         "gz", "zst", "lz4", "mp3", "aac", "ogg", "opus", "m4a", "flac", "mov", "avi", "webm", "heic", "avif", "7z", "rar", "xz", "br", "jar", "obb", "woff2", "pdf"
@@ -64,7 +64,8 @@ object RevArchiveEngine {
         val archivePrefix: String,
         val excludeCache: Boolean = true,
         val includeGlobs: List<String> = emptyList(),
-        val excludeGlobs: List<String> = emptyList()
+        val excludeGlobs: List<String> = emptyList(),
+        val isAppData: Boolean = archivePrefix == "ce" || archivePrefix == "de"
     )
 
     data class RestoreTarget(
@@ -1124,10 +1125,18 @@ object RevArchiveEngine {
         val children = dir.listFiles()?.sortedBy { it.name } ?: return
         for (child in children) {
             if (isCancelled()) throw InterruptedException("ERR_CANCELLED: Backup cancelled")
-            if (src.excludeCache && relBase.isEmpty() && child.name in DEFAULT_CACHE_DIR_NAMES) {
-                continue
+            if (relBase.isEmpty()) {
+                if (src.isAppData && (child.name == "code_cache" || child.name == "lib")) {
+                    continue
+                }
+                if (src.excludeCache && child.name in DEFAULT_CACHE_DIR_NAMES) {
+                    continue
+                }
             }
             val relPath = if (relBase.isEmpty()) child.name else "$relBase/${child.name}"
+            if (src.isAppData && relPath.startsWith("shared_prefs/com.google.android.gms.")) {
+                continue
+            }
             if (src.excludeGlobs.any { RevSecurityGuards.matchesGlob(relPath, it) }) {
                 continue
             }

@@ -162,6 +162,9 @@ internal class RevEngineImpl(private val env: EngineEnvironment) : RevEngine, Re
             val backend = privState.rootBackend
             val rooted = privState.isRootActive
             val tools = RootShell.discoverTools(rooted)
+            if (tracker.runningJobs.isEmpty()) {
+                runCatching { store.unifiedStore.cleanupIncompleteBackups() }
+            }
             val backups = browser.listLocalBackups()
             val pathBackups = browser.listPathBackups()
             val schedules = store.readSchedules()
@@ -268,7 +271,8 @@ internal class RevEngineImpl(private val env: EngineEnvironment) : RevEngine, Re
                 backupCoordinator.startBatchRestore(
                     request.backups, request.items, request.password,
                     request.userId, request.includeSsaid, request.includeNetpolicy, request.deepSpoof,
-                    request.allowDowngrade, request.inPlaceDowngrade, request.includeMagiskDenyList
+                    request.allowDowngrade, request.inPlaceDowngrade, request.includeMagiskDenyList,
+                    request.ssaidPackages
                 )
             is EngineRestoreRequest.SpecialPhoneData ->
                 specialCoordinator.startSpecialRestore(request.ref, request.categories, request.password)

@@ -17,7 +17,7 @@ import java.io.FileOutputStream
  */
 object RevMirrorEngine {
     private const val IO_BUFFER_SIZE = 256 * 1024
-    private val DEFAULT_CACHE_DIRS = setOf("cache", "code_cache", "no_backup")
+    private val DEFAULT_CACHE_DIRS = setOf("cache", "code_cache")
 
     data class MirrorStats(
         val copiedFiles: Int,
@@ -36,7 +36,8 @@ object RevMirrorEngine {
         includeGlobs: List<String> = emptyList(),
         excludeGlobs: List<String> = emptyList(),
         deleteExtraneous: Boolean = true,
-        dryRun: Boolean = false
+        dryRun: Boolean = false,
+        isAppData: Boolean = false
     ): MirrorStats {
         require(sourceDir.exists() && sourceDir.isDirectory) {
             "ERR_NOT_FOUND: Source directory not found: ${sourceDir.absolutePath}"
@@ -54,8 +55,12 @@ object RevMirrorEngine {
         fun walk(dir: File, relBase: String) {
             val children = dir.listFiles()?.sortedBy { it.name } ?: return
             for (child in children) {
-                if (excludeCache && relBase.isEmpty() && child.name in DEFAULT_CACHE_DIRS) continue
+                if (relBase.isEmpty()) {
+                    if (isAppData && (child.name == "code_cache" || child.name == "lib")) continue
+                    if (excludeCache && child.name in DEFAULT_CACHE_DIRS) continue
+                }
                 val relPath = if (relBase.isEmpty()) child.name else "$relBase/${child.name}"
+                if (isAppData && relPath.startsWith("shared_prefs/com.google.android.gms.")) continue
                 if (excludeGlobs.any { RevSecurityGuards.matchesGlob(relPath, it) }) continue
 
                 val st = RevPosixFs.stat(child)

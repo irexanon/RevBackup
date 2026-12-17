@@ -49,7 +49,15 @@ class RunBackupUseCase(
                 onProgress = onProgress
             )
         } else {
-            appEngine.backupAppApk(app, request, onProgress)
+            appEngine.backupAppApk(
+                app = app,
+                request = request,
+                sealMetadata = true,
+                skipExternalParts = false,
+                privilegeProvider = privilege,
+                finalizeCommit = true,
+                onProgress = onProgress
+            )
         }
 
         return res.fold(

@@ -21,7 +21,7 @@ object SchedulePlannerMath {
     const val BLOCK_HOT_DEVICE = "BlockedHotDevice"
     const val BLOCK_MISSING_PERMISSIONS = "BlockedMissingPermissions"
     const val RETRY_DELAY_MS = 15L * 60L * 1000L
-    const val MAX_RETRY_ATTEMPTS = 3
+    const val MAX_RETRY_ATTEMPTS = 2
 
     fun humanizeBlockReason(code: String): String = when (code) {
         BLOCK_NO_WIFI -> "Waiting for Wi-Fi"

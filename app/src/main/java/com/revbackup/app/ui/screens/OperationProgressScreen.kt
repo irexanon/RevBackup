@@ -745,15 +745,22 @@ fun OperationProgressScreen(
                             Spacer(Modifier.height(4.dp))
                             partLines.forEach { part ->
                                 val sizeStr = if (part.bytesProcessed > 0L) " · ${RevFormatters.formatBytes(part.bytesProcessed)}" else ""
-                                val statusStr = when (part.status) {
-                                    PartOutcomeStatus.SUCCESS -> "OK"
-                                    PartOutcomeStatus.SKIPPED -> "Skipped"
-                                    PartOutcomeStatus.FAILED -> "Failed"
+                                val isUnavailSkip = part.status == PartOutcomeStatus.SKIPPED &&
+                                    part.errorCode in com.revbackup.core.store.UnifiedBackupPart.ISSUE_SKIP_CODES
+                                val statusStr = when {
+                                    part.status == PartOutcomeStatus.SUCCESS -> "OK"
+                                    isUnavailSkip -> "Unavailable"
+                                    part.status == PartOutcomeStatus.SKIPPED -> "Skipped"
+                                    else -> "Failed"
                                 }
                                 Text(
                                     text = "${part.partId.uppercase()}: $statusStr$sizeStr${if (part.errorMessage.isNotBlank()) " — ${part.errorMessage}" else ""}",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = if (part.status == PartOutcomeStatus.FAILED) cs.error else cs.onSurfaceVariant
+                                    color = when {
+                                        part.status == PartOutcomeStatus.FAILED -> cs.error
+                                        isUnavailSkip -> vault.warning
+                                        else -> cs.onSurfaceVariant
+                                    }
                                 )
                             }
                         }
@@ -837,8 +844,12 @@ private fun resolveHumanStatusLine(op: OperationProgress, isRestore: Boolean): S
     val hasWarn = op.runStatus == OperationRunStatus.COMPLETED_WITH_ISSUES ||
         op.partResults.any { it.status == PartOutcomeStatus.FAILED }
     if (hasWarn) {
-        val firstFail = op.partResults.firstOrNull { it.status == PartOutcomeStatus.FAILED }
-        return firstFail?.errorMessage?.ifBlank { "Completed with warnings" } ?: "Completed with warnings"
+        val firstIssue = op.partResults.firstOrNull { it.status == PartOutcomeStatus.FAILED }
+            ?: op.partResults.firstOrNull {
+                it.status == PartOutcomeStatus.SKIPPED &&
+                    (it.errorCode in com.revbackup.core.store.UnifiedBackupPart.ISSUE_SKIP_CODES || it.errorMessage.isNotBlank())
+            }
+        return firstIssue?.errorMessage?.ifBlank { "Completed with warnings" } ?: "Completed with warnings"
     }
     return "Done"
 }
