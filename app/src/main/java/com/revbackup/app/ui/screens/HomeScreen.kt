@@ -59,7 +59,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.sp
@@ -139,7 +144,7 @@ fun HomeScreen(
     val cs = MaterialTheme.colorScheme
     val context = LocalContext.current
     val haptics = rememberRevHaptics()
-    val isSwiftTheme = LocalThemeStyle.current == AppThemeStyle.SWIFT && !LocalDynamicColor.current
+    val isSwiftTheme = LocalThemeStyle.current.usesSwiftDesign && !LocalDynamicColor.current
     val scope = rememberCoroutineScope()
 
     var isRefreshing by remember { mutableStateOf(false) }
@@ -180,10 +185,15 @@ fun HomeScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("home_screen_list"),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(22.dp)
+            contentPadding = PaddingValues(
+                start = if (isSwiftTheme) 12.dp else 16.dp,
+                end = if (isSwiftTheme) 12.dp else 16.dp,
+                top = 8.dp,
+                bottom = 24.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(if (isSwiftTheme) 20.dp else 22.dp)
         ) {
-            // 1. Top App Bar (Swift centered header when Swift theme active, else RevBackup expressive header)
+            // 1. Top App Bar (100% Swift Backup centered header)
             if (isSwiftTheme) {
                 item {
                     val badgeLabel = when {
@@ -211,7 +221,7 @@ fun HomeScreen(
                             color = cs.primary,
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
-                                .size(38.dp)
+                                .size(40.dp)
                                 .pressBounce(profileSource, 0.92f)
                                 .testTag("home_profile_button")
                         ) {
@@ -227,7 +237,7 @@ fun HomeScreen(
 
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
                                 text = buildAnnotatedString {
@@ -244,23 +254,37 @@ fun HomeScreen(
                                         )
                                     ) { append("BACKUP") }
                                 },
-                                fontSize = 19.sp,
-                                letterSpacing = 0.7.sp,
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    fontSize = 18.5.sp,
+                                    lineHeight = 21.sp,
+                                    letterSpacing = 0.5.sp,
+                                    platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                ),
                                 maxLines = 1
                             )
                             Surface(
                                 shape = RoundedCornerShape(4.dp),
-                                color = cs.primary
+                                color = cs.primary,
+                                modifier = Modifier.height(16.dp)
                             ) {
-                                Text(
-                                    text = badgeLabel,
-                                    color = cs.onPrimary,
-                                    fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    letterSpacing = 1.6.sp,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
-                                    maxLines = 1
-                                )
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 8.dp)
+                                ) {
+                                    Text(
+                                        text = badgeLabel,
+                                        color = cs.onPrimary,
+                                        style = TextStyle(
+                                            fontFamily = MaterialTheme.typography.labelSmall.fontFamily,
+                                            fontSize = 9.5.sp,
+                                            lineHeight = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = 1.6.sp,
+                                            platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                        ),
+                                        maxLines = 1
+                                    )
+                                }
                             }
                         }
 
@@ -275,7 +299,7 @@ fun HomeScreen(
                             color = cs.surfaceContainer,
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
-                                .size(42.dp)
+                                .size(width = 52.dp, height = 40.dp)
                                 .pressBounce(searchSource, 0.92f)
                                 .testTag("home_search_button")
                         ) {
@@ -473,7 +497,7 @@ fun HomeScreen(
                 ),
                 ExpressiveBentoTileSpec(
                     title = "Call Logs",
-                    icon = Icons.Rounded.Call,
+                    icon = if (isSwiftTheme) SwiftCallLogsIcon else Icons.Rounded.Call,
                     tint = vault.tintContacts,
                     isCircleIcon = true,
                     tag = "cat_contacts",
@@ -489,7 +513,7 @@ fun HomeScreen(
                 ),
                 ExpressiveBentoTileSpec(
                     title = "Wallpapers",
-                    icon = Icons.Rounded.Wallpaper,
+                    icon = if (isSwiftTheme) Icons.Rounded.Image else Icons.Rounded.Wallpaper,
                     tint = vault.tintWallpaper,
                     isCircleIcon = true,
                     tag = "cat_wallpapers",
@@ -497,7 +521,7 @@ fun HomeScreen(
                 ),
                 ExpressiveBentoTileSpec(
                     title = "WiFi",
-                    icon = Icons.Rounded.Wifi,
+                    icon = if (isSwiftTheme) SwiftWifiWedgeIcon else Icons.Rounded.Wifi,
                     tint = vault.tintWifi,
                     isCircleIcon = false,
                     tag = "cat_wifi",
@@ -510,8 +534,14 @@ fun HomeScreen(
                 overview.rootBinaryDenied -> "Denied"
                 else -> "Root not available"
             }
+            val cleanEngineVersion = overview.engineVersion
+                .removePrefix("RevCore ")
+                .removePrefix("revcore ")
+                .trim()
+                .substringBefore('-')
+                .ifBlank { "2.0.0" }
             val rootStatusCode = when {
-                overview.isRooted -> "${overview.engineVersion.substringBefore('-').ifBlank { "1.0" }}:${overview.rootBackend.displayName}"
+                overview.isRooted -> "$cleanEngineVersion:${overview.rootBackend.displayName}"
                 shizukuStatus.permissionGranted -> "API v${shizukuStatus.apiVersion}:${shizukuStatus.privilegeMode.ifBlank { "Binder" }}"
                 else -> "Android ${Build.VERSION.RELEASE}"
             }
@@ -522,144 +552,153 @@ fun HomeScreen(
                 else -> cs.primary
             }
 
-            // 2. OVERVIEW Card (100% Swift Backup matched unified Overview card when Swift theme is active)
+            // 2. OVERVIEW Card (100% Swift Backup matched unified borderless Overview card)
             if (isSwiftTheme) {
                 item {
                     Column(
                         modifier = Modifier.animateItem(),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
                             text = "OVERVIEW",
                             style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = FontWeight.Medium,
-                                letterSpacing = 1.0.sp
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Normal,
+                                letterSpacing = 1.1.sp
                             ),
                             color = cs.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 4.dp)
+                            modifier = Modifier.padding(horizontal = 8.dp)
                         )
 
                         Card(
-                            shape = RoundedCornerShape(24.dp),
+                            shape = RoundedCornerShape(20.dp),
                             colors = CardDefaults.cardColors(
                                 containerColor = cs.surfaceContainer,
                                 contentColor = cs.onSurface
                             ),
-                            border = BorderStroke(1.dp, vault.cardBorder),
                             elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(
-                                modifier = Modifier.padding(18.dp),
-                                verticalArrangement = Arrangement.spacedBy(16.dp)
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+                                verticalArrangement = Arrangement.spacedBy(15.dp)
                             ) {
                                 // Internal Storage
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(3.dp)
                                         ) {
-                                            Column(
-                                                modifier = Modifier.weight(1f),
-                                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                                            ) {
-                                                Text(
-                                                    text = "INTERNAL STORAGE",
-                                                    style = MaterialTheme.typography.labelMedium.copy(
-                                                        fontWeight = FontWeight.Medium,
-                                                        letterSpacing = 0.8.sp
-                                                    ),
-                                                    color = cs.onSurfaceVariant
-                                                )
-                                                Text(
-                                                    text = buildAnnotatedString {
-                                                        withStyle(
-                                                            SpanStyle(
-                                                                fontWeight = FontWeight.Bold,
-                                                                fontSize = 25.sp,
-                                                                color = cs.primary
-                                                            )
-                                                        ) {
-                                                            append(RevFormatters.formatBytes(storageStats.first))
-                                                        }
-                                                        append(" ")
-                                                        withStyle(
-                                                            SpanStyle(
-                                                                fontSize = 14.5.sp,
-                                                                color = cs.onSurfaceVariant
-                                                            )
-                                                        ) {
-                                                            append("free of ${RevFormatters.formatBytes(storageStats.second)}")
-                                                        }
-                                                    },
-                                                    style = MaterialTheme.typography.bodyLarge.tabular(),
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                            val arrowSource = remember { MutableInteractionSource() }
-                                            Surface(
-                                                onClick = {
-                                                    haptics.click()
-                                                    onNavigate(HomeDestination.STORAGE_LOCATION)
+                                            Text(
+                                                text = "INTERNAL STORAGE",
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = FontWeight.Normal,
+                                                    letterSpacing = 0.9.sp
+                                                ),
+                                                color = cs.onSurfaceVariant
+                                            )
+                                            Text(
+                                                text = buildAnnotatedString {
+                                                    withStyle(
+                                                        SpanStyle(
+                                                            fontWeight = FontWeight.Medium,
+                                                            fontSize = 26.sp,
+                                                            color = cs.primary
+                                                        )
+                                                    ) {
+                                                        append(RevFormatters.formatBytes(storageStats.first))
+                                                    }
+                                                    append(" ")
+                                                    withStyle(
+                                                        SpanStyle(
+                                                            fontWeight = FontWeight.Normal,
+                                                            fontSize = 16.sp,
+                                                            color = cs.onSurfaceVariant
+                                                        )
+                                                    ) {
+                                                        append("free of ${RevFormatters.formatBytes(storageStats.second)}")
+                                                    }
                                                 },
-                                                interactionSource = arrowSource,
-                                                shape = CircleShape,
-                                                color = vault.cardSelected,
-                                                modifier = Modifier
-                                                    .minimumInteractiveComponentSize()
-                                                    .size(34.dp)
-                                                    .pressBounce(arrowSource, 0.9f)
-                                                    .testTag("home_storage_strip")
-                                            ) {
-                                                Box(contentAlignment = Alignment.Center) {
-                                                    Icon(
-                                                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                                        contentDescription = "Storage details",
-                                                        tint = cs.primary,
-                                                        modifier = Modifier.size(19.dp)
-                                                    )
-                                                }
-                                            }
+                                                style = MaterialTheme.typography.bodyLarge.tabular(),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                         }
-
-                                        val usedFrac = storageStats.third.coerceIn(0.12f, 0.88f)
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        val arrowSource = remember { MutableInteractionSource() }
+                                        Box(
+                                            contentAlignment = Alignment.CenterEnd,
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .clip(CircleShape)
+                                                .clickable(
+                                                    interactionSource = arrowSource,
+                                                    indication = LocalIndication.current,
+                                                    onClick = {
+                                                        haptics.click()
+                                                        onNavigate(HomeDestination.STORAGE_LOCATION)
+                                                    }
+                                                )
+                                                .pressBounce(arrowSource, 0.9f)
+                                                .testTag("home_storage_strip")
                                         ) {
                                             Box(
                                                 modifier = Modifier
-                                                    .weight(usedFrac)
-                                                    .height(5.dp)
+                                                    .size(34.dp)
+                                                    .clip(CircleShape)
+                                                    .background(vault.actionPillContainer),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                                    contentDescription = "Storage details",
+                                                    tint = cs.primary,
+                                                    modifier = Modifier.size(19.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    val usedFrac = storageStats.third.coerceIn(0.12f, 0.88f)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(usedFrac)
+                                                .height(4.5.dp)
+                                                .clip(CircleShape)
+                                                .background(cs.primary)
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f - usedFrac)
+                                                .height(4.5.dp)
+                                                .clip(CircleShape)
+                                                .background(vault.progressTrack),
+                                            contentAlignment = Alignment.CenterEnd
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(4.5.dp)
                                                     .clip(CircleShape)
                                                     .background(cs.primary)
                                             )
-                                            Box(
-                                                modifier = Modifier
-                                                    .weight(1f - usedFrac)
-                                                    .height(5.dp)
-                                                    .clip(CircleShape)
-                                                    .background(vault.subtleDivider),
-                                                contentAlignment = Alignment.CenterEnd
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .padding(end = 1.dp)
-                                                        .size(5.dp)
-                                                        .clip(CircleShape)
-                                                        .background(cs.primary)
-                                                )
-                                            }
                                         }
+                                    }
 
-                                        Text(
-                                            text = usedPctLabel,
-                                            style = MaterialTheme.typography.bodyMedium.tabular(),
-                                            color = cs.onSurfaceVariant
-                                        )
+                                    Text(
+                                        text = usedPctLabel,
+                                        style = MaterialTheme.typography.bodyMedium.tabular(),
+                                        color = cs.onSurfaceVariant
+                                    )
                                 }
 
                                 HorizontalDivider(
@@ -671,26 +710,30 @@ fun HomeScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(vertical = 2.dp)
+                                        .padding(vertical = 1.dp)
                                         .testTag("home_mode_pill"),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Column(
                                         modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
                                         Text(
                                             text = "ROOT STATUS",
                                             style = MaterialTheme.typography.labelMedium.copy(
-                                                fontWeight = FontWeight.Medium,
-                                                letterSpacing = 0.8.sp
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.Normal,
+                                                letterSpacing = 0.9.sp
                                             ),
                                             color = cs.onSurfaceVariant
                                         )
                                         Text(
                                             text = rootStatusTitle,
-                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            style = MaterialTheme.typography.titleMedium.copy(
+                                                fontSize = 17.sp,
+                                                fontWeight = FontWeight.Normal
+                                            ),
                                             color = statusAccent
                                         )
                                         Text(
@@ -704,10 +747,10 @@ fun HomeScreen(
 
                                     Box(
                                         modifier = Modifier
-                                            .size(44.dp)
+                                            .size(40.dp)
                                             .clip(CircleShape)
                                             .background(
-                                                if (overview.rootBinaryDenied) vault.dangerContainer else vault.cardSelected
+                                                if (overview.rootBinaryDenied) vault.dangerContainer else vault.actionPillContainer
                                             ),
                                         contentAlignment = Alignment.Center
                                     ) {
@@ -718,27 +761,34 @@ fun HomeScreen(
                                                 overview.rootBinaryDenied -> Icons.Rounded.GppBad
                                                 else -> Icons.Rounded.Shield
                                             },
-                                            containerColor = statusAccent,
-                                            iconTint = cs.onPrimary,
-                                            size = 28.dp,
-                                            iconSize = 15.dp,
+                                            containerColor = if (overview.rootBinaryDenied) cs.error else vault.scallopAccent,
+                                            iconTint = if (overview.rootBinaryDenied) cs.onError else vault.actionPillContainer,
+                                            size = 24.dp,
+                                            iconSize = 14.dp,
                                             lobes = 12
                                         )
                                     }
                                 }
 
-                                // 6 Category Pills inside unified Overview Card (exact Swift 2x3 staggered centered pills)
+                                HorizontalDivider(
+                                    thickness = 1.dp,
+                                    color = vault.subtleDivider
+                                )
+
+                                // 6 Category Pills inside unified Overview Card (100% Swift dark translucent circle + bright icon)
                                 BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                                     val perRow = if (maxWidth >= 600.dp) 3 else 2
                                     Column(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 2.dp),
+                                        verticalArrangement = Arrangement.spacedBy(11.dp),
                                         horizontalAlignment = Alignment.CenterHorizontally
                                     ) {
                                         tiles.chunked(perRow).forEach { rowTiles ->
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 rowTiles.forEach { tile ->
@@ -750,8 +800,8 @@ fun HomeScreen(
                                                         },
                                                         interactionSource = pillSource,
                                                         shape = CircleShape,
-                                                        color = tile.tint.copy(alpha = 0.13f),
-                                                        border = BorderStroke(1.dp, tile.tint.copy(alpha = 0.36f)),
+                                                        color = tile.tint.copy(alpha = 0.07f),
+                                                        border = BorderStroke(1.dp, tile.tint.copy(alpha = 0.25f)),
                                                         modifier = Modifier
                                                             .minimumInteractiveComponentSize()
                                                             .pressBounce(pillSource, 0.94f)
@@ -760,30 +810,33 @@ fun HomeScreen(
                                                         Row(
                                                             modifier = Modifier.padding(
                                                                 start = 6.dp,
-                                                                end = 15.dp,
+                                                                end = 16.dp,
                                                                 top = 6.dp,
                                                                 bottom = 6.dp
                                                             ),
                                                             verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.spacedBy(9.dp)
+                                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                                                         ) {
                                                             Box(
                                                                 modifier = Modifier
-                                                                    .size(28.dp)
+                                                                    .size(32.dp)
                                                                     .clip(CircleShape)
-                                                                    .background(tile.tint.copy(alpha = 0.92f)),
+                                                                    .background(tile.tint.copy(alpha = 0.28f)),
                                                                 contentAlignment = Alignment.Center
                                                             ) {
                                                                 Icon(
                                                                     imageVector = tile.icon,
                                                                     contentDescription = null,
-                                                                    tint = Color(0xFF141814),
-                                                                    modifier = Modifier.size(16.dp)
+                                                                    tint = tile.tint,
+                                                                    modifier = Modifier.size(18.dp)
                                                                 )
                                                             }
                                                             Text(
                                                                 text = tile.title,
-                                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                                                                style = MaterialTheme.typography.labelLarge.copy(
+                                                                    fontSize = 15.5.sp,
+                                                                    fontWeight = FontWeight.Normal
+                                                                ),
                                                                 color = cs.onSurface,
                                                                 maxLines = 1,
                                                                 softWrap = false,
@@ -1086,7 +1139,7 @@ fun HomeScreen(
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 4.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -1094,19 +1147,20 @@ fun HomeScreen(
                             imageVector = Icons.Rounded.Android,
                             contentDescription = null,
                             tint = if (isSwiftTheme) cs.onSurfaceVariant else vault.tintApps,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                         Text(
                             text = "APPS QUICK ACTIONS",
                             style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = FontWeight.SemiBold,
+                                fontSize = if (isSwiftTheme) 13.5.sp else 13.sp,
+                                fontWeight = if (isSwiftTheme) FontWeight.Normal else FontWeight.SemiBold,
                                 letterSpacing = 1.1.sp
                             ),
                             color = cs.onSurfaceVariant
                         )
                     }
 
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         // Top: Backup all apps
                         val backupAllSource = remember { MutableInteractionSource() }
                         Surface(
@@ -1125,7 +1179,7 @@ fun HomeScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(16.dp),
+                                    .padding(horizontal = 16.dp, vertical = 16.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
@@ -1147,8 +1201,8 @@ fun HomeScreen(
                                 }
                                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     Text(
-                                        text = if (pendingCount > 0) "Backup all apps ($pendingCount pending)" else "Backup all apps",
-                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        text = if (!isSwiftTheme && pendingCount > 0) "Backup all apps ($pendingCount pending)" else "Backup all apps",
+                                        style = MaterialTheme.typography.titleMedium,
                                         color = cs.onSurface
                                     )
                                     Text(
@@ -1167,7 +1221,7 @@ fun HomeScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(
-                                modifier = Modifier.padding(16.dp),
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
                                 verticalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
                                 Row(
@@ -1181,7 +1235,7 @@ fun HomeScreen(
                                     ) {
                                         Text(
                                             text = "Restore all apps",
-                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            style = MaterialTheme.typography.titleMedium,
                                             color = cs.onSurface
                                         )
                                         Text(
@@ -1194,9 +1248,9 @@ fun HomeScreen(
                                         Text(
                                             text = "#",
                                             color = cs.primary,
-                                            fontSize = 18.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.padding(top = 2.dp, end = 2.dp)
+                                            fontSize = 19.sp,
+                                            fontWeight = FontWeight.Normal,
+                                            modifier = Modifier.padding(top = 1.dp, end = 2.dp)
                                         )
                                     } else {
                                         Surface(
@@ -1354,13 +1408,16 @@ fun HomeScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(16.dp),
+                                    .padding(horizontal = 16.dp, vertical = 15.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
                                     text = "More quick actions",
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontSize = 17.sp,
+                                        fontWeight = FontWeight.Normal
+                                    ),
                                     color = cs.primary
                                 )
                                 if (isSwiftTheme) {
@@ -1413,7 +1470,7 @@ fun HomeScreen(
             item {
                 HomeQuickCategorySection(
                     sectionTitle = "CALL LOGS QUICK ACTIONS",
-                    sectionIcon = Icons.Rounded.Call,
+                    sectionIcon = if (isSwiftTheme) SwiftCallLogsIcon else Icons.Rounded.Call,
                     accentTint = if (isSwiftTheme) cs.onSurfaceVariant else vault.tintContacts,
                     swiftStyle = isSwiftTheme,
                     backupTitle = "Backup call logs",
@@ -1606,6 +1663,81 @@ private data class ExpressiveBentoTileSpec(
     val dest: HomeDestination
 )
 
+private val SwiftCallLogsIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "SwiftCallLogs",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        // Phone handset on left/bottom + 3 horizontal log lines at top-right (exact Swift Backup Call Logs glyph)
+        path(fill = SolidColor(Color.White)) {
+            moveTo(13.5f, 4.5f)
+            horizontalLineTo(20.5f)
+            verticalLineTo(6.5f)
+            horizontalLineTo(13.5f)
+            close()
+            moveTo(13.5f, 8.25f)
+            horizontalLineTo(20.5f)
+            verticalLineTo(10.25f)
+            horizontalLineTo(13.5f)
+            close()
+            moveTo(13.5f, 12.0f)
+            horizontalLineTo(20.5f)
+            verticalLineTo(14.0f)
+            horizontalLineTo(13.5f)
+            close()
+            moveTo(6.54f, 5.0f)
+            curveTo(6.6f, 5.89f, 6.75f, 6.76f, 6.99f, 7.59f)
+            lineTo(5.79f, 8.79f)
+            curveTo(5.38f, 7.59f, 5.12f, 6.32f, 5.03f, 5.0f)
+            horizontalLineTo(6.54f)
+            moveTo(16.4f, 17.02f)
+            curveTo(17.25f, 17.26f, 18.12f, 17.41f, 19.0f, 17.47f)
+            verticalLineTo(18.96f)
+            curveTo(17.68f, 18.87f, 16.41f, 18.61f, 15.2f, 18.21f)
+            lineTo(16.4f, 17.02f)
+            moveTo(7.5f, 3.0f)
+            horizontalLineTo(4.0f)
+            curveTo(3.45f, 3.0f, 3.0f, 3.45f, 3.0f, 4.0f)
+            curveTo(3.0f, 13.39f, 10.61f, 21.0f, 20.0f, 21.0f)
+            curveTo(20.55f, 21.0f, 21.0f, 20.55f, 21.0f, 20.0f)
+            verticalLineTo(16.51f)
+            curveTo(21.0f, 15.96f, 20.55f, 15.51f, 20.0f, 15.51f)
+            curveTo(18.76f, 15.51f, 17.55f, 15.31f, 16.43f, 14.94f)
+            curveTo(16.08f, 14.82f, 15.69f, 14.9f, 15.41f, 15.18f)
+            lineTo(13.21f, 17.38f)
+            curveTo(10.38f, 15.93f, 8.06f, 13.62f, 6.62f, 10.78f)
+            lineTo(8.82f, 8.59f)
+            curveTo(9.1f, 8.31f, 9.18f, 7.92f, 9.07f, 7.57f)
+            curveTo(8.7f, 6.45f, 8.5f, 5.25f, 8.5f, 4.0f)
+            curveTo(8.5f, 3.45f, 8.05f, 3.0f, 7.5f, 3.0f)
+            close()
+        }
+    }.build()
+}
+
+private val SwiftWifiWedgeIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "SwiftWifiWedge",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        // Solid filled Wi-Fi fan wedge (exact Swift Backup WiFi pill glyph)
+        path(fill = SolidColor(Color.White)) {
+            moveTo(12.0f, 3.5f)
+            curveTo(7.28f, 3.5f, 3.01f, 5.34f, 0.42f, 8.31f)
+            lineTo(12.0f, 21.2f)
+            lineTo(23.58f, 8.31f)
+            curveTo(20.99f, 5.34f, 16.72f, 3.5f, 12.0f, 3.5f)
+            close()
+        }
+    }.build()
+}
+
 @Composable
 private fun SwiftActionPillPair(
     onDeviceClick: () -> Unit,
@@ -1616,7 +1748,7 @@ private fun SwiftActionPillPair(
     val cs = MaterialTheme.colorScheme
     val vault = LocalVaultColors.current
     val haptics = rememberRevHaptics()
-    val pillBg = vault.cardSelected
+    val pillBg = vault.actionPillContainer
     val pillFg = cs.primary
 
     if (RevFeatureFlags.isCloudEnabled) {
@@ -1626,51 +1758,75 @@ private fun SwiftActionPillPair(
             verticalAlignment = Alignment.CenterVertically
         ) {
             val leftSource = remember { MutableInteractionSource() }
-            Surface(
-                onClick = {
-                    haptics.click()
-                    onDeviceClick()
-                },
-                interactionSource = leftSource,
-                shape = CircleShape,
-                color = pillBg,
-                contentColor = pillFg,
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .weight(1f)
-                    .height(44.dp)
-                    .minimumInteractiveComponentSize()
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clip(CircleShape)
+                    .clickable(
+                        interactionSource = leftSource,
+                        indication = LocalIndication.current,
+                        onClick = {
+                            haptics.click()
+                            onDeviceClick()
+                        }
+                    )
                     .pressBounce(leftSource, 0.95f)
                     .then(if (deviceTag.isNotBlank()) Modifier.testTag(deviceTag) else Modifier)
             ) {
-                Box(contentAlignment = Alignment.Center) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(40.dp)
+                        .clip(CircleShape)
+                        .background(pillBg)
+                ) {
                     Text(
                         text = "From device",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = pillFg,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
                         maxLines = 1
                     )
                 }
             }
             val rightSource = remember { MutableInteractionSource() }
-            Surface(
-                onClick = {
-                    haptics.click()
-                    onCloudClick()
-                },
-                interactionSource = rightSource,
-                shape = CircleShape,
-                color = pillBg,
-                contentColor = pillFg,
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .weight(1f)
-                    .height(44.dp)
-                    .minimumInteractiveComponentSize()
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clip(CircleShape)
+                    .clickable(
+                        interactionSource = rightSource,
+                        indication = LocalIndication.current,
+                        onClick = {
+                            haptics.click()
+                            onCloudClick()
+                        }
+                    )
                     .pressBounce(rightSource, 0.95f)
                     .then(if (cloudTag.isNotBlank()) Modifier.testTag(cloudTag) else Modifier)
             ) {
-                Box(contentAlignment = Alignment.Center) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(40.dp)
+                        .clip(CircleShape)
+                        .background(pillBg)
+                ) {
                     Text(
                         text = "From cloud",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = pillFg,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
                         maxLines = 1
                     )
                 }
@@ -1678,26 +1834,38 @@ private fun SwiftActionPillPair(
         }
     } else {
         val singleSource = remember { MutableInteractionSource() }
-        Surface(
-            onClick = {
-                haptics.click()
-                onDeviceClick()
-            },
-            interactionSource = singleSource,
-            shape = CircleShape,
-            color = pillBg,
-            contentColor = pillFg,
+        Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(44.dp)
-                .minimumInteractiveComponentSize()
+                .defaultMinSize(minHeight = 48.dp)
+                .clip(CircleShape)
+                .clickable(
+                    interactionSource = singleSource,
+                    indication = LocalIndication.current,
+                    onClick = {
+                        haptics.click()
+                        onDeviceClick()
+                    }
+                )
                 .pressBounce(singleSource, 0.96f)
                 .then(if (deviceTag.isNotBlank()) Modifier.testTag(deviceTag) else Modifier)
         ) {
-            Box(contentAlignment = Alignment.Center) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(40.dp)
+                    .clip(CircleShape)
+                    .background(pillBg)
+            ) {
                 Text(
                     text = "From device",
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = pillFg,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
                     maxLines = 1
                 )
             }
@@ -1723,7 +1891,7 @@ private fun HomeQuickCategorySection(
     val haptics = rememberRevHaptics()
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
-            modifier = Modifier.padding(horizontal = 4.dp),
+            modifier = Modifier.padding(horizontal = if (swiftStyle) 8.dp else 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -1731,19 +1899,20 @@ private fun HomeQuickCategorySection(
                 imageVector = sectionIcon,
                 contentDescription = null,
                 tint = accentTint,
-                modifier = Modifier.size(16.dp)
+                modifier = Modifier.size(17.dp)
             )
             Text(
                 text = sectionTitle,
                 style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = FontWeight.SemiBold,
+                    fontSize = if (swiftStyle) 13.5.sp else 13.sp,
+                    fontWeight = if (swiftStyle) FontWeight.Normal else FontWeight.SemiBold,
                     letterSpacing = 1.1.sp
                 ),
                 color = cs.onSurfaceVariant
             )
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
             val backupSource = remember { MutableInteractionSource() }
             Surface(
                 onClick = {
@@ -1760,7 +1929,7 @@ private fun HomeQuickCategorySection(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(16.dp),
+                        .padding(horizontal = 16.dp, vertical = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -1783,7 +1952,7 @@ private fun HomeQuickCategorySection(
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(
                             text = backupTitle,
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            style = MaterialTheme.typography.titleMedium,
                             color = cs.onSurface
                         )
                         Text(
@@ -1801,13 +1970,13 @@ private fun HomeQuickCategorySection(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(
                             text = restoreTitle,
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            style = MaterialTheme.typography.titleMedium,
                             color = cs.onSurface
                         )
                         Text(
@@ -1859,7 +2028,7 @@ private fun HomeQuickCategorySection(
                                 Text(
                                     text = "From device",
                                     style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontWeight = FontWeight.Medium
                                 )
                             }
                         }

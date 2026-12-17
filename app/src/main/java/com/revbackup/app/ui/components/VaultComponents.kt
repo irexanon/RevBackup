@@ -64,6 +64,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -227,7 +232,8 @@ fun WavyProgressBar(
 }
 
 /**
- * Full-width docked Material 3 bottom navigation bar respecting system navigation bar insets.
+ * Full-width docked bottom navigation bar matched 1:1 to Swift Backup's exact height (69dp + navigationBars inset),
+ * colors (#1A1C19 bar, #3C4B38 active pill, #C2C8BE icon/label), and 13.5sp label proportions.
  */
 @Composable
 fun FullWidthBottomNavBar(
@@ -239,55 +245,112 @@ fun FullWidthBottomNavBar(
     val haptics = rememberRevHaptics()
     val cs = MaterialTheme.colorScheme
     val vault = LocalVaultColors.current
-    val isSwift = LocalThemeStyle.current == AppThemeStyle.SWIFT && !LocalDynamicColor.current
+    val isSwift = LocalThemeStyle.current.usesSwiftDesign && !LocalDynamicColor.current
     val barColor = when {
         isSwift && vault.navBarContainer != Color.Unspecified -> vault.navBarContainer
         else -> cs.surfaceContainer
     }
-    val topDividerColor = if (isSwift) vault.subtleDivider else cs.outlineVariant.copy(alpha = 0.4f)
 
-    Column(modifier = modifier.fillMaxWidth()) {
-        HorizontalDivider(thickness = 0.5.dp, color = topDividerColor)
-        NavigationBar(
-            modifier = Modifier.fillMaxWidth(),
-            containerColor = barColor,
-            contentColor = cs.onSurface,
-            tonalElevation = 0.dp,
-            windowInsets = NavigationBarDefaults.windowInsets
-        ) {
-            tabs.forEach { tab ->
-                val selected = selectedIndex == tab.index
-                NavigationBarItem(
-                    selected = selected,
-                    onClick = {
-                        if (!selected) haptics.tick()
-                        onSelect(tab.index)
-                    },
-                    icon = {
-                        Icon(
-                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                            contentDescription = tab.label
-                        )
-                    },
-                    label = {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = barColor,
+        contentColor = cs.onSurface,
+        tonalElevation = 0.dp
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (!isSwift) {
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = cs.outlineVariant.copy(alpha = 0.4f)
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(NavigationBarDefaults.windowInsets)
+                    .height(69.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                tabs.forEach { tab ->
+                    val selected = selectedIndex == tab.index
+                    val pillWidth by animateDpAsState(
+                        targetValue = if (selected) 64.dp else 36.dp,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMediumLow
+                        ),
+                        label = "nav_pill_w"
+                    )
+                    val pillColor by animateColorAsState(
+                        targetValue = if (selected) cs.secondaryContainer else Color.Transparent,
+                        animationSpec = tween(durationMillis = 180),
+                        label = "nav_pill_c"
+                    )
+                    val iconTint = if (selected) cs.onSecondaryContainer else cs.onSurfaceVariant
+                    val labelColor = if (selected) {
+                        if (isSwift) cs.onSecondaryContainer else cs.onSurface
+                    } else {
+                        cs.onSurfaceVariant
+                    }
+                    val tabInteraction = remember { MutableInteractionSource() }
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clickable(
+                                interactionSource = tabInteraction,
+                                indication = LocalIndication.current,
+                                onClick = {
+                                    if (!selected) haptics.tick()
+                                    onSelect(tab.index)
+                                }
+                            )
+                            .semantics {
+                                role = Role.Tab
+                                this.selected = selected
+                            }
+                            .padding(top = 7.dp, bottom = 8.dp)
+                            .testTag(tab.tag),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Top
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 64.dp, height = 31.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(width = pillWidth, height = 31.dp)
+                                    .clip(CircleShape)
+                                    .background(pillColor)
+                            )
+                            Icon(
+                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                contentDescription = tab.label,
+                                tint = iconTint,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                        Spacer(Modifier.height(5.dp))
                         Text(
                             text = tab.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 13.5.sp,
+                                lineHeight = 16.sp,
+                                letterSpacing = 0.05.sp,
+                                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                                platformStyle = PlatformTextStyle(includeFontPadding = false)
+                            ),
+                            color = labelColor,
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis
                         )
-                    },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = cs.onSecondaryContainer,
-                        selectedTextColor = cs.onSurface,
-                        indicatorColor = cs.secondaryContainer,
-                        unselectedIconColor = cs.onSurfaceVariant,
-                        unselectedTextColor = cs.onSurfaceVariant
-                    ),
-                    modifier = Modifier.testTag(tab.tag)
-                )
+                    }
+                }
             }
         }
     }

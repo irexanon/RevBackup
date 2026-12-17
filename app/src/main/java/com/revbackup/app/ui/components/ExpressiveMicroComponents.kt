@@ -72,10 +72,10 @@ enum class ConnectedGroupPosition {
 }
 
 fun connectedGroupShape(position: ConnectedGroupPosition): RoundedCornerShape = when (position) {
-    ConnectedGroupPosition.SINGLE -> RoundedCornerShape(24.dp)
-    ConnectedGroupPosition.TOP -> RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 6.dp, bottomEnd = 6.dp)
-    ConnectedGroupPosition.MIDDLE -> RoundedCornerShape(6.dp)
-    ConnectedGroupPosition.BOTTOM -> RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 24.dp, bottomEnd = 24.dp)
+    ConnectedGroupPosition.SINGLE -> RoundedCornerShape(20.dp)
+    ConnectedGroupPosition.TOP -> RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 4.dp, bottomEnd = 4.dp)
+    ConnectedGroupPosition.MIDDLE -> RoundedCornerShape(4.dp)
+    ConnectedGroupPosition.BOTTOM -> RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 20.dp, bottomEnd = 20.dp)
 }
 
 fun groupPositionFor(index: Int, size: Int): ConnectedGroupPosition = when {

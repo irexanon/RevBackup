@@ -176,35 +176,41 @@ val RevLightTertiaryContainer = Color(0xFFFFE4E6)
 val RevLightOnTertiaryContainer = Color(0xFF881337)
 
 // ============================================================================
-// 3. Swift Original Palette (100% Matched Dark Olive-Charcoal + Sage Green)
+// 3. Swift Original Palette (100% Pixel-Matched Dark Olive-Charcoal + AMOLED + Emerald)
 // ============================================================================
 val OrigSwiftBlack = Color(0xFF1A1C19)
-val OrigSwiftSurface = Color(0xFF1D221C)
+val OrigSwiftSurface = Color(0xFF1D201C)
 val OrigSwiftCard = Color(0xFF292B28)
 val OrigSwiftCardHigh = Color(0xFF313430)
 val OrigSwiftCardHighest = Color(0xFF3A3E38)
-val OrigSwiftNavBar = Color(0xFF1E281F)
+val OrigSwiftNavBar = Color(0xFF1A1C19)
 val OrigSwiftCardSelected = Color(0xFF3C4B38)
-val OrigSwiftCardBorder = Color(0xFF353A33)
+val OrigSwiftNavOnPill = Color(0xFFC2C8BE)
+val OrigSwiftActionPillDark = Color(0xFF2D392D)
+val OrigSwiftActionPillAmoled = Color(0xFF213222)
+val OrigSwiftScallopGreen = Color(0xFF4AAF53)
+val OrigSwiftCardBorder = Color.Transparent
 val OrigSwiftOutline = Color(0xFF474E45)
-val OrigSwiftDivider = Color(0xFF333831)
+val OrigSwiftDivider = Color(0xFF3A3D39)
+val OrigSwiftAmoledDivider = Color(0xFF242424)
 
 val OrigSwiftGreen = Color(0xFF5EAF62)
-val OrigSwiftGreenDarkContainer = Color(0xFF2E382D)
-val OrigSwiftGreenPillText = Color(0xFF7FD182)
-val OrigSwiftOnGreen = Color(0xFF003807)
-val OrigSwiftTextPrimary = Color(0xFFE2E3DD)
-val OrigSwiftTextSecondary = Color(0xFFB5BCB2)
+val OrigSwiftGreenDarkContainer = Color(0xFF2D392D)
+val OrigSwiftGreenPillText = Color(0xFF5EAF62)
+val OrigSwiftOnGreen = Color(0xFF062E0B)
+val OrigSwiftTextPrimary = Color(0xFFE6E1E5)
+val OrigSwiftTextSecondary = Color(0xFFCAC4D0)
 
-val OrigSwiftCloud = Color(0xFF38BDF8)
-val OrigSwiftWallpaper = Color(0xFFFBBF24)
+val OrigSwiftCloud = Color(0xFF01ADDB)
+val OrigSwiftMessages = Color(0xFF4AAF53)
+val OrigSwiftWallpaper = Color(0xFFE9AB00)
 val OrigSwiftWarning = Color(0xFFF0B43B)
 val OrigSwiftWarningContainer = Color(0xFF34270D)
 val OrigSwiftDanger = Color(0xFFF25C54)
 val OrigSwiftDangerContainer = Color(0xFF452422)
-val OrigSwiftContacts = Color(0xFFFB923C)
-val OrigSwiftPaths = Color(0xFFF87171)
-val OrigSwiftWifi = Color(0xFFA78BFA)
+val OrigSwiftContacts = Color(0xFFF6780A)
+val OrigSwiftPaths = Color(0xFFEE444D)
+val OrigSwiftWifi = Color(0xFF7E54FE)
 val OrigSwiftAdb = Color(0xFF2DD4BF)
 
 val OrigSwiftLightCanvas = Color(0xFFF6F8F6)
@@ -310,6 +316,9 @@ data class VaultExtendedColors(
     val onCloudContainer: Color = SwiftDarkOnTertiaryContainer,
     val rootAccent: Color = SwiftDarkWarning,
     val cardSelected: Color = SwiftDarkPrimaryContainer,
+    val actionPillContainer: Color = SwiftDarkPrimaryContainer,
+    val progressTrack: Color = SwiftDarkOutlineVariant,
+    val scallopAccent: Color = SwiftDarkSuccess,
     val cardBorder: Color = SwiftDarkOutlineVariant,
     val subtleDivider: Color = SwiftDarkOutlineVariant,
     val tintApps: Color = SwiftDarkPrimary,

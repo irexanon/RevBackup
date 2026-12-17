@@ -54,7 +54,7 @@ data class CustomAppLabel(
 
 data class UiPreferences(
     val theme: ThemePreference = ThemePreference.DARK,
-    val themeStyle: AppThemeStyle = AppThemeStyle.REVWIND,
+    val themeStyle: AppThemeStyle = AppThemeStyle.SWIFT,
     val dynamicColor: Boolean = false,
     val amoledBlack: Boolean = false,
     val notificationSounds: Boolean = true,
@@ -158,7 +158,7 @@ class AppPreferencesRepository(private val context: Context) {
         .catch { emit(emptyPreferences()) }
         .map { prefs ->
         val themeName = prefs[Keys.THEME] ?: ThemePreference.DARK.name
-        val styleName = prefs[Keys.THEME_STYLE] ?: AppThemeStyle.REVWIND.name
+        val styleName = prefs[Keys.THEME_STYLE] ?: AppThemeStyle.SWIFT.name
         val presets = prefs[Keys.BACKUP_PRESETS_JSON]?.let(::decodePresets) ?: defaultBackupPresets()
         val tags = prefs[Keys.APP_TAGS_JSON]?.let(::decodeAppTags) ?: emptyMap()
         val customLabels = prefs[Keys.CUSTOM_APP_LABELS_JSON]?.let(::decodeCustomLabels) ?: emptyList()
@@ -169,7 +169,7 @@ class AppPreferencesRepository(private val context: Context) {
             ?: listOf(AppSwipeAction.RESTORE, AppSwipeAction.FAVORITE)
         UiPreferences(
             theme = runCatching { ThemePreference.valueOf(themeName) }.getOrDefault(ThemePreference.DARK),
-            themeStyle = runCatching { AppThemeStyle.valueOf(styleName) }.getOrDefault(AppThemeStyle.REVWIND),
+            themeStyle = runCatching { AppThemeStyle.valueOf(styleName) }.getOrDefault(AppThemeStyle.SWIFT),
             dynamicColor = prefs[Keys.DYNAMIC_COLOR] ?: false,
             amoledBlack = prefs[Keys.AMOLED_BLACK] ?: false,
             notificationSounds = prefs[Keys.NOTIFICATION_SOUNDS] ?: true,

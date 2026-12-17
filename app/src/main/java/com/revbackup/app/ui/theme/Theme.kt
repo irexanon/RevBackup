@@ -37,15 +37,15 @@ enum class AppThemeStyle(
 ) {
     REVWIND(
         displayName = "RevBackup",
-        subtitle = "Obsidian & azure",
-        previewPrimaryDark = RevDarkPrimary,
-        previewSecondaryDark = RevDarkSecondary,
-        previewTertiaryDark = RevDarkTertiary,
-        previewSurfaceDark = RevDarkSurfaceContainer,
-        previewPrimaryLight = RevLightPrimary,
-        previewSecondaryLight = RevLightSecondary,
-        previewTertiaryLight = RevLightTertiary,
-        previewSurfaceLight = RevLightSurfaceContainer
+        subtitle = "Swift olive & emerald",
+        previewPrimaryDark = OrigSwiftGreen,
+        previewSecondaryDark = OrigSwiftCloud,
+        previewTertiaryDark = OrigSwiftWallpaper,
+        previewSurfaceDark = OrigSwiftCard,
+        previewPrimaryLight = OrigSwiftLightPrimary,
+        previewSecondaryLight = Color(0xFF0277BD),
+        previewTertiaryLight = Color(0xFFD97706),
+        previewSurfaceLight = OrigSwiftLightCard
     ),
     CRIMSON(
         displayName = "Crimson",
@@ -82,79 +82,13 @@ enum class AppThemeStyle(
         previewSecondaryLight = NoirLightSecondary,
         previewTertiaryLight = NoirLightTertiary,
         previewSurfaceLight = NoirLightSurfaceContainer
-    )
+    );
+
+    val usesSwiftDesign: Boolean
+        get() = this == SWIFT || this == REVWIND
 }
 
-// --- 2. Revwind (Workspace revwind_design_system.md — Obsidian, Sky Azure & Teal) ---
-private val RevwindDarkColorScheme = darkColorScheme(
-    primary = RevDarkPrimary,
-    onPrimary = RevDarkOnPrimary,
-    primaryContainer = RevDarkPrimaryContainer,
-    onPrimaryContainer = RevDarkOnPrimaryContainer,
-    secondary = RevDarkSecondary,
-    onSecondary = RevDarkOnSecondary,
-    secondaryContainer = RevDarkSecondaryContainer,
-    onSecondaryContainer = RevDarkOnSecondaryContainer,
-    tertiary = RevDarkTertiary,
-    onTertiary = RevDarkOnTertiary,
-    tertiaryContainer = RevDarkTertiaryContainer,
-    onTertiaryContainer = RevDarkOnTertiaryContainer,
-    background = RevDarkBackground,
-    onBackground = RevDarkOnSurface,
-    surface = RevDarkSurface,
-    onSurface = RevDarkOnSurface,
-    surfaceDim = RevDarkSurfaceDim,
-    surfaceBright = RevDarkSurfaceBright,
-    surfaceVariant = RevDarkSurfaceVariant,
-    onSurfaceVariant = RevDarkOnSurfaceVariant,
-    surfaceContainerLowest = RevDarkSurfaceLowest,
-    surfaceContainerLow = RevDarkSurfaceLow,
-    surfaceContainer = RevDarkSurfaceContainer,
-    surfaceContainerHigh = RevDarkSurfaceHigh,
-    surfaceContainerHighest = RevDarkSurfaceHighest,
-    outline = RevDarkOutline,
-    outlineVariant = RevDarkOutlineVariant,
-    error = RevDarkError,
-    onError = RevDarkOnError,
-    errorContainer = RevDarkErrorContainer,
-    onErrorContainer = RevDarkOnErrorContainer
-)
-
-private val RevwindLightColorScheme = lightColorScheme(
-    primary = RevLightPrimary,
-    onPrimary = RevLightOnPrimary,
-    primaryContainer = RevLightPrimaryContainer,
-    onPrimaryContainer = RevLightOnPrimaryContainer,
-    secondary = RevLightSecondary,
-    onSecondary = RevLightOnSecondary,
-    secondaryContainer = RevLightSecondaryContainer,
-    onSecondaryContainer = RevLightOnSecondaryContainer,
-    tertiary = RevLightTertiary,
-    onTertiary = RevLightOnTertiary,
-    tertiaryContainer = RevLightTertiaryContainer,
-    onTertiaryContainer = RevLightOnTertiaryContainer,
-    background = RevLightBackground,
-    onBackground = RevLightOnSurface,
-    surface = RevLightSurface,
-    onSurface = RevLightOnSurface,
-    surfaceDim = RevLightSurfaceDim,
-    surfaceBright = RevLightSurfaceBright,
-    surfaceVariant = RevLightSurfaceVariant,
-    onSurfaceVariant = RevLightOnSurfaceVariant,
-    surfaceContainerLowest = RevLightSurfaceLowest,
-    surfaceContainerLow = RevLightSurfaceLow,
-    surfaceContainer = RevLightSurfaceContainer,
-    surfaceContainerHigh = RevLightSurfaceHigh,
-    surfaceContainerHighest = RevLightSurfaceHighest,
-    outline = RevLightOutline,
-    outlineVariant = RevLightOutlineVariant,
-    error = SwiftLightError,
-    onError = Color.White,
-    errorContainer = SwiftLightErrorContainer,
-    onErrorContainer = SwiftLightOnErrorContainer
-)
-
-// --- 3. Crimson (Workspace revwind_design_system.md — Coral Crimson lead on Obsidian) ---
+// --- 2. Crimson (Coral Crimson lead on Obsidian) ---
 private val CrimsonDarkColorScheme = darkColorScheme(
     primary = RevDarkTertiary,
     onPrimary = RevDarkOnTertiary,
@@ -223,7 +157,7 @@ private val CrimsonLightColorScheme = lightColorScheme(
     onErrorContainer = SwiftLightOnErrorContainer
 )
 
-// --- 4. Swift (Original v1.0 Flagship OLED Black + Emerald Green) ---
+// --- 3. Swift / RevBackup Default (100% Matched Swift Backup Olive-Charcoal + Emerald Green) ---
 private val SwiftOrigDarkColorScheme = darkColorScheme(
     primary = OrigSwiftGreen,
     onPrimary = OrigSwiftOnGreen,
@@ -232,7 +166,7 @@ private val SwiftOrigDarkColorScheme = darkColorScheme(
     secondary = OrigSwiftGreen,
     onSecondary = OrigSwiftOnGreen,
     secondaryContainer = OrigSwiftCardSelected,
-    onSecondaryContainer = Color(0xFFD5E8CF),
+    onSecondaryContainer = OrigSwiftNavOnPill,
     tertiary = OrigSwiftWallpaper,
     onTertiary = Color(0xFF2B2100),
     tertiaryContainer = OrigSwiftWarningContainer,
@@ -263,8 +197,8 @@ private val SwiftOrigLightColorScheme = lightColorScheme(
     onPrimaryContainer = Color(0xFF0A330D),
     secondary = Color(0xFF0277BD),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFCFE9FC),
-    onSecondaryContainer = Color(0xFF002D4A),
+    secondaryContainer = Color(0xFFCCE9CE),
+    onSecondaryContainer = Color(0xFF0A330D),
     tertiary = Color(0xFFD97706),
     onTertiary = Color.White,
     tertiaryContainer = Color(0xFFFEF3C7),
@@ -288,7 +222,7 @@ private val SwiftOrigLightColorScheme = lightColorScheme(
     onErrorContainer = Color(0xFF7F1D1D)
 )
 
-// --- 5. Noir (100% Monochromatic) ---
+// --- 4. Noir (100% Monochromatic) ---
 private val NoirDarkColorScheme = darkColorScheme(
     primary = NoirDarkPrimary,
     onPrimary = NoirDarkOnPrimary,
@@ -359,65 +293,75 @@ private val NoirLightColorScheme = lightColorScheme(
 
 private fun extendedColorsFor(
     style: AppThemeStyle,
-    useDark: Boolean
+    useDark: Boolean,
+    amoledBlack: Boolean = false
 ): VaultExtendedColors = when (style) {
-    AppThemeStyle.REVWIND -> if (useDark) {
+    AppThemeStyle.REVWIND, AppThemeStyle.SWIFT -> if (useDark) {
+        val pillContainer = if (amoledBlack) OrigSwiftActionPillAmoled else OrigSwiftActionPillDark
+        val dividerColor = if (amoledBlack) OrigSwiftAmoledDivider else OrigSwiftDivider
         VaultExtendedColors(
-            verified = RevDarkSuccess,
-            onVerified = RevDarkOnSuccess,
-            verifiedContainer = RevDarkSuccessContainer,
-            onVerifiedContainer = RevDarkOnSuccessContainer,
-            warning = RevDarkWarning,
-            warningContainer = RevDarkWarningContainer,
-            onWarningContainer = RevDarkOnWarningContainer,
-            danger = RevDarkError,
-            onDanger = RevDarkOnError,
-            dangerContainer = RevDarkErrorContainer,
-            onDangerContainer = RevDarkOnErrorContainer,
-            cloudAccent = RevDarkSecondary,
-            cloudContainer = RevDarkSecondaryContainer,
-            onCloudContainer = RevDarkOnSecondaryContainer,
-            rootAccent = RevDarkWarning,
-            cardSelected = RevDarkPrimaryContainer,
-            cardBorder = RevDarkOutlineVariant,
-            subtleDivider = RevDarkOutlineVariant,
-            tintApps = RevDarkPrimary,
-            tintMessages = RevDarkSuccess,
-            tintContacts = RevDarkTertiary,
-            tintPaths = RevDarkWarning,
-            tintWallpaper = RevDarkSecondary,
-            tintWifi = RevDarkSecondary,
-            tintCloud = RevDarkSecondary,
-            tintAdb = RevDarkWarning
+            verified = OrigSwiftGreen,
+            onVerified = OrigSwiftOnGreen,
+            verifiedContainer = pillContainer,
+            onVerifiedContainer = OrigSwiftGreenPillText,
+            warning = OrigSwiftWarning,
+            warningContainer = OrigSwiftWarningContainer,
+            onWarningContainer = Color(0xFFFDE68A),
+            danger = OrigSwiftDanger,
+            onDanger = Color(0xFF450A0A),
+            dangerContainer = OrigSwiftDangerContainer,
+            onDangerContainer = Color(0xFFFFD8D6),
+            cloudAccent = OrigSwiftCloud,
+            cloudContainer = Color(0xFF102836),
+            onCloudContainer = Color(0xFFC5ECFF),
+            rootAccent = OrigSwiftGreen,
+            cardSelected = OrigSwiftCardSelected,
+            actionPillContainer = pillContainer,
+            progressTrack = OrigSwiftCardSelected,
+            scallopAccent = OrigSwiftScallopGreen,
+            cardBorder = OrigSwiftCardBorder,
+            subtleDivider = dividerColor,
+            tintApps = OrigSwiftCloud,
+            tintMessages = OrigSwiftMessages,
+            tintContacts = OrigSwiftContacts,
+            tintPaths = OrigSwiftPaths,
+            tintWallpaper = OrigSwiftWallpaper,
+            tintWifi = OrigSwiftWifi,
+            tintCloud = OrigSwiftCloud,
+            tintAdb = OrigSwiftAdb,
+            navBarContainer = OrigSwiftNavBar
         )
     } else {
         VaultExtendedColors(
-            verified = SwiftLightSuccess,
+            verified = OrigSwiftLightPrimary,
             onVerified = Color.White,
-            verifiedContainer = SwiftLightSuccessContainer,
-            onVerifiedContainer = SwiftLightOnSuccessContainer,
-            warning = SwiftLightWarning,
-            warningContainer = SwiftLightWarningContainer,
-            onWarningContainer = SwiftLightOnWarningContainer,
-            danger = SwiftLightError,
+            verifiedContainer = Color(0xFFD5F2D7),
+            onVerifiedContainer = Color(0xFF0A330D),
+            warning = Color(0xFFD97706),
+            warningContainer = Color(0xFFFEF3C7),
+            onWarningContainer = Color(0xFF78350F),
+            danger = Color(0xFFDC2626),
             onDanger = Color.White,
-            dangerContainer = SwiftLightErrorContainer,
-            onDangerContainer = SwiftLightOnErrorContainer,
-            cloudAccent = RevLightSecondary,
-            cloudContainer = RevLightSecondaryContainer,
-            onCloudContainer = RevLightOnSecondaryContainer,
-            rootAccent = SwiftLightWarning,
-            cardSelected = RevLightPrimaryContainer,
-            cardBorder = RevLightOutlineVariant,
-            subtleDivider = RevLightOutlineVariant,
-            tintApps = RevLightPrimary,
-            tintMessages = SwiftLightSuccess,
-            tintContacts = RevLightTertiary,
-            tintPaths = SwiftLightWarning,
-            tintWallpaper = RevLightSecondary,
-            tintWifi = RevLightSecondary,
-            tintCloud = RevLightSecondary,
-            tintAdb = SwiftLightWarning
+            dangerContainer = Color(0xFFFEE2E2),
+            onDangerContainer = Color(0xFF7F1D1D),
+            cloudAccent = Color(0xFF0284C7),
+            cloudContainer = Color(0xFFE0F2FE),
+            onCloudContainer = Color(0xFF0C4A6E),
+            rootAccent = OrigSwiftLightPrimary,
+            cardSelected = Color(0xFFCCE9CE),
+            actionPillContainer = Color(0xFFD5F2D7),
+            progressTrack = Color(0xFFCCE9CE),
+            scallopAccent = OrigSwiftLightPrimary,
+            cardBorder = Color.Transparent,
+            subtleDivider = OrigSwiftLightOutline,
+            tintApps = Color(0xFF0284C7),
+            tintMessages = OrigSwiftLightPrimary,
+            tintContacts = Color(0xFFEA580C),
+            tintPaths = Color(0xFFDC2626),
+            tintWallpaper = Color(0xFFD97706),
+            tintWifi = Color(0xFF7C3AED),
+            tintCloud = Color(0xFF0284C7),
+            tintAdb = Color(0xFF0D9488)
         )
     }
 
@@ -439,6 +383,9 @@ private fun extendedColorsFor(
             onCloudContainer = RevDarkOnPrimaryContainer,
             rootAccent = RevDarkTertiary,
             cardSelected = RevDarkTertiaryContainer,
+            actionPillContainer = RevDarkTertiaryContainer,
+            progressTrack = RevDarkOutlineVariant,
+            scallopAccent = RevDarkTertiary,
             cardBorder = RevDarkOutlineVariant,
             subtleDivider = RevDarkOutlineVariant,
             tintApps = RevDarkTertiary,
@@ -468,6 +415,9 @@ private fun extendedColorsFor(
             onCloudContainer = RevLightOnPrimaryContainer,
             rootAccent = RevLightTertiary,
             cardSelected = RevLightTertiaryContainer,
+            actionPillContainer = RevLightTertiaryContainer,
+            progressTrack = RevLightOutlineVariant,
+            scallopAccent = RevLightTertiary,
             cardBorder = RevLightOutlineVariant,
             subtleDivider = RevLightOutlineVariant,
             tintApps = RevLightTertiary,
@@ -478,67 +428,6 @@ private fun extendedColorsFor(
             tintWifi = RevLightPrimary,
             tintCloud = RevLightPrimary,
             tintAdb = RevLightTertiary
-        )
-    }
-
-    AppThemeStyle.SWIFT -> if (useDark) {
-        VaultExtendedColors(
-            verified = OrigSwiftGreen,
-            onVerified = OrigSwiftOnGreen,
-            verifiedContainer = OrigSwiftGreenDarkContainer,
-            onVerifiedContainer = OrigSwiftGreenPillText,
-            warning = OrigSwiftWarning,
-            warningContainer = OrigSwiftWarningContainer,
-            onWarningContainer = Color(0xFFFDE68A),
-            danger = OrigSwiftDanger,
-            onDanger = Color(0xFF450A0A),
-            dangerContainer = OrigSwiftDangerContainer,
-            onDangerContainer = Color(0xFFFFD8D6),
-            cloudAccent = OrigSwiftCloud,
-            cloudContainer = Color(0xFF102836),
-            onCloudContainer = Color(0xFFC5ECFF),
-            rootAccent = OrigSwiftGreen,
-            cardSelected = OrigSwiftCardSelected,
-            cardBorder = OrigSwiftCardBorder,
-            subtleDivider = OrigSwiftDivider,
-            tintApps = OrigSwiftCloud,
-            tintMessages = OrigSwiftGreen,
-            tintContacts = OrigSwiftContacts,
-            tintPaths = OrigSwiftPaths,
-            tintWallpaper = OrigSwiftWallpaper,
-            tintWifi = OrigSwiftWifi,
-            tintCloud = OrigSwiftCloud,
-            tintAdb = OrigSwiftAdb,
-            navBarContainer = OrigSwiftNavBar
-        )
-    } else {
-        VaultExtendedColors(
-            verified = OrigSwiftLightPrimary,
-            onVerified = Color.White,
-            verifiedContainer = Color(0xFFD5F2D7),
-            onVerifiedContainer = Color(0xFF0A330D),
-            warning = Color(0xFFD97706),
-            warningContainer = Color(0xFFFEF3C7),
-            onWarningContainer = Color(0xFF78350F),
-            danger = Color(0xFFDC2626),
-            onDanger = Color.White,
-            dangerContainer = Color(0xFFFEE2E2),
-            onDangerContainer = Color(0xFF7F1D1D),
-            cloudAccent = Color(0xFF0284C7),
-            cloudContainer = Color(0xFFE0F2FE),
-            onCloudContainer = Color(0xFF0C4A6E),
-            rootAccent = OrigSwiftLightPrimary,
-            cardSelected = Color(0xFFCCE9CE),
-            cardBorder = OrigSwiftLightOutline,
-            subtleDivider = OrigSwiftLightOutline,
-            tintApps = Color(0xFF0284C7),
-            tintMessages = OrigSwiftLightPrimary,
-            tintContacts = Color(0xFFEA580C),
-            tintPaths = Color(0xFFDC2626),
-            tintWallpaper = Color(0xFFD97706),
-            tintWifi = Color(0xFF7C3AED),
-            tintCloud = Color(0xFF0284C7),
-            tintAdb = Color(0xFF0D9488)
         )
     }
 
@@ -560,6 +449,9 @@ private fun extendedColorsFor(
             onCloudContainer = Color(0xFFF5F5F5),
             rootAccent = Color(0xFFFFFFFF),
             cardSelected = Color(0xFF282828),
+            actionPillContainer = Color(0xFF282828),
+            progressTrack = NoirDarkOutlineVariant,
+            scallopAccent = Color(0xFFFFFFFF),
             cardBorder = NoirDarkOutlineVariant,
             subtleDivider = Color(0xFF222222),
             tintApps = Color(0xFFFFFFFF),
@@ -589,6 +481,9 @@ private fun extendedColorsFor(
             onCloudContainer = Color(0xFF141414),
             rootAccent = Color(0xFF111111),
             cardSelected = Color(0xFFDFDFDF),
+            actionPillContainer = Color(0xFFDFDFDF),
+            progressTrack = NoirLightOutlineVariant,
+            scallopAccent = Color(0xFF111111),
             cardBorder = NoirLightOutlineVariant,
             subtleDivider = Color(0xFFD9D9D9),
             tintApps = Color(0xFF111111),
@@ -604,14 +499,13 @@ private fun extendedColorsFor(
 }
 
 private fun colorSchemeFor(style: AppThemeStyle, useDark: Boolean): ColorScheme = when (style) {
-    AppThemeStyle.REVWIND -> if (useDark) RevwindDarkColorScheme else RevwindLightColorScheme
+    AppThemeStyle.REVWIND, AppThemeStyle.SWIFT -> if (useDark) SwiftOrigDarkColorScheme else SwiftOrigLightColorScheme
     AppThemeStyle.CRIMSON -> if (useDark) CrimsonDarkColorScheme else CrimsonLightColorScheme
-    AppThemeStyle.SWIFT -> if (useDark) SwiftOrigDarkColorScheme else SwiftOrigLightColorScheme
     AppThemeStyle.NOIR -> if (useDark) NoirDarkColorScheme else NoirLightColorScheme
 }
 
 /** Material 3 shape scale. */
-val LocalThemeStyle = staticCompositionLocalOf { AppThemeStyle.REVWIND }
+val LocalThemeStyle = staticCompositionLocalOf { AppThemeStyle.SWIFT }
 val LocalDynamicColor = staticCompositionLocalOf { false }
 
 val RevShapes = Shapes(
@@ -619,13 +513,13 @@ val RevShapes = Shapes(
     small = RoundedCornerShape(8.dp),
     medium = RoundedCornerShape(12.dp),
     large = RoundedCornerShape(16.dp),
-    extraLarge = RoundedCornerShape(28.dp)
+    extraLarge = RoundedCornerShape(20.dp)
 )
 
 @Composable
 fun RevBackupTheme(
     themePreference: ThemePreference = ThemePreference.DARK,
-    themeStyle: AppThemeStyle = AppThemeStyle.REVWIND,
+    themeStyle: AppThemeStyle = AppThemeStyle.SWIFT,
     dynamicColor: Boolean = false,
     amoledBlack: Boolean = false,
     reduceMotion: Boolean = false,
@@ -652,20 +546,22 @@ fun RevBackupTheme(
             background = Color.Black,
             surface = Color.Black,
             surfaceDim = Color.Black,
-            surfaceContainerLowest = Color.Black,
-            surfaceContainerLow = Color(0xFF0A0C10),
-            surfaceContainer = Color(0xFF101319),
-            surfaceContainerHigh = Color(0xFF161A22),
-            surfaceContainerHighest = Color(0xFF1E232E)
+            surfaceContainerLowest = Color(0xFF0A0A0A),
+            surfaceContainerLow = Color(0xFF0E0E0E),
+            surfaceContainer = Color(0xFF121212),
+            surfaceContainerHigh = Color(0xFF1A1A1A),
+            surfaceContainerHighest = Color(0xFF222222),
+            surfaceVariant = Color(0xFF1A1A1A),
+            outlineVariant = if (themeStyle.usesSwiftDesign && !dynamicColor) OrigSwiftAmoledDivider else Color(0xFF242424),
+            primaryContainer = if (themeStyle.usesSwiftDesign && !dynamicColor) OrigSwiftActionPillAmoled else baseScheme.primaryContainer
         )
     } else {
         baseScheme
     }
 
-    val extendedColors = extendedColorsFor(themeStyle, useDark)
+    val extendedColors = extendedColorsFor(themeStyle, useDark, useDark && amoledBlack)
 
     val motionBudget = if (reduceMotion) MotionBudget.Paused else MotionBudget.Full
-    val useSwiftTypo = themeStyle == AppThemeStyle.SWIFT && !dynamicColor
 
     CompositionLocalProvider(
         LocalVaultColors provides extendedColors,
@@ -676,7 +572,7 @@ fun RevBackupTheme(
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = if (useSwiftTypo) SwiftTypography else Typography,
+            typography = SwiftTypography,
             shapes = RevShapes,
             content = content
         )
