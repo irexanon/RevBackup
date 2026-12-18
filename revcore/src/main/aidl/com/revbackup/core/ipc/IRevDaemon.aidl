@@ -209,4 +209,44 @@ interface IRevDaemon {
     String readNotificationPolicyPackage(String packageName);
     String backupArtProfiles(String packageName, int userId, String outArchivePath, String passphrase);
     String restoreArtProfiles(String packageName, int userId, int targetUid, String archivePath, String passphrase);
+
+    int forceStopUser(String packageName, int userId);
+    String installApksWithOptions(
+        String packageName,
+        in String[] apkPaths,
+        String installerPackage,
+        int userId,
+        boolean allowDowngrade,
+        boolean grantRuntimePermissions
+    );
+    int uninstallPackageKeepData(String packageName, int userId);
+    int grantPermissionForUser(String packageName, String permission, int userId);
+    int revokePermissionForUser(String packageName, String permission, int userId);
+    int setAppOpForUser(String packageName, String op, String mode, int userId, boolean uidMode);
+    String getAppOpsForUser(String packageName, int userId);
+    boolean setUidNetpolicyMask(int uid, int policyMask);
+    boolean setPackageEnabledState(String packageName, int userId, int enabledState);
+    boolean restoreVerifierGuardIfNeeded();
+    String packDirectoryWithCodec(
+        String sourceDir,
+        String outArchivePath,
+        boolean excludeCache,
+        in String[] includeGlobs,
+        in String[] excludeGlobs,
+        String passphrase,
+        String codecSpec,
+        IRevProgressCallback callback
+    );
+    String backupAppDataTreeWithCodec(
+        String packageName,
+        String sourceDataDir,
+        String sourceDeDataDir,
+        String outArchivePath,
+        boolean excludeCache,
+        in String[] includeGlobs,
+        in String[] excludeGlobs,
+        String passphrase,
+        String codecSpec,
+        IRevProgressCallback callback
+    );
 }

@@ -47,7 +47,7 @@ internal object RevDaemonSystemOps {
                 isDaemon = true
                 start()
             }
-            val boundedTimeout = timeoutSec.coerceIn(2, 600).toLong()
+            val boundedTimeout = timeoutSec.coerceIn(2, 3600).toLong()
             val finished = proc.waitFor(boundedTimeout, TimeUnit.SECONDS)
             if (!finished) {
                 proc.destroyForcibly()
@@ -119,12 +119,41 @@ internal object RevDaemonSystemOps {
         return JSONObject().put("ok", code == 0).put("exitCode", code).put("output", out)
     }
 
-    fun getAppOps(packageName: String): JSONObject {
-        if (!RevSecurityGuards.isValidPackageName(packageName)) {
-            return JSONObject().put("ok", false).put("output", "")
+    fun getAppOps(packageName: String): JSONObject = getAppOpsForUser(packageName, 0)
+
+    fun getAppOpsForUser(packageName: String, userId: Int): JSONObject {
+        if (!RevSecurityGuards.isValidPackageName(packageName) || userId < 0 || userId > 9999) {
+            return JSONObject().put("ok", false).put("output", "").put("uidOutput", "")
         }
-        val (code, out) = runFixedProcess(listOf("appops", "get", packageName), 10)
-        return JSONObject().put("ok", code == 0).put("exitCode", code).put("output", out)
+        val pkgArgs = if (userId > 0) {
+            listOf("appops", "get", "--user", userId.toString(), packageName)
+        } else {
+            listOf("appops", "get", packageName)
+        }
+        val (code, out) = runFixedProcess(pkgArgs, 10)
+        val uidArgs = listOf("appops", "get", "--user", userId.toString(), "--uid", packageName)
+        val (uidCode, uidOut) = runFixedProcess(uidArgs, 10)
+        return JSONObject()
+            .put("ok", code == 0 || uidCode == 0)
+            .put("exitCode", if (code == 0) 0 else uidCode)
+            .put("output", out)
+            .put("uidOutput", if (uidCode == 0) uidOut else "")
+    }
+
+    fun setPackageEnabledState(packageName: String, userId: Int, enabledState: Int): Boolean {
+        if (!RevSecurityGuards.isValidPackageName(packageName) || userId < 0 || userId > 9999) return false
+        if (RevSecurityGuards.isProtectedDaemonTarget(packageName)) return false
+        if (RevDaemonBinderFastOps.setApplicationEnabledSettingFast(packageName, userId, enabledState)) {
+            return true
+        }
+        val cmd = when (enabledState) {
+            android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+            android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER ->
+                listOf("pm", "disable-user", "--user", userId.toString(), packageName)
+            else ->
+                listOf("pm", "enable", "--user", userId.toString(), packageName)
+        }
+        return runFixedProcess(cmd, 10).first == 0
     }
 
     fun readPackageSsaid(packageName: String, userId: Int): JSONObject {
@@ -153,46 +182,72 @@ internal object RevDaemonSystemOps {
 
     fun writePackageSsaid(packageName: String, userId: Int, ssaidHex: String): Boolean {
         if (!RevSecurityGuards.isValidPackageName(packageName) || userId < 0 || userId > 9999) return false
+        if (RevSecurityGuards.isProtectedDaemonTarget(packageName)) return false
         if (!HEX_16_REGEX.matches(ssaidHex.trim())) return false
         val ssaidPath = "/data/system/users/$userId/settings_ssaid.xml"
         val file = File(ssaidPath)
         if (!file.exists()) return false
+        val parentDir = file.parentFile ?: return false
         val abxRes = runFixedProcess(listOf("abx2xml", ssaidPath, "-"), 10)
         val isAbx = abxRes.first == 0 && abxRes.second.contains("<settings")
         val xmlText = if (isAbx) abxRes.second else runCatching { file.readText() }.getOrNull() ?: return false
 
         val escaped = Regex.escape(packageName)
         val match = Regex("<setting\\b[^>]*package=\"$escaped\"[^>]*>").find(xmlText) ?: return false
-        val updatedTag = match.value.replace(Regex("value=\"[^\"]+\""), "value=\"${ssaidHex.trim()}\"")
-            .replace(Regex("defaultValue=\"[^\"]+\""), "defaultValue=\"${ssaidHex.trim()}\"")
+        val cleanHex = ssaidHex.trim()
+        val updatedTag = match.value.replace(Regex("value=\"[^\"]+\""), "value=\"$cleanHex\"")
+            .replace(Regex("defaultValue=\"[^\"]+\""), "defaultValue=\"$cleanHex\"")
         val patchedXml = xmlText.substring(0, match.range.first) + updatedTag + xmlText.substring(match.range.last + 1)
 
-        val tmpXml = File.createTempFile("rev_ssaid_", ".xml")
+        // Preserve crash-safe .bak copy before mutating SSAID registry
+        runCatching { file.copyTo(File("$ssaidPath.bak"), overwrite = true) }
+
+        val stamp = System.nanoTime()
+        val tmpXml = File(parentDir, ".settings_ssaid.$stamp.xml.tmp")
+        val tmpOut = File(parentDir, ".settings_ssaid.$stamp.out.tmp")
         return try {
             tmpXml.writeText(patchedXml)
-            if (isAbx) {
-                val (code, _) = runFixedProcess(listOf("xml2abx", tmpXml.absolutePath, ssaidPath), 10)
-                code == 0
+            val stagedFile = if (isAbx) {
+                val (code, _) = runFixedProcess(listOf("xml2abx", tmpXml.absolutePath, tmpOut.absolutePath), 10)
+                if (code != 0 || !tmpOut.exists() || tmpOut.length() <= 0L) return false
+                val verify = runFixedProcess(listOf("abx2xml", tmpOut.absolutePath, "-"), 10)
+                if (verify.first != 0 || !verify.second.contains("<settings") || !verify.second.contains(cleanHex)) {
+                    return false
+                }
+                tmpOut
             } else {
-                file.writeText(patchedXml)
-                true
+                tmpXml
             }
+            runCatching {
+                android.system.Os.chown(stagedFile.absolutePath, 1000, 1000)
+                android.system.Os.chmod(stagedFile.absolutePath, 0b110_000_000) // 0600
+            }
+            RevPosixFs.atomicReplaceFile(stagedFile, file)
+            RevPosixFs.restoreconRecursive(file)
+            true
+        } catch (_: Throwable) {
+            false
         } finally {
-            tmpXml.delete()
+            runCatching { if (tmpXml.exists()) tmpXml.delete() }
+            runCatching { if (tmpOut.exists()) tmpOut.delete() }
         }
     }
 
     fun getNetpolicy(uid: Int): JSONObject {
         if (uid <= 0) return JSONObject().put("ok", false)
+        val mask = RevDaemonBinderFastOps.getUidNetPolicyMaskFast(uid)
         val bl = runFixedProcess(listOf("cmd", "netpolicy", "list", "restrict-background-blacklist"), 8)
         val wl = runFixedProcess(listOf("cmd", "netpolicy", "list", "restrict-background-whitelist"), 8)
         val uidStr = uid.toString()
         val blSet = Regex("\\b\\d+\\b").findAll(bl.second).map { it.value }.toSet()
         val wlSet = Regex("\\b\\d+\\b").findAll(wl.second).map { it.value }.toSet()
+        val restrictBg = (uidStr in blSet) || (mask >= 0 && (mask and 1) != 0)
+        val whitelisted = (uidStr in wlSet) || (mask >= 0 && (mask and 4) != 0)
         return JSONObject()
-            .put("ok", bl.first == 0 || wl.first == 0)
-            .put("restrict_background", uidStr in blSet)
-            .put("whitelist", uidStr in wlSet)
+            .put("ok", mask >= 0 || bl.first == 0 || wl.first == 0)
+            .put("restrict_background", restrictBg)
+            .put("whitelist", whitelisted)
+            .put("uid_policy_mask", mask)
     }
 
     fun setNetpolicy(uid: Int, restrictBackground: Boolean, whitelist: Boolean): Boolean {
@@ -205,6 +260,14 @@ internal object RevDaemonSystemOps {
         val r2 = runFixedProcess(listOf("cmd", "netpolicy", wlAction, "restrict-background-whitelist", uid.toString()), 8)
         if (r2.first != 0) ok = false
         return ok
+    }
+
+    fun setUidNetpolicyMask(uid: Int, policyMask: Int): Boolean {
+        if (uid <= 0 || policyMask < 0) return false
+        if (RevDaemonBinderFastOps.setUidNetPolicyMaskFast(uid, policyMask)) return true
+        val restrictBg = (policyMask and 1) != 0
+        val whitelist = (policyMask and 4) != 0
+        return setNetpolicy(uid, restrictBg, whitelist)
     }
 
     fun getBatteryWhitelist(packageName: String): Boolean {
@@ -440,11 +503,20 @@ internal object RevDaemonSystemOps {
         val targetDir = resolvePhoneCategoryDir(category, forRestore = true)
             ?: return JSONObject().put("ok", false).put("code", "ERR_NOT_FOUND").put("message", "Target directory not found for $category")
         return runCatching {
-            val rcsUid = if (category == "rcs") {
-                queryPackageState("com.google.android.apps.messaging", 0).optInt("uid", -1)
-            } else -1
-            if (category == "rcs" && !targetDir.exists()) {
+            val (targetUid, targetGid) = when (category) {
+                "wifi" -> 1000 to 1000      // AID_SYSTEM
+                "bluetooth" -> 1002 to 1002 // AID_BLUETOOTH
+                "rcs" -> {
+                    val u = queryPackageState("com.google.android.apps.messaging", 0).optInt("uid", -1)
+                    u to u
+                }
+                else -> -1 to -1
+            }
+            if (!targetDir.exists()) {
                 targetDir.mkdirs()
+                if (targetUid > 0) {
+                    runCatching { android.system.Os.chown(targetDir.absolutePath, targetUid, targetGid) }
+                }
             }
             val stats = RevArchiveEngine.unpackArchiveToTargets(
                 archiveFile = File(archivePath),
@@ -452,8 +524,8 @@ internal object RevDaemonSystemOps {
                     RevArchiveEngine.RestoreTarget(
                         archivePrefix = category,
                         targetDir = targetDir,
-                        targetUid = rcsUid,
-                        targetGid = rcsUid,
+                        targetUid = targetUid,
+                        targetGid = targetGid,
                         restoreSelinux = true,
                         requireExplicitOwnership = false
                     )
@@ -464,6 +536,9 @@ internal object RevDaemonSystemOps {
                     runCatching { callback?.onProgress(pct, "restoring-$category", item, done, total) }
                 }
             )
+            if (targetUid > 0) {
+                RevPosixFs.chownRecursive(targetDir, targetUid, targetGid)
+            }
             RevPosixFs.restoreconRecursive(targetDir)
             var wifiFallbackAdded = 0
             var wifiEnterpriseCount = 0
@@ -513,10 +588,15 @@ internal object RevDaemonSystemOps {
     }
 
     private fun resolvePhoneCategoryDir(category: String, forRestore: Boolean = false): File? = when (category) {
-        "wifi" -> listOf(
-            File("/data/misc/apexdata/com.android.wifi"),
-            File("/data/misc/wifi")
-        ).firstOrNull { it.exists() && it.isDirectory }
+        "wifi" -> {
+            val candidates = listOf(
+                File("/data/misc_ce/0/apexdata/com.android.wifi"),
+                File("/data/misc/apexdata/com.android.wifi"),
+                File("/data/misc/wifi")
+            )
+            candidates.firstOrNull { File(it, "WifiConfigStore.xml").exists() }
+                ?: candidates.firstOrNull { it.exists() && it.isDirectory }
+        }
         "bluetooth" -> File("/data/misc/bluedroid").takeIf { it.exists() || forRestore }
         "rcs" -> File("/data/user/0/com.google.android.apps.messaging/databases").takeIf { it.exists() || forRestore }
         else -> null
@@ -547,6 +627,9 @@ internal object RevDaemonSystemOps {
         if (!RevSecurityGuards.isValidPackageName(packageName)) {
             return JSONObject().put("ok", false).put("message", "Invalid package name")
         }
+        if (RevSecurityGuards.isProtectedDaemonTarget(packageName)) {
+            return JSONObject().put("ok", false).put("message", "Refusing to system-mount protected package $packageName")
+        }
         if (!RevSecurityGuards.isAllowedReadPath(apkPath)) {
             return JSONObject().put("ok", false).put("message", "Invalid APK path")
         }
@@ -561,24 +644,84 @@ internal object RevDaemonSystemOps {
                     "id=revbackup_sysmount\nname=RevBackup SysMount\nversion=v1\nversionCode=1\nauthor=RevBackup\ndescription=System app mount entries managed by RevBackup\n"
                 )
             }
-            File(apkPath).copyTo(File(targetDir, "base.apk"), overwrite = true)
+            val copiedApks = mutableListOf<File>()
+            val baseDst = File(targetDir, "base.apk")
+            File(apkPath).copyTo(baseDst, overwrite = true)
+            copiedApks.add(baseDst)
             for (split in splitPaths) {
                 if (RevSecurityGuards.isAllowedReadPath(split)) {
                     val f = File(split)
                     if (f.exists() && f.isFile) {
-                        f.copyTo(File(targetDir, f.name), overwrite = true)
+                        val splitDst = File(targetDir, f.name)
+                        f.copyTo(splitDst, overwrite = true)
+                        copiedApks.add(splitDst)
                     }
                 }
             }
-            RevPosixFs.restoreconRecursive(targetDir)
+            extractNativeLibsForSysMount(copiedApks, targetDir)
+            enforceSysMountPermissions(modRoot)
+            RevPosixFs.restoreconRecursive(modRoot)
             JSONObject().put("ok", true).put("message", "Mounted $packageName under system/$sub")
         }.getOrElse { err ->
             JSONObject().put("ok", false).put("message", err.message ?: "Mount failed")
         }
     }
 
+    private fun extractNativeLibsForSysMount(apks: List<File>, targetDir: File) {
+        val supportedAbis = android.os.Build.SUPPORTED_ABIS.orEmpty().toList()
+        if (supportedAbis.isEmpty()) return
+        val abiToSysDir = mapOf(
+            "arm64-v8a" to "arm64",
+            "armeabi-v7a" to "arm",
+            "armeabi" to "arm",
+            "x86_64" to "x86_64",
+            "x86" to "x86"
+        )
+        // Prefer primary device ABI that actually exists across the APK bundle
+        for (abi in supportedAbis) {
+            val sysAbiDir = abiToSysDir[abi] ?: continue
+            var extractedAny = false
+            val prefix = "lib/$abi/"
+            for (apk in apks) {
+                runCatching {
+                    java.util.zip.ZipFile(apk).use { zf ->
+                        val entries = zf.entries()
+                        while (entries.hasMoreElements()) {
+                            val entry = entries.nextElement()
+                            if (entry.isDirectory || !entry.name.startsWith(prefix) || !entry.name.endsWith(".so")) continue
+                            val soName = entry.name.removePrefix(prefix)
+                            if (soName.contains('/') || soName.contains("..")) continue
+                            val outSo = File(File(targetDir, "lib/$sysAbiDir").apply { mkdirs() }, soName)
+                            zf.getInputStream(entry).use { inp ->
+                                outSo.outputStream().use { out -> inp.copyTo(out, 128 * 1024) }
+                            }
+                            extractedAny = true
+                        }
+                    }
+                }
+            }
+            if (extractedAny) break
+        }
+    }
+
+    private fun enforceSysMountPermissions(root: File) {
+        fun walk(f: File) {
+            if (RevPosixFs.isSymlink(f)) return
+            val isDir = f.isDirectory
+            runCatching {
+                android.system.Os.chown(f.absolutePath, 0, 0)
+                android.system.Os.chmod(f.absolutePath, if (isDir) 0b111_101_101 else 0b110_100_100) // 0755 / 0644
+            }
+            if (isDir) {
+                f.listFiles()?.forEach { walk(it) }
+            }
+        }
+        if (root.exists()) walk(root)
+    }
+
     fun unmountSystemApp(packageName: String): Boolean {
         if (!RevSecurityGuards.isValidPackageName(packageName)) return false
+        if (RevSecurityGuards.isProtectedDaemonTarget(packageName)) return false
         var deleted = false
         for (sub in listOf("app", "priv-app")) {
             val dir = File("$SYSMOUNT_MODULE_DIR/system/$sub/$packageName")
@@ -594,8 +737,82 @@ internal object RevDaemonSystemOps {
         if (!modRoot.exists()) {
             return JSONObject().put("ok", true).put("message", "SysMount module not present")
         }
+        enforceSysMountPermissions(modRoot)
         val ok = RevPosixFs.restoreconRecursive(modRoot)
         return JSONObject().put("ok", ok).put("message", if (ok) "SELinux labels refreshed" else "restorecon returned non-zero")
+    }
+
+    private const val VERIFIER_GUARD_FILE = "/data/adb/revbackup/.verifier_guard.json"
+    private val verifierGuardLock = Any()
+
+    fun restoreVerifierGuardIfNeeded(): Boolean = synchronized(verifierGuardLock) {
+        if (android.os.Process.myUid() != 0) return false
+        val guardFile = File(VERIFIER_GUARD_FILE)
+        if (!guardFile.exists()) return false
+        return runCatching {
+            val json = JSONObject(guardFile.readText())
+            val prevVerifyAdb = json.optString("verifier_verify_adb_installs", "")
+            val prevConsent = json.optString("package_verifier_user_consent", "")
+            if (prevVerifyAdb.isNotBlank() && prevVerifyAdb != "null") {
+                putSystemSetting("global", "verifier_verify_adb_installs", prevVerifyAdb)
+            } else {
+                deleteSystemSetting("global", "verifier_verify_adb_installs")
+            }
+            if (prevConsent.isNotBlank() && prevConsent != "null") {
+                putSystemSetting("global", "package_verifier_user_consent", prevConsent)
+            }
+            guardFile.delete()
+            true
+        }.getOrDefault(false)
+    }
+
+    fun <T> withInstallVerifierGuard(block: () -> T): T {
+        if (android.os.Process.myUid() != 0) return block()
+        var toggled = false
+        synchronized(verifierGuardLock) {
+            runCatching {
+                val state = RevDaemonBinderFastOps.inspectInstallVerifierState()
+                if (state.optBoolean("may_stall_batch_installs", false)) {
+                    val prevVerifyAdb = getSystemSetting("global", "verifier_verify_adb_installs").optString("value", "1").trim()
+                    val prevConsent = getSystemSetting("global", "package_verifier_user_consent").optString("value", "").trim()
+                    val guardFile = File(VERIFIER_GUARD_FILE)
+                    guardFile.parentFile?.mkdirs()
+                    val payload = JSONObject()
+                        .put("verifier_verify_adb_installs", prevVerifyAdb)
+                        .put("package_verifier_user_consent", prevConsent)
+                        .put("ts", System.currentTimeMillis())
+                        .toString()
+                    guardFile.writeText(payload)
+                    runCatching { android.system.Os.chmod(guardFile.absolutePath, 0b110_000_000) }
+                    if (putSystemSetting("global", "verifier_verify_adb_installs", "0")) {
+                        toggled = true
+                    } else {
+                        guardFile.delete()
+                    }
+                }
+            }
+        }
+        return try {
+            block()
+        } finally {
+            if (toggled) {
+                restoreVerifierGuardIfNeeded()
+            }
+        }
+    }
+
+    private fun isTrustedRootOwnedExecutable(path: String): Boolean {
+        val f = File(path)
+        if (!f.exists() || !f.isFile || !f.canExecute()) return false
+        if (!com.revbackup.core.privilege.RootShell.isTrustedRootBinaryPath(path)) return false
+        if (android.os.Process.myUid() == 0) {
+            val st = RevPosixFs.fastStat(f)
+            if (!st.isRegularFile || st.isSymlink) return false
+            if (st.uid != 0) return false
+            // Reject group-writable or world-writable root binaries (022)
+            if ((st.mode and 0b000_010_010) != 0) return false
+        }
+        return true
     }
 
     fun runRclone(configPath: String, args: List<String>, timeoutSec: Int): JSONObject {
@@ -614,11 +831,13 @@ internal object RevDaemonSystemOps {
             "/data/adb/ap/bin/rclone",
             "/data/adb/magisk/rclone",
             "/data/adb/modules/rclone/system/bin/rclone",
-            "/data/data/com.termux/files/usr/bin/rclone",
-            "/data/local/tmp/revbackup/bin/rclone",
             "/system/bin/rclone",
-            "/system/xbin/rclone"
-        ).firstOrNull { File(it).canExecute() } ?: "rclone"
+            "/system/xbin/rclone",
+            "/vendor/bin/rclone"
+        ).firstOrNull { isTrustedRootOwnedExecutable(it) }
+            ?: return JSONObject()
+                .put("exitCode", 127)
+                .put("output", "ERR_RCLONE_NOT_INSTALLED: Trusted root-owned rclone binary not found under /data/adb/revbackup/bin/rclone")
 
         val argv = buildList {
             add(bin)
@@ -633,7 +852,7 @@ internal object RevDaemonSystemOps {
             "SSL_CERT_DIR" to "/system/etc/security/cacerts",
             "HOME" to rcloneHome
         )
-        val (code, out) = runFixedProcessWithEnv(argv, env, timeoutSec.coerceIn(5, 600))
+        val (code, out) = runFixedProcessWithEnv(argv, env, timeoutSec.coerceIn(5, 3600))
         return JSONObject().put("exitCode", code).put("output", out)
     }
 
@@ -788,24 +1007,37 @@ internal object RevDaemonSystemOps {
         // Keep atomic .xml.bak safety backup before mutating system notification policy
         runCatching { file.copyTo(File("$NOTIFICATION_POLICY_PATH.bak"), overwrite = true) }
 
-        val tmpXml = File.createTempFile("rev_notif_", ".xml")
+        val parentDir = file.parentFile ?: return false
+        val stamp = System.nanoTime()
+        val tmpXml = File(parentDir, ".notification_policy.$stamp.xml.tmp")
+        val tmpOut = File(parentDir, ".notification_policy.$stamp.out.tmp")
         return try {
             tmpXml.writeText(merged)
-            val ok = if (isAbx) {
-                val (code, _) = runFixedProcess(listOf("xml2abx", tmpXml.absolutePath, NOTIFICATION_POLICY_PATH), 10)
-                code == 0
+            val stagedFile = if (isAbx) {
+                val (code, _) = runFixedProcess(listOf("xml2abx", tmpXml.absolutePath, tmpOut.absolutePath), 10)
+                if (code != 0 || !tmpOut.exists() || tmpOut.length() <= 0L) return false
+                val verify = runFixedProcess(listOf("abx2xml", tmpOut.absolutePath, "-"), 10)
+                if (verify.first != 0 || !verify.second.contains("<notification-policy")) {
+                    return false
+                }
+                tmpOut
             } else {
-                file.writeText(merged)
-                true
+                tmpXml
             }
-            if (ok) {
-                cachedNotifXmlText = ""
-                cachedNotifXmlReadAtMs = 0L
-                RevPosixFs.restoreconRecursive(file)
+            runCatching {
+                android.system.Os.chown(stagedFile.absolutePath, 1000, 1000)
+                android.system.Os.chmod(stagedFile.absolutePath, 0b110_000_000) // 0600
             }
-            ok
+            RevPosixFs.atomicReplaceFile(stagedFile, file)
+            cachedNotifXmlText = ""
+            cachedNotifXmlReadAtMs = 0L
+            RevPosixFs.restoreconRecursive(file)
+            true
+        } catch (_: Throwable) {
+            false
         } finally {
-            tmpXml.delete()
+            runCatching { if (tmpXml.exists()) tmpXml.delete() }
+            runCatching { if (tmpOut.exists()) tmpOut.delete() }
         }
     }
 

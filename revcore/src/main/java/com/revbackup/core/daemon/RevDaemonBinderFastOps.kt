@@ -63,6 +63,12 @@ internal object RevDaemonBinderFastOps {
     @Volatile private var cachedAppOpsSetMode: Method? = null
     @Volatile private var cachedAppOpsSetUidMode: Method? = null
 
+    @Volatile private var cachedNetPolicy: Any? = null
+    @Volatile private var cachedNetPolicyGetUid: Method? = null
+    @Volatile private var cachedNetPolicySetUid: Method? = null
+
+    @Volatile private var cachedPmSetAppEnabled: Method? = null
+
     private fun getServiceBinder(name: String): IBinder? = runCatching {
         val m = serviceManagerGetService ?: Class.forName("android.os.ServiceManager")
             .getMethod("getService", String::class.java)
@@ -107,6 +113,16 @@ internal object RevDaemonBinderFastOps {
             val stubCls = Class.forName("com.android.internal.app.IAppOpsService\$Stub")
             stubCls.getMethod("asInterface", IBinder::class.java).invoke(null, binder)
                 ?.also { cachedAppOps = it }
+        }.getOrNull()
+    }
+
+    private fun getNetworkPolicyManager(): Any? {
+        cachedNetPolicy?.let { return it }
+        return runCatching {
+            val binder = getServiceBinder("netpolicy") ?: return null
+            val stubCls = Class.forName("android.net.INetworkPolicyManager\$Stub")
+            stubCls.getMethod("asInterface", IBinder::class.java).invoke(null, binder)
+                ?.also { cachedNetPolicy = it }
         }.getOrNull()
     }
 
@@ -177,6 +193,7 @@ internal object RevDaemonBinderFastOps {
                     .put("ok", true)
                     .put("installed", isInstalled)
                     .put("hidden", !isInstalled && appInfo.uid > 0)
+                    .put("enabled", appInfo.enabled)
                     .put("uid", appInfo.uid)
             }
         }.getOrNull()
@@ -318,7 +335,7 @@ internal object RevDaemonBinderFastOps {
         }.getOrDefault(-1)
     }
 
-    fun setAppOpModeFast(packageName: String, op: String, mode: String, userId: Int = 0): Boolean {
+    fun setAppOpModeFast(packageName: String, op: String, mode: String, userId: Int = 0, uidModeOnly: Boolean = false): Boolean {
         if (!RevSecurityGuards.isValidPackageName(packageName)) return false
         val modeInt = appOpModeToInt(mode)
         if (modeInt < 0) return false
@@ -326,21 +343,23 @@ internal object RevDaemonBinderFastOps {
         if (opCode < 0) return false
         val uid = resolvePackageUidFast(packageName, userId)
         if (uid <= 0) return false
-        return setAppOpCodeFast(packageName, uid, opCode, modeInt)
+        return setAppOpCodeFast(packageName, uid, opCode, modeInt, uidModeOnly)
     }
 
-    private fun setAppOpCodeFast(packageName: String, uid: Int, opCode: Int, modeInt: Int): Boolean {
+    private fun setAppOpCodeFast(packageName: String, uid: Int, opCode: Int, modeInt: Int, uidModeOnly: Boolean = false): Boolean {
         return runCatching {
             val svc = getAppOpsService() ?: return false
-            val setMode = cachedAppOpsSetMode ?: svc.javaClass.getMethod(
-                "setMode",
-                Int::class.javaPrimitiveType,
-                Int::class.javaPrimitiveType,
-                String::class.java,
-                Int::class.javaPrimitiveType
-            ).also { cachedAppOpsSetMode = it }
-            setMode.invoke(svc, opCode, uid, packageName, modeInt)
-            runCatching {
+            if (!uidModeOnly) {
+                val setMode = cachedAppOpsSetMode ?: svc.javaClass.getMethod(
+                    "setMode",
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                    String::class.java,
+                    Int::class.javaPrimitiveType
+                ).also { cachedAppOpsSetMode = it }
+                setMode.invoke(svc, opCode, uid, packageName, modeInt)
+            }
+            val uidApplied = runCatching {
                 val setUidMode = cachedAppOpsSetUidMode ?: svc.javaClass.getMethod(
                     "setUidMode",
                     Int::class.javaPrimitiveType,
@@ -348,7 +367,64 @@ internal object RevDaemonBinderFastOps {
                     Int::class.javaPrimitiveType
                 ).also { cachedAppOpsSetUidMode = it }
                 setUidMode.invoke(svc, opCode, uid, modeInt)
-            }
+                true
+            }.getOrDefault(false)
+            !uidModeOnly || uidApplied
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Reads the live per-UID `INetworkPolicyManager.getUidPolicy(uid)` bitmask (e.g. `POLICY_NONE=0`,
+     * `POLICY_REJECT_METERED_BACKGROUND=1`, `POLICY_ALLOW_METERED_BACKGROUND=4`, OEM Wi-Fi/cellular
+     * firewall flags). Returns `-1` if unavailable.
+     */
+    fun getUidNetPolicyMaskFast(uid: Int): Int {
+        if (uid <= 0) return -1
+        return runCatching {
+            val np = getNetworkPolicyManager() ?: return -1
+            val m = cachedNetPolicyGetUid ?: np.javaClass.getMethod(
+                "getUidPolicy",
+                Int::class.javaPrimitiveType
+            ).also { cachedNetPolicyGetUid = it }
+            (m.invoke(np, uid) as? Int) ?: -1
+        }.getOrDefault(-1)
+    }
+
+    /**
+     * Applies and verifies the live per-UID `INetworkPolicyManager.setUidPolicy(uid, policyMask)` bitmask.
+     */
+    fun setUidNetPolicyMaskFast(uid: Int, policyMask: Int): Boolean {
+        if (uid <= 0 || policyMask < 0) return false
+        return runCatching {
+            val np = getNetworkPolicyManager() ?: return false
+            val m = cachedNetPolicySetUid ?: np.javaClass.getMethod(
+                "setUidPolicy",
+                Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType
+            ).also { cachedNetPolicySetUid = it }
+            m.invoke(np, uid, policyMask)
+            val verify = getUidNetPolicyMaskFast(uid)
+            verify < 0 || verify == policyMask
+        }.getOrDefault(false)
+    }
+
+    /**
+     * In-process `IPackageManager.setApplicationEnabledSetting(packageName, newState, flags, userId, callingPackage)`.
+     */
+    fun setApplicationEnabledSettingFast(packageName: String, userId: Int, enabledState: Int): Boolean {
+        if (!RevSecurityGuards.isValidPackageName(packageName) || userId < 0 || userId > 9999) return false
+        if (enabledState !in 0..4) return false
+        return runCatching {
+            val pm = getPackageManager() ?: return false
+            val m = cachedPmSetAppEnabled ?: pm.javaClass.getMethod(
+                "setApplicationEnabledSetting",
+                String::class.java,
+                Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType,
+                String::class.java
+            ).also { cachedPmSetAppEnabled = it }
+            m.invoke(pm, packageName, enabledState, 0, userId, "com.android.shell")
             true
         }.getOrDefault(false)
     }

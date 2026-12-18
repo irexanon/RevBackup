@@ -50,6 +50,20 @@ internal class RevScheduleRunner(
 
     private val isRooted: Boolean get() = isRootedProvider()
 
+    private suspend fun loadAppsForSchedule(usersSpec: String): List<AppEntry> {
+        val availableUserIds = if (isRooted) {
+            runCatching { systemManager.listUsers().map { it.id } }.getOrDefault(listOf(0))
+        } else {
+            listOf(0)
+        }
+        val targetUserIds = parseUsersSpec(usersSpec, availableUserIds)
+        return targetUserIds.flatMap { uid ->
+            loadAppsProvider(uid).first.map { app ->
+                if (app.userId == uid) app else app.copy(userId = uid)
+            }
+        }
+    }
+
     private data class ScheduledJobOutcome(
         val runStatus: OperationRunStatus,
         val succeededCount: Int,
@@ -281,9 +295,11 @@ internal class RevScheduleRunner(
             if (job.action.equals("restore", ignoreCase = true)) {
                 return@catching triggerScheduledRestore(job, effectiveTags, cfg.favoritePackages, awaitCompletion = false)
             }
-            when (job.category) {
+            when (job.category.lowercase(Locale.US)) {
                 "phone_data" -> {
-                    val cats = job.items.ifEmpty { listOf("messages", "contacts", "call_logs", "calendar", "wallpapers") }
+                    val rawCats = job.items.ifEmpty { job.specialCategories }
+                        .ifEmpty { listOf("messages", "contacts", "call_logs", "calendar", "wallpaper") }
+                    val cats = RevPhoneDataEngine.normalizeCategories(rawCats)
                     val opid = specialCoordinator.startSpecialBackup(cats, "", job.destId)
                     observeManualScheduleOp(job, opid, "Phone data backup") {
                         if (job.keepCount > 0) phoneDataEngine.pruneSpecialBackups(job.keepCount)
@@ -298,14 +314,14 @@ internal class RevScheduleRunner(
                     }
                     return@catching "Running Wi-Fi networks backup…"
                 }
-                "wallpapers" -> {
+                "wallpapers", "wallpaper" -> {
                     val opid = specialCoordinator.startSpecialBackup(listOf("wallpaper"), "", job.destId)
                     observeManualScheduleOp(job, opid, "Scheduled wallpapers backup") {
                         if (job.keepCount > 0) phoneDataEngine.pruneSpecialBackups(job.keepCount)
                     }
                     return@catching "Running wallpapers backup…"
                 }
-                "folders" -> {
+                "folders", "folder" -> {
                     val path = job.folderPath.trim()
                     if (path.isBlank()) return@catching "No folder configured on '${job.name}'."
                     val opid = if (path.startsWith("content://")) {
@@ -324,7 +340,7 @@ internal class RevScheduleRunner(
                     val labelCfg = cfg.appLabelConfigs.firstOrNull { it.id == job.configId }
                         ?: cfg.appLabelConfigs.firstOrNull { it.labelName.equals(job.tagFilter, ignoreCase = true) }
                         ?: return@catching "App Config '${job.configId.ifBlank { job.name }}' not found."
-                    val (apps, _) = loadAppsProvider(0)
+                    val apps = loadAppsForSchedule(job.usersSpec)
                     val targets = selectAppsForLabelConfig(apps, labelCfg, effectiveTags, cfg.favoritePackages)
                     if (targets.isEmpty()) return@catching "No installed apps matched config '${labelCfg.name}'."
                     val opid = backupCoordinator.startBatchBackup(
@@ -346,7 +362,7 @@ internal class RevScheduleRunner(
                     return@catching "Running config '${labelCfg.name}' for ${targets.size} app(s)…"
                 }
             }
-            val (apps, _) = loadAppsProvider(0)
+            val apps = loadAppsForSchedule(job.usersSpec)
             val targets = selectTargetApps(apps, job, effectiveTags, cfg.favoritePackages)
             if (targets.isEmpty()) return@catching "No installed apps matched '${job.name}'."
             val (_, backend) = PrivilegeManager.resolveProviderAndBackend(env.appContext)
@@ -424,6 +440,8 @@ internal class RevScheduleRunner(
             val dayMatches = job.days.isEmpty() || job.days.contains(dayOfWeek)
             if (!retryDue && (!dayMatches || !isScheduleDue(job, nowCal))) continue
 
+            val normCat = job.category.lowercase(Locale.US)
+            val normSpecialItems = RevPhoneDataEngine.normalizeCategories(job.items.ifEmpty { job.specialCategories })
             val blockPair: Pair<String, String>? = when {
                 cfg.thermalThrottle && tempTenthsC >= 440 ->
                     SchedulePlannerMath.BLOCK_HOT_DEVICE to "Device temperature ${tempTenthsC / 10.0}°C exceeds safe backup threshold"
@@ -433,9 +451,9 @@ internal class RevScheduleRunner(
                     SchedulePlannerMath.BLOCK_NOT_CHARGING to "Waiting for charger"
                 batteryPercent < job.minBattery ->
                     SchedulePlannerMath.BLOCK_LOW_BATTERY to "Battery $batteryPercent% below ${job.minBattery}% minimum"
-                (job.category == "wifi" || (job.category == "phone_data" && "wifi" in job.items)) && !isRooted ->
+                (normCat == "wifi" || (normCat == "phone_data" && "wifi" in normSpecialItems)) && !isRooted ->
                     SchedulePlannerMath.BLOCK_WIFI_PRIVILEGED to "Wi-Fi backup requires Root access"
-                job.category == "phone_data" && "messages" in job.items &&
+                normCat == "phone_data" && "messages" in normSpecialItems &&
                     ContextCompat.checkSelfPermission(env.appContext, Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED ->
                     SchedulePlannerMath.BLOCK_MISSING_PERMISSIONS to "Grant SMS permission in RevBackup to run scheduled messages backup"
                 else -> null
@@ -499,18 +517,38 @@ internal class RevScheduleRunner(
         awaitCompletion: Boolean
     ): String {
         val globalPass = store.readGlobalPassphrase()
-        when (job.category) {
+        when (job.category.lowercase(Locale.US)) {
             "phone_data" -> {
                 val backups = phoneDataEngine.listSpecialBackupsLocal()
                 val latest = backups.maxByOrNull { it.createdAt }
                     ?: error("ERR_NOT_FOUND: No local phone data backup available to restore for '${job.name}'")
-                val cats = job.items.ifEmpty { latest.categories }
+                val cats = RevPhoneDataEngine.normalizeCategories(
+                    job.items.ifEmpty { job.specialCategories }.ifEmpty { latest.categories }
+                )
                 val opid = specialCoordinator.startSpecialRestore(latest.ref, cats, globalPass)
                 if (awaitCompletion) tracker.runningJobs[opid]?.join()
                 else observeManualScheduleOp(job, opid, "Scheduled phone data restore")
                 return "Running scheduled phone data restore (${cats.size} categories)…"
             }
-            "folders" -> {
+            "wifi" -> {
+                val backups = phoneDataEngine.listSpecialBackupsLocal().filter { "wifi" in RevPhoneDataEngine.normalizeCategories(it.categories) }
+                val latest = backups.maxByOrNull { it.createdAt }
+                    ?: error("ERR_NOT_FOUND: No local Wi-Fi backup available to restore for '${job.name}'")
+                val opid = specialCoordinator.startSpecialRestore(latest.ref, listOf("wifi"), globalPass)
+                if (awaitCompletion) tracker.runningJobs[opid]?.join()
+                else observeManualScheduleOp(job, opid, "Scheduled Wi-Fi restore")
+                return "Running scheduled Wi-Fi restore…"
+            }
+            "wallpapers", "wallpaper" -> {
+                val backups = phoneDataEngine.listSpecialBackupsLocal().filter { "wallpaper" in RevPhoneDataEngine.normalizeCategories(it.categories) }
+                val latest = backups.maxByOrNull { it.createdAt }
+                    ?: error("ERR_NOT_FOUND: No local wallpapers backup available to restore for '${job.name}'")
+                val opid = specialCoordinator.startSpecialRestore(latest.ref, listOf("wallpaper"), globalPass)
+                if (awaitCompletion) tracker.runningJobs[opid]?.join()
+                else observeManualScheduleOp(job, opid, "Scheduled wallpapers restore")
+                return "Running scheduled wallpapers restore…"
+            }
+            "folders", "folder" -> {
                 val targetPath = job.folderPath.trim()
                 val allPaths = browser.listPathBackups()
                 val latest = (if (targetPath.isNotBlank()) allPaths.filter { it.sourcePath == targetPath } else allPaths)
@@ -546,7 +584,7 @@ internal class RevScheduleRunner(
         favoritePackages: Set<String>
     ): ScheduledJobOutcome {
         val globalPass = store.readGlobalPassphrase()
-        return when (job.category) {
+        return when (job.category.lowercase(Locale.US)) {
             "phone_data" -> {
                 val backups = phoneDataEngine.listSpecialBackupsLocal()
                 val latest = backups.maxByOrNull { it.createdAt }
@@ -554,11 +592,33 @@ internal class RevScheduleRunner(
                         OperationRunStatus.FAILED, 0, 1,
                         "No local phone data backup found", "ERR_NOT_FOUND: No local phone data backup"
                     )
-                val cats = job.items.ifEmpty { latest.categories }
+                val cats = RevPhoneDataEngine.normalizeCategories(
+                    job.items.ifEmpty { job.specialCategories }.ifEmpty { latest.categories }
+                )
                 val opid = specialCoordinator.startSpecialRestore(latest.ref, cats, globalPass)
                 awaitOpOutcome(opid, "Phone data restore")
             }
-            "folders" -> {
+            "wifi" -> {
+                val backups = phoneDataEngine.listSpecialBackupsLocal().filter { "wifi" in RevPhoneDataEngine.normalizeCategories(it.categories) }
+                val latest = backups.maxByOrNull { it.createdAt }
+                    ?: return ScheduledJobOutcome(
+                        OperationRunStatus.FAILED, 0, 1,
+                        "No local Wi-Fi backup found", "ERR_NOT_FOUND: No local Wi-Fi backup"
+                    )
+                val opid = specialCoordinator.startSpecialRestore(latest.ref, listOf("wifi"), globalPass)
+                awaitOpOutcome(opid, "Wi-Fi restore")
+            }
+            "wallpapers", "wallpaper" -> {
+                val backups = phoneDataEngine.listSpecialBackupsLocal().filter { "wallpaper" in RevPhoneDataEngine.normalizeCategories(it.categories) }
+                val latest = backups.maxByOrNull { it.createdAt }
+                    ?: return ScheduledJobOutcome(
+                        OperationRunStatus.FAILED, 0, 1,
+                        "No local wallpapers backup found", "ERR_NOT_FOUND: No local wallpapers backup"
+                    )
+                val opid = specialCoordinator.startSpecialRestore(latest.ref, listOf("wallpaper"), globalPass)
+                awaitOpOutcome(opid, "Wallpapers restore")
+            }
+            "folders", "folder" -> {
                 val targetPath = job.folderPath.trim()
                 val allPaths = browser.listPathBackups()
                 val latest = (if (targetPath.isNotBlank()) allPaths.filter { it.sourcePath == targetPath } else allPaths)
@@ -597,9 +657,11 @@ internal class RevScheduleRunner(
         }
         val uploadTarget = cloudCoordinator.resolveUploadDestination(job.destId, autoCloudUpload = false, autoCloudWifiOnly = true)
 
-        when (job.category) {
+        when (job.category.lowercase(Locale.US)) {
             "phone_data" -> {
-                val cats = job.items.ifEmpty { listOf("messages", "contacts", "call_logs", "calendar", "wallpapers") }
+                val rawCats = job.items.ifEmpty { job.specialCategories }
+                    .ifEmpty { listOf("messages", "contacts", "call_logs", "calendar", "wallpaper") }
+                val cats = RevPhoneDataEngine.normalizeCategories(rawCats)
                 val wantsEnc = (cats.contains("messages") && prefs.messagesEncrypt) || (cats.contains("call_logs") && prefs.callLogsEncrypt)
                 val pass = if (wantsEnc) store.readGlobalPassphrase() else ""
                 val res = phoneDataEngine.backupSpecialLocal(
@@ -633,20 +695,31 @@ internal class RevScheduleRunner(
                 }
                 return res.fold(
                     onSuccess = { rec ->
+                        var effectiveStatus = rec.runStatus
+                        var cloudErr = ""
                         if (uploadTarget != null && rec.runStatus != OperationRunStatus.FAILED) {
-                            cloudCoordinator.uploadDirToDestination(uploadTarget.first, uploadTarget.second, "_special", File(rec.ref))
+                            val upRes = cloudCoordinator.uploadDirToDestination(uploadTarget.first, uploadTarget.second, "_special", File(rec.ref))
+                            if (upRes.isFailure) {
+                                cloudErr = "Cloud upload failed: ${upRes.exceptionOrNull()?.message ?: "unknown error"}"
+                                if (effectiveStatus == OperationRunStatus.SUCCESS) {
+                                    effectiveStatus = OperationRunStatus.COMPLETED_WITH_ISSUES
+                                }
+                            }
                         }
                         if (job.keepCount > 0 && rec.runStatus == OperationRunStatus.SUCCESS) {
                             phoneDataEngine.pruneSpecialBackups(job.keepCount)
                         }
                         val okParts = rec.partResults.count { it.status == PartOutcomeStatus.SUCCESS }
                             .let { if (it > 0) it else rec.categories.size }
-                        val failParts = rec.partResults.count { it.status == PartOutcomeStatus.FAILED }
-                        val issueText = rec.partResults
-                            .firstOrNull { it.status == PartOutcomeStatus.FAILED || (it.status == PartOutcomeStatus.SKIPPED && it.errorMessage.isNotBlank()) }
-                            ?.errorMessage.orEmpty()
+                        val failParts = rec.partResults.count { it.status == PartOutcomeStatus.FAILED } + if (cloudErr.isNotBlank()) 1 else 0
+                        val issueText = listOfNotNull(
+                            rec.partResults
+                                .firstOrNull { it.status == PartOutcomeStatus.FAILED || (it.status == PartOutcomeStatus.SKIPPED && it.errorMessage.isNotBlank()) }
+                                ?.errorMessage?.takeIf { it.isNotBlank() },
+                            cloudErr.takeIf { it.isNotBlank() }
+                        ).joinToString("; ")
                         ScheduledJobOutcome(
-                            runStatus = rec.runStatus,
+                            runStatus = effectiveStatus,
                             succeededCount = okParts,
                             failedCount = failParts,
                             summary = "Phone data backup (${rec.categories.joinToString(", ")})",
@@ -674,14 +747,28 @@ internal class RevScheduleRunner(
                 )
                 return res.fold(
                     onSuccess = { rec ->
+                        var effectiveStatus = rec.runStatus
+                        var cloudErr = ""
+                        if (uploadTarget != null && rec.runStatus != OperationRunStatus.FAILED) {
+                            val upRes = cloudCoordinator.uploadDirToDestination(uploadTarget.first, uploadTarget.second, "_special", File(rec.ref))
+                            if (upRes.isFailure) {
+                                cloudErr = "Cloud upload failed: ${upRes.exceptionOrNull()?.message ?: "unknown error"}"
+                                if (effectiveStatus == OperationRunStatus.SUCCESS) {
+                                    effectiveStatus = OperationRunStatus.COMPLETED_WITH_ISSUES
+                                }
+                            }
+                        }
                         if (job.keepCount > 0 && rec.runStatus == OperationRunStatus.SUCCESS) {
                             phoneDataEngine.pruneSpecialBackups(job.keepCount)
                         }
-                        val failMsg = rec.partResults.firstOrNull { it.status != PartOutcomeStatus.SUCCESS }?.errorMessage.orEmpty()
+                        val failMsg = listOfNotNull(
+                            rec.partResults.firstOrNull { it.status != PartOutcomeStatus.SUCCESS }?.errorMessage?.takeIf { it.isNotBlank() },
+                            cloudErr.takeIf { it.isNotBlank() }
+                        ).joinToString("; ")
                         ScheduledJobOutcome(
-                            runStatus = rec.runStatus,
+                            runStatus = effectiveStatus,
                             succeededCount = if (rec.runStatus == OperationRunStatus.FAILED) 0 else 1,
-                            failedCount = if (rec.runStatus == OperationRunStatus.FAILED) 1 else 0,
+                            failedCount = if (rec.runStatus == OperationRunStatus.FAILED || cloudErr.isNotBlank()) 1 else 0,
                             summary = "Scheduled Wi-Fi backup",
                             errorMessage = failMsg
                         )
@@ -693,7 +780,7 @@ internal class RevScheduleRunner(
                     }
                 )
             }
-            "wallpapers" -> {
+            "wallpapers", "wallpaper" -> {
                 val res = phoneDataEngine.backupSpecialLocal(
                     categories = listOf("wallpaper"),
                     passphrase = "",
@@ -703,14 +790,28 @@ internal class RevScheduleRunner(
                 )
                 return res.fold(
                     onSuccess = { rec ->
+                        var effectiveStatus = rec.runStatus
+                        var cloudErr = ""
+                        if (uploadTarget != null && rec.runStatus != OperationRunStatus.FAILED) {
+                            val upRes = cloudCoordinator.uploadDirToDestination(uploadTarget.first, uploadTarget.second, "_special", File(rec.ref))
+                            if (upRes.isFailure) {
+                                cloudErr = "Cloud upload failed: ${upRes.exceptionOrNull()?.message ?: "unknown error"}"
+                                if (effectiveStatus == OperationRunStatus.SUCCESS) {
+                                    effectiveStatus = OperationRunStatus.COMPLETED_WITH_ISSUES
+                                }
+                            }
+                        }
                         if (job.keepCount > 0 && rec.runStatus == OperationRunStatus.SUCCESS) {
                             phoneDataEngine.pruneSpecialBackups(job.keepCount)
                         }
-                        val failMsg = rec.partResults.firstOrNull { it.status != PartOutcomeStatus.SUCCESS }?.errorMessage.orEmpty()
+                        val failMsg = listOfNotNull(
+                            rec.partResults.firstOrNull { it.status != PartOutcomeStatus.SUCCESS }?.errorMessage?.takeIf { it.isNotBlank() },
+                            cloudErr.takeIf { it.isNotBlank() }
+                        ).joinToString("; ")
                         ScheduledJobOutcome(
-                            runStatus = rec.runStatus,
+                            runStatus = effectiveStatus,
                             succeededCount = if (rec.runStatus == OperationRunStatus.FAILED) 0 else 1,
-                            failedCount = if (rec.runStatus == OperationRunStatus.FAILED) 1 else 0,
+                            failedCount = if (rec.runStatus == OperationRunStatus.FAILED || cloudErr.isNotBlank()) 1 else 0,
                             summary = "Scheduled wallpapers backup",
                             errorMessage = failMsg
                         )
@@ -731,7 +832,7 @@ internal class RevScheduleRunner(
                         "App Config '${job.configId.ifBlank { job.name }}' not found",
                         "ERR_NOT_FOUND: App Config not found"
                     )
-                val (apps, _) = loadAppsProvider(0)
+                val apps = loadAppsForSchedule(job.usersSpec)
                 val targets = selectAppsForLabelConfig(apps, labelCfg, prefs.appTags, cfg.favoritePackages)
                 if (targets.isEmpty()) {
                     return ScheduledJobOutcome(OperationRunStatus.SUCCESS, 0, 0, "No installed apps matched '${labelCfg.name}'")
@@ -754,7 +855,7 @@ internal class RevScheduleRunner(
                 }
                 return batchOut
             }
-            "folders" -> {
+            "folders", "folder" -> {
                 val path = job.folderPath.trim()
                 if (path.isBlank()) {
                     val msg = "No folder path configured on '${job.name}'"
@@ -772,17 +873,28 @@ internal class RevScheduleRunner(
                 }
                 return res.fold(
                     onSuccess = { rec ->
+                        var effectiveStatus = rec.runStatus
+                        var cloudErr = ""
                         if (uploadTarget != null && rec.runStatus != OperationRunStatus.FAILED) {
-                            cloudCoordinator.uploadDirToDestination(uploadTarget.first, uploadTarget.second, "_paths", File(rec.ref))
+                            val upRes = cloudCoordinator.uploadDirToDestination(uploadTarget.first, uploadTarget.second, "_paths", File(rec.ref))
+                            if (upRes.isFailure) {
+                                cloudErr = "Cloud upload failed: ${upRes.exceptionOrNull()?.message ?: "unknown error"}"
+                                if (effectiveStatus == OperationRunStatus.SUCCESS) {
+                                    effectiveStatus = OperationRunStatus.COMPLETED_WITH_ISSUES
+                                }
+                            }
                         }
                         if (!path.startsWith("content://") && job.keepCount > 0 && rec.runStatus == OperationRunStatus.SUCCESS) {
                             browser.prunePathBackups(path, job.keepCount)
                         }
-                        val errMsg = rec.partResults.firstOrNull { it.status != PartOutcomeStatus.SUCCESS }?.errorMessage.orEmpty()
+                        val errMsg = listOfNotNull(
+                            rec.partResults.firstOrNull { it.status != PartOutcomeStatus.SUCCESS }?.errorMessage?.takeIf { it.isNotBlank() },
+                            cloudErr.takeIf { it.isNotBlank() }
+                        ).joinToString("; ")
                         ScheduledJobOutcome(
-                            runStatus = rec.runStatus,
+                            runStatus = effectiveStatus,
                             succeededCount = if (rec.runStatus == OperationRunStatus.FAILED) 0 else 1,
-                            failedCount = if (rec.runStatus == OperationRunStatus.FAILED) 1 else 0,
+                            failedCount = if (rec.runStatus == OperationRunStatus.FAILED || cloudErr.isNotBlank()) 1 else 0,
                             summary = "Scheduled folder backup ($path)",
                             errorMessage = errMsg
                         )
@@ -797,7 +909,7 @@ internal class RevScheduleRunner(
         }
 
         val cfg = store.readConfig()
-        val (apps, _) = loadAppsProvider(0)
+        val apps = loadAppsForSchedule(job.usersSpec)
         val targets = selectTargetApps(apps, job, prefs.appTags, cfg.favoritePackages)
         if (targets.isEmpty()) {
             return ScheduledJobOutcome(OperationRunStatus.SUCCESS, 0, 0, "No installed apps matched '${job.name}'")
@@ -1031,8 +1143,20 @@ internal class RevScheduleRunner(
                 else -> apps.filter { job.packages.contains(it.packageName) && it.isInstalled }
             }
 
+        fun parseUsersSpec(usersSpec: String, availableUserIds: List<Int> = listOf(0)): List<Int> {
+            val trimmed = usersSpec.trim()
+            val fallback = availableUserIds.filter { it >= 0 }.distinct().sorted().ifEmpty { listOf(0) }
+            if (trimmed.isBlank()) return listOf(0)
+            if (trimmed.equals("all", ignoreCase = true) || trimmed == "*") return fallback
+            val parsed = trimmed.split(',', ';', ' ')
+                .mapNotNull { token -> token.trim().toIntOrNull()?.takeIf { it >= 0 } }
+                .distinct()
+                .sorted()
+            return parsed.ifEmpty { listOf(0) }
+        }
+
         /**
-         * Selects the newest local [BackupRecord] per package matching [job]'s target mode
+         * Selects the newest local [BackupRecord] per (userId, package) matching [job]'s target mode
          * for scheduled restore jobs (`action == "restore"`).
          */
         fun selectTargetBackupsForRestore(
@@ -1041,8 +1165,11 @@ internal class RevScheduleRunner(
             appTags: Map<String, List<String>> = emptyMap(),
             favoritePackages: Set<String> = emptySet()
         ): List<BackupRecord> {
-            val newestPerPkg = backups
-                .groupBy { it.packageName }
+            val allUsers = job.usersSpec.trim().let { it.equals("all", ignoreCase = true) || it == "*" }
+            val allowedUsers = if (allUsers) emptySet() else parseUsersSpec(job.usersSpec).toSet()
+            val userFiltered = if (allUsers) backups else backups.filter { it.userId in allowedUsers }
+            val newestPerPkg = userFiltered
+                .groupBy { "${it.userId}:${it.packageName}" }
                 .values
                 .mapNotNull { list -> list.maxByOrNull { it.createdAt } }
             return when (job.targetMode) {
@@ -1053,7 +1180,7 @@ internal class RevScheduleRunner(
                     tagsForPkg.any { t -> t.equals(job.tagFilter, ignoreCase = true) }
                 }
                 else -> newestPerPkg.filter { job.packages.contains(it.packageName) }
-            }.sortedBy { it.packageName }
+            }.sortedWith(compareBy<BackupRecord> { it.userId }.thenBy { it.packageName })
         }
 
         fun resolveItems(keys: List<String>, isRooted: Boolean): Set<BackupItemType> =

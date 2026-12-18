@@ -72,11 +72,19 @@ class RevDaemonImpl(
             .toString()
     }
 
-    override fun forceStop(packageName: String): Int {
+    override fun forceStop(packageName: String): Int = forceStopUser(packageName, 0)
+
+    override fun forceStopUser(packageName: String, userId: Int): Int {
         enforceCallerAuthorized()
-        if (!RevSecurityGuards.isValidPackageName(packageName)) return -1
-        if (RevDaemonBinderFastOps.forceStopPackageFast(packageName, 0)) return 0
-        return RevDaemonSystemOps.runFixedProcess(listOf("am", "force-stop", packageName), 10).first
+        if (!RevSecurityGuards.isValidPackageName(packageName) || userId < 0 || userId > 9999) return -1
+        if (RevSecurityGuards.isProtectedDaemonTarget(packageName, modeLabel)) return -1
+        if (RevDaemonBinderFastOps.forceStopPackageFast(packageName, userId)) return 0
+        val cmd = if (userId > 0) {
+            listOf("am", "force-stop", "--user", userId.toString(), packageName)
+        } else {
+            listOf("am", "force-stop", packageName)
+        }
+        return RevDaemonSystemOps.runFixedProcess(cmd, 10).first
     }
 
     override fun queryPackageState(packageName: String, userId: Int): String {
@@ -195,6 +203,19 @@ class RevDaemonImpl(
         excludeGlobs: Array<out String>?,
         passphrase: String,
         callback: IRevProgressCallback?
+    ): String = packDirectoryWithCodec(
+        sourceDir, outArchivePath, excludeCache, includeGlobs, excludeGlobs, passphrase, "", callback
+    )
+
+    override fun packDirectoryWithCodec(
+        sourceDir: String,
+        outArchivePath: String,
+        excludeCache: Boolean,
+        includeGlobs: Array<out String>?,
+        excludeGlobs: Array<out String>?,
+        passphrase: String,
+        codecSpec: String,
+        callback: IRevProgressCallback?
     ): String {
         enforceCallerAuthorized()
         val resolvedSrc = resolveBypassPath(sourceDir)
@@ -212,6 +233,8 @@ class RevDaemonImpl(
                 sources = listOf(RevArchiveEngine.TreeSource(src, "", excludeCache, includeGlobs?.toList().orEmpty(), excludeGlobs?.toList().orEmpty())),
                 outArchiveFile = outFile,
                 passphrase = passphrase,
+                zstdLevel = RevArchiveEngine.resolveZstdLevel(codecSpec, 3),
+                codec = codecSpec,
                 onProgress = { pct, item, done, total ->
                     runCatching { callback?.onProgress(pct, "packing", item, done, total) }
                 }
@@ -295,10 +318,29 @@ class RevDaemonImpl(
         excludeGlobs: Array<out String>?,
         passphrase: String,
         callback: IRevProgressCallback?
+    ): String = backupAppDataTreeWithCodec(
+        packageName, sourceDataDir, sourceDeDataDir, outArchivePath, excludeCache,
+        includeGlobs, excludeGlobs, passphrase, "", callback
+    )
+
+    override fun backupAppDataTreeWithCodec(
+        packageName: String,
+        sourceDataDir: String,
+        sourceDeDataDir: String,
+        outArchivePath: String,
+        excludeCache: Boolean,
+        includeGlobs: Array<out String>?,
+        excludeGlobs: Array<out String>?,
+        passphrase: String,
+        codecSpec: String,
+        callback: IRevProgressCallback?
     ): String {
         enforceCallerAuthorized()
         if (!RevSecurityGuards.isValidPackageName(packageName)) {
             return errorJson("ERR_INVALID_PACKAGE", "Invalid package name: $packageName")
+        }
+        if (RevSecurityGuards.isProtectedDaemonTarget(packageName, modeLabel)) {
+            return errorJson("ERR_SKIPPED_PACKAGE", "Protected package cannot be archived via daemon: $packageName")
         }
         val resolvedOutArchive = resolveBypassPath(outArchivePath)
         if (!RevSecurityGuards.isAllowedWritePath(resolvedOutArchive)) {
@@ -375,6 +417,8 @@ class RevDaemonImpl(
                 sources = sources,
                 outArchiveFile = outFile,
                 passphrase = passphrase,
+                zstdLevel = RevArchiveEngine.resolveZstdLevel(codecSpec, 3),
+                codec = codecSpec,
                 onProgress = { pct, item, done, total ->
                     runCatching { callback?.onProgress(pct, "packing-data", item, done, total) }
                 }
@@ -412,6 +456,9 @@ class RevDaemonImpl(
         enforceCallerAuthorized()
         if (!RevSecurityGuards.isValidPackageName(packageName)) {
             return errorJson("ERR_INVALID_PACKAGE", "Invalid package name: $packageName")
+        }
+        if (RevSecurityGuards.isProtectedDaemonTarget(packageName, modeLabel)) {
+            return errorJson("ERR_SKIPPED_PACKAGE", "Protected package cannot be restored via daemon: $packageName")
         }
         val resolvedArchivePath = resolveBypassPath(archivePath)
         if (!RevSecurityGuards.isAllowedReadPath(resolvedArchivePath)) {
@@ -496,10 +543,32 @@ class RevDaemonImpl(
         packageName: String,
         apkPaths: Array<out String>?,
         installerPackage: String
+    ): String = installApksWithOptions(
+        packageName = packageName,
+        apkPaths = apkPaths,
+        installerPackage = installerPackage,
+        userId = 0,
+        allowDowngrade = false,
+        grantRuntimePermissions = false
+    )
+
+    override fun installApksWithOptions(
+        packageName: String,
+        apkPaths: Array<out String>?,
+        installerPackage: String,
+        userId: Int,
+        allowDowngrade: Boolean,
+        grantRuntimePermissions: Boolean
     ): String {
         enforceCallerAuthorized()
+        if (!RevSecurityGuards.isValidPackageName(packageName) || userId < 0 || userId > 9999) {
+            return errorJson("ERR_INVALID_PACKAGE", "Invalid package or user: $packageName ($userId)")
+        }
+        if (RevSecurityGuards.isProtectedDaemonTarget(packageName, modeLabel)) {
+            return errorJson("ERR_SKIPPED_PACKAGE", "Refusing to overwrite protected package $packageName")
+        }
         if (apkPaths.isNullOrEmpty()) return errorJson("ERR_NO_APKS", "No APK files supplied")
-        val files = apkPaths.map { File(it) }
+        val files = apkPaths.map { File(resolveBypassPath(it)) }
         for (f in files) {
             if (!RevSecurityGuards.isAllowedReadPath(f.absolutePath) || !f.exists() || !f.isFile) {
                 return errorJson("ERR_NOT_FOUND", "APK missing or unreadable: ${f.name}")
@@ -507,14 +576,37 @@ class RevDaemonImpl(
         }
         return runCatching {
             val totalSize = files.sumOf { it.length() }
-            val createCmd = mutableListOf("pm", "install-create", "-r", "-S", totalSize.toString())
-            if (installerPackage.isNotBlank() && RevSecurityGuards.isValidPackageName(installerPackage)) {
-                createCmd.add("-i")
-                createCmd.add(installerPackage)
+            fun buildCreateCmd(includeBypassLowTargetSdk: Boolean): List<String> = buildList {
+                add("pm")
+                add("install-create")
+                add("-r")
+                add("-t")
+                if (allowDowngrade) add("-d")
+                if (grantRuntimePermissions) add("-g")
+                if (includeBypassLowTargetSdk && android.os.Build.VERSION.SDK_INT >= 34) {
+                    add("--bypass-low-target-sdk-block")
+                }
+                add("--user")
+                add(userId.toString())
+                add("-S")
+                add(totalSize.toString())
+                if (installerPackage.isNotBlank() && RevSecurityGuards.isValidPackageName(installerPackage)) {
+                    add("-i")
+                    add(installerPackage)
+                }
             }
-            val (createCode, createOut) = RevDaemonSystemOps.runFixedProcess(createCmd, 30)
-            val sessionId = Regex("\\[(\\d+)]").find(createOut)?.groupValues?.get(1)
-                ?: return errorJson("ERR_INSTALL_CREATE", "pm install-create failed ($createCode): $createOut")
+
+            var (createCode, createOut) = RevDaemonSystemOps.runFixedProcess(buildCreateCmd(true), 30)
+            var sessionId = Regex("\\[(\\d+)]").find(createOut)?.groupValues?.get(1)
+            if (sessionId == null && android.os.Build.VERSION.SDK_INT >= 34) {
+                val retry = RevDaemonSystemOps.runFixedProcess(buildCreateCmd(false), 30)
+                createCode = retry.first
+                createOut = retry.second
+                sessionId = Regex("\\[(\\d+)]").find(createOut)?.groupValues?.get(1)
+            }
+            if (sessionId == null) {
+                return errorJson("ERR_INSTALL_CREATE", "pm install-create failed ($createCode): $createOut")
+            }
 
             for ((idx, apk) in files.withIndex()) {
                 val writeProc = ProcessBuilder(
@@ -553,15 +645,28 @@ class RevDaemonImpl(
                 }
             }
 
-            val (commitCode, commitOut) = RevDaemonSystemOps.runFixedProcess(listOf("pm", "install-commit", sessionId), 180)
+            val (commitCode, commitOut) = RevDaemonSystemOps.withInstallVerifierGuard {
+                RevDaemonSystemOps.runFixedProcess(listOf("pm", "install-commit", sessionId), 180)
+            }
             if (commitCode == 0 && commitOut.contains("Success", ignoreCase = true)) {
-                JSONObject().put("ok", true).put("message", "Installed $packageName silently ($modeLabel)").toString()
+                JSONObject().put("ok", true).put("message", "Installed $packageName silently ($modeLabel, user $userId)").toString()
             } else {
                 errorJson("ERR_INSTALL_COMMIT", commitOut.ifBlank { "pm install-commit failed (code $commitCode)" })
             }
         }.getOrElse { err ->
             errorJson("ERR_INSTALL", err.message ?: "Silent install failed")
         }
+    }
+
+    override fun uninstallPackageKeepData(packageName: String, userId: Int): Int {
+        enforceCallerAuthorized()
+        if (!RevSecurityGuards.isValidPackageName(packageName) || userId < 0 || userId > 9999) return -1
+        if (RevSecurityGuards.isProtectedDaemonTarget(packageName, modeLabel)) return -1
+        val (code, out) = RevDaemonSystemOps.runFixedProcess(
+            listOf("pm", "uninstall", "-k", "--user", userId.toString(), packageName),
+            45
+        )
+        return if (code == 0 && out.contains("Success", ignoreCase = true)) 0 else (if (code != 0) code else -1)
     }
 
     override fun setInstallSource(packageName: String, installerPackage: String): String {
@@ -579,34 +684,65 @@ class RevDaemonImpl(
         return granted
     }
 
-    override fun grantPermission(packageName: String, permission: String): Int {
+    override fun grantPermission(packageName: String, permission: String): Int =
+        grantPermissionForUser(packageName, permission, 0)
+
+    override fun grantPermissionForUser(packageName: String, permission: String, userId: Int): Int {
         enforceCallerAuthorized()
-        if (!RevSecurityGuards.isValidPackageName(packageName)) return -1
+        if (!RevSecurityGuards.isValidPackageName(packageName) || userId < 0 || userId > 9999) return -1
         if (!permission.matches(Regex("^[A-Za-z0-9_.]+$"))) return -1
-        if (RevDaemonBinderFastOps.grantRuntimePermissionFast(packageName, permission, 0)) return 0
-        return RevDaemonSystemOps.runFixedProcess(listOf("pm", "grant", packageName, permission), 8).first
+        if (RevDaemonBinderFastOps.grantRuntimePermissionFast(packageName, permission, userId)) return 0
+        val cmd = if (userId > 0) {
+            listOf("pm", "grant", "--user", userId.toString(), packageName, permission)
+        } else {
+            listOf("pm", "grant", packageName, permission)
+        }
+        return RevDaemonSystemOps.runFixedProcess(cmd, 8).first
     }
 
-    override fun revokePermission(packageName: String, permission: String): Int {
+    override fun revokePermission(packageName: String, permission: String): Int =
+        revokePermissionForUser(packageName, permission, 0)
+
+    override fun revokePermissionForUser(packageName: String, permission: String, userId: Int): Int {
         enforceCallerAuthorized()
-        if (!RevSecurityGuards.isValidPackageName(packageName)) return -1
+        if (!RevSecurityGuards.isValidPackageName(packageName) || userId < 0 || userId > 9999) return -1
         if (!permission.matches(Regex("^[A-Za-z0-9_.]+$"))) return -1
-        if (RevDaemonBinderFastOps.revokeRuntimePermissionFast(packageName, permission, 0)) return 0
-        return RevDaemonSystemOps.runFixedProcess(listOf("pm", "revoke", packageName, permission), 8).first
+        if (RevDaemonBinderFastOps.revokeRuntimePermissionFast(packageName, permission, userId)) return 0
+        val cmd = if (userId > 0) {
+            listOf("pm", "revoke", "--user", userId.toString(), packageName, permission)
+        } else {
+            listOf("pm", "revoke", packageName, permission)
+        }
+        return RevDaemonSystemOps.runFixedProcess(cmd, 8).first
     }
 
-    override fun setAppOp(packageName: String, op: String, mode: String): Int {
+    override fun setAppOp(packageName: String, op: String, mode: String): Int =
+        setAppOpForUser(packageName, op, mode, 0, false)
+
+    override fun setAppOpForUser(packageName: String, op: String, mode: String, userId: Int, uidMode: Boolean): Int {
         enforceCallerAuthorized()
-        if (!RevSecurityGuards.isValidPackageName(packageName)) return -1
+        if (!RevSecurityGuards.isValidPackageName(packageName) || userId < 0 || userId > 9999) return -1
         if (!op.matches(Regex("^[A-Za-z0-9_:]+$"))) return -1
         if (mode !in setOf("allow", "ignore", "deny", "default", "foreground")) return -1
-        if (RevDaemonBinderFastOps.setAppOpModeFast(packageName, op, mode, 0)) return 0
-        return RevDaemonSystemOps.runFixedProcess(listOf("appops", "set", packageName, op, mode), 8).first
+        if (RevDaemonBinderFastOps.setAppOpModeFast(packageName, op, mode, userId, uidModeOnly = uidMode)) return 0
+        val cmd = buildList {
+            add("appops")
+            add("set")
+            add("--user")
+            add(userId.toString())
+            if (uidMode) add("--uid")
+            add(packageName)
+            add(op)
+            add(mode)
+        }
+        return RevDaemonSystemOps.runFixedProcess(cmd, 8).first
     }
 
-    override fun getAppOps(packageName: String): String {
+    override fun getAppOps(packageName: String): String = getAppOpsForUser(packageName, 0)
+
+    override fun getAppOpsForUser(packageName: String, userId: Int): String {
         enforceCallerAuthorized()
-        return RevDaemonSystemOps.getAppOps(packageName).toString()
+        return RevDaemonSystemOps.getAppOpsForUser(packageName, userId).toString()
     }
 
     override fun listUsers(): String {
@@ -632,6 +768,22 @@ class RevDaemonImpl(
     override fun setNetpolicy(uid: Int, restrictBackground: Boolean, whitelist: Boolean): Boolean {
         enforceCallerAuthorized()
         return RevDaemonSystemOps.setNetpolicy(uid, restrictBackground, whitelist)
+    }
+
+    override fun setUidNetpolicyMask(uid: Int, policyMask: Int): Boolean {
+        enforceCallerAuthorized()
+        return RevDaemonSystemOps.setUidNetpolicyMask(uid, policyMask)
+    }
+
+    override fun setPackageEnabledState(packageName: String, userId: Int, enabledState: Int): Boolean {
+        enforceCallerAuthorized()
+        if (RevSecurityGuards.isProtectedDaemonTarget(packageName, modeLabel)) return false
+        return RevDaemonSystemOps.setPackageEnabledState(packageName, userId, enabledState)
+    }
+
+    override fun restoreVerifierGuardIfNeeded(): Boolean {
+        enforceCallerAuthorized()
+        return RevDaemonSystemOps.restoreVerifierGuardIfNeeded()
     }
 
     override fun getBatteryWhitelist(packageName: String): Boolean {
@@ -901,7 +1053,9 @@ class RevDaemonImpl(
         return runCatching {
             val req = JSONObject(requestJson)
             val passphrase = req.optString("passphrase", "")
-            val zstdLevel = req.optInt("zstdLevel", 3)
+            val codecSpec = req.optString("codec", "")
+            val zstdLevel = req.optInt("zstdLevel", RevArchiveEngine.resolveZstdLevel(codecSpec, 3))
+            val fileHint = req.optString("archiveFileNameHint", "data.tar.zst")
             val srcArray = req.optJSONArray("sources") ?: JSONArray()
             val sources = mutableListOf<RevArchiveEngine.TreeSource>()
             for (i in 0 until srcArray.length()) {
@@ -946,8 +1100,10 @@ class RevDaemonImpl(
                 RevArchiveEngine.packTreesToStream(
                     sources = sources,
                     rawOutputStream = rawOut,
+                    archiveFileNameHint = fileHint,
                     passphrase = passphrase,
                     zstdLevel = zstdLevel,
+                    codec = codecSpec,
                     onProgress = { pct, item, done, total ->
                         runCatching { callback?.onProgress(pct, "packing-fd", item, done, total) }
                     }

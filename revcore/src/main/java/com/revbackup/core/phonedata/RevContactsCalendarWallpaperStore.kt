@@ -128,6 +128,16 @@ class RevContactsCalendarWallpaperStore(private val context: Context) {
             else -> raw.trim()
         }
 
+        fun normalizePhoneKey(num: String): String {
+            val trimmed = num.trim()
+            val digits = trimmed.filter { it.isDigit() }
+            return when {
+                digits.length >= 10 -> digits.takeLast(10)
+                digits.isNotEmpty() -> digits
+                else -> trimmed.lowercase(Locale.US)
+            }
+        }
+
         fun parseWifiConfigStoreXml(xmlText: String): List<WifiNetworkEntry> {
             val list = mutableListOf<WifiNetworkEntry>()
             runCatching {
@@ -293,18 +303,25 @@ class RevContactsCalendarWallpaperStore(private val context: Context) {
             drawableToBitmap(dr)?.let { return@withContext it }
         }
 
-        // 3) Root: decode the system wallpaper store directly.
+        // 3) Root: decode the system wallpaper store directly using owner-only (0600) temp file.
         runCatching {
-            val tmp = File(context.cacheDir, "wp_preview_${System.currentTimeMillis()}.img")
-            val r = com.revbackup.core.privilege.RootShell.execRoot(
-                "f=/data/system/users/0/wallpaper; [ -s \"${'$'}f\" ] && cp \"${'$'}f\" '${tmp.absolutePath}' && chmod 666 '${tmp.absolutePath}'"
-            )
-            if (r.exitCode == 0 && tmp.length() > 0) {
-                val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 }
-                val bmp = android.graphics.BitmapFactory.decodeFile(tmp.absolutePath, opts)
-                tmp.delete()
-                if (bmp != null) return@withContext bmp
-            } else tmp.delete()
+            val tmp = File(context.cacheDir, "wp_preview_${System.nanoTime()}.img")
+            try {
+                val myUid = android.os.Process.myUid()
+                val r = RootShell.execRootArgs(
+                    "f=\"/data/system/users/0/wallpaper\"; dst=\"\$1\"; uid=\"\$2\"; " +
+                        "[ -s \"\$f\" ] && cp \"\$f\" \"\$dst\" && chown \"\$uid:\$uid\" \"\$dst\" && chmod 600 \"\$dst\"",
+                    listOf(tmp.absolutePath, myUid.toString()),
+                    timeoutSec = 8
+                )
+                if (r.exitCode == 0 && tmp.length() > 0L) {
+                    val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+                    val bmp = BitmapFactory.decodeFile(tmp.absolutePath, opts)
+                    if (bmp != null) return@withContext bmp
+                }
+            } finally {
+                runCatching { tmp.delete() }
+            }
         }
 
         // 4) Last resort: the system's default wallpaper drawable.
@@ -779,8 +796,7 @@ class RevContactsCalendarWallpaperStore(private val context: Context) {
         return out
     }
 
-    private fun normalizePhone(num: String): String =
-        num.filter { it.isDigit() }.takeLast(9)
+    private fun normalizePhone(num: String): String = normalizePhoneKey(num)
 
     // ---- Calendar Export / Import ----
 
@@ -902,7 +918,8 @@ class RevContactsCalendarWallpaperStore(private val context: Context) {
     }
 
 
-    fun exportWallpapers(stagingDir: File, pickedUri: Uri?): Int {
+    fun exportWallpapers(stagingDir: File, pickedUri: Uri?, userId: Int = 0): Int {
+        val safeUserId = userId.coerceAtLeast(0)
         var count = 0
         if (pickedUri != null) {
             runCatching {
@@ -915,7 +932,7 @@ class RevContactsCalendarWallpaperStore(private val context: Context) {
             }
         }
         val wm = WallpaperManager.getInstance(context)
-        if (count == 0) {
+        if (count == 0 && safeUserId == 0) {
             runCatching {
                 val pfd = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                     wm.getWallpaperFile(WallpaperManager.FLAG_SYSTEM)
@@ -952,16 +969,20 @@ class RevContactsCalendarWallpaperStore(private val context: Context) {
             }
         }
         if (count == 0) {
-            // Root: copy the system wallpaper store directly (Android blocks apps from reading it).
+            // Root: copy the system wallpaper store directly using owner-only 0600 permissions (never chmod 666).
             runCatching {
                 kotlinx.coroutines.runBlocking {
+                    val myUid = android.os.Process.myUid()
                     val home = File(stagingDir, "home_wallpaper.png")
                     val lock = File(stagingDir, "lock_wallpaper.png")
                     for ((src, dst) in listOf("wallpaper" to home, "wallpaper_lock" to lock)) {
-                        val r = com.revbackup.core.privilege.RootShell.execRoot(
-                            "f=/data/system/users/0/$src; [ -s \"${'$'}f\" ] && cp \"${'$'}f\" '${dst.absolutePath}' && chmod 666 '${dst.absolutePath}'"
+                        val r = RootShell.execRootArgs(
+                            "f=\"/data/system/users/\$1/\$2\"; dst=\"\$3\"; uid=\"\$4\"; " +
+                                "[ -s \"\$f\" ] && cp \"\$f\" \"\$dst\" && chown \"\$uid:\$uid\" \"\$dst\" && chmod 600 \"\$dst\"",
+                            listOf(safeUserId.toString(), src, dst.absolutePath, myUid.toString()),
+                            timeoutSec = 8
                         )
-                        if (r.exitCode == 0 && dst.exists() && dst.length() > 0) count++
+                        if (r.exitCode == 0 && dst.exists() && dst.length() > 0L) count++
                     }
                 }
             }

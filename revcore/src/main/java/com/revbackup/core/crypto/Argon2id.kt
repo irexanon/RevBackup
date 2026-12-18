@@ -3,10 +3,15 @@ package com.revbackup.core.crypto
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Arrays
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Pure-Kotlin RFC 9106 Argon2id KDF + RFC 7693 BLAKE2b implementation.
  * Zero native JNI dependency; verified against official RFC 9106 Section 5.3 test vectors.
+ * Executes lanes concurrently within each RFC 9106 sync-point slice when `parallelism > 1`.
  */
 object Argon2id {
     const val TYPE_ARGON2ID = 2
@@ -17,6 +22,19 @@ object Argon2id {
     const val DEFAULT_MEMORY_KIB = 32 * 1024 // 32 MiB — safe on all Android devices
     const val DEFAULT_ITERATIONS = 3
     const val DEFAULT_PARALLELISM = 2
+
+    private val workerCounter = AtomicInteger(1)
+    private val laneExecutor by lazy {
+        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 8)
+        Executors.newFixedThreadPool(
+            threads,
+            ThreadFactory { runnable ->
+                Thread(runnable, "RevArgon2idLane-${workerCounter.getAndIncrement()}").apply {
+                    isDaemon = true
+                }
+            }
+        )
+    }
 
     fun derive(
         password: CharArray,
@@ -106,136 +124,213 @@ object Argon2id {
         Arrays.fill(h0Seed, 0.toByte())
         Arrays.fill(tmpBlockBytes, 0.toByte())
 
-        val r = LongArray(BLOCK_SIZE_LONGS)
-        val z = LongArray(BLOCK_SIZE_LONGS)
-        val addrInput = LongArray(BLOCK_SIZE_LONGS)
-        val addrBlock = LongArray(BLOCK_SIZE_LONGS)
         val zeroBlock = LongArray(BLOCK_SIZE_LONGS)
+        val singleR = if (parallelism == 1) LongArray(BLOCK_SIZE_LONGS) else null
+        val singleZ = if (parallelism == 1) LongArray(BLOCK_SIZE_LONGS) else null
+        val singleAddrIn = if (parallelism == 1) LongArray(BLOCK_SIZE_LONGS) else null
+        val singleAddrBlk = if (parallelism == 1) LongArray(BLOCK_SIZE_LONGS) else null
 
-        for (pass in 0 until iterations) {
-            for (slice in 0 until SYNC_POINTS) {
-                for (lane in 0 until parallelism) {
-                    val dataIndependent = (pass == 0 && slice < SYNC_POINTS / 2)
-                    val startIdx = if (pass == 0 && slice == 0) 2 else 0
-                    val baseOffset = slice * segmentLength
-                    var addrCounter = 0
-
-                    fun nextAddresses(counter: Int) {
-                        Arrays.fill(addrInput, 0L)
-                        addrInput[0] = pass.toLong()
-                        addrInput[1] = lane.toLong()
-                        addrInput[2] = slice.toLong()
-                        addrInput[3] = memoryBlocks.toLong()
-                        addrInput[4] = iterations.toLong()
-                        addrInput[5] = TYPE_ARGON2ID.toLong()
-                        addrInput[6] = counter.toLong()
-                        compressGInto(zeroBlock, 0, addrInput, 0, addrBlock, r, z)
-                        System.arraycopy(addrBlock, 0, addrInput, 0, BLOCK_SIZE_LONGS)
-                        compressGInto(zeroBlock, 0, addrInput, 0, addrBlock, r, z)
-                    }
-
-                    if (dataIndependent && startIdx == 2) {
-                        addrCounter = 1
-                        nextAddresses(addrCounter)
-                    }
-
-                    var curBlock = lane * laneLength + baseOffset + startIdx
-                    var prevBlock = if (curBlock == lane * laneLength) {
-                        lane * laneLength + laneLength - 1
+        try {
+            for (pass in 0 until iterations) {
+                for (slice in 0 until SYNC_POINTS) {
+                    if (parallelism == 1) {
+                        computeLaneSlice(
+                            pass = pass,
+                            slice = slice,
+                            lane = 0,
+                            memory = memory,
+                            laneLength = laneLength,
+                            segmentLength = segmentLength,
+                            memoryBlocks = memoryBlocks,
+                            iterations = iterations,
+                            parallelism = 1,
+                            zeroBlock = zeroBlock,
+                            r = singleR!!,
+                            z = singleZ!!,
+                            addrInput = singleAddrIn!!,
+                            addrBlock = singleAddrBlk!!
+                        )
                     } else {
-                        curBlock - 1
-                    }
-
-                    for (index in startIdx until segmentLength) {
-                        val pseudoRand: Long = if (dataIndependent) {
-                            val mod = index % BLOCK_SIZE_LONGS
-                            if (mod == 0) {
-                                addrCounter++
-                                nextAddresses(addrCounter)
-                            }
-                            addrBlock[mod]
-                        } else {
-                            memory[prevBlock * BLOCK_SIZE_LONGS]
-                        }
-
-                        val refLane = if (pass == 0 && slice == 0) {
-                            lane
-                        } else {
-                            ((pseudoRand ushr 32) and 0xFFFF_FFFFL).toInt().let {
-                                Integer.remainderUnsigned(it, parallelism)
-                            }
-                        }
-
-                        val referenceAreaSize = if (pass == 0) {
-                            if (slice == 0) {
-                                index - 1
-                            } else if (refLane == lane) {
-                                baseOffset + index - 1
-                            } else {
-                                baseOffset + (if (index == 0) -1 else 0)
-                            }
-                        } else {
-                            if (refLane == lane) {
-                                laneLength - segmentLength + index - 1
-                            } else {
-                                laneLength - segmentLength + (if (index == 0) -1 else 0)
-                            }
-                        }
-
-                        val j1 = pseudoRand and 0xFFFF_FFFFL
-                        var x = (j1 * j1) ushr 32
-                        var y = (referenceAreaSize.toLong() * x) ushr 32
-                        val relativePos = referenceAreaSize - 1 - y.toInt()
-                        val startPos = if (pass != 0 && slice != SYNC_POINTS - 1) {
-                            (slice + 1) * segmentLength
-                        } else {
-                            0
-                        }
-                        val refIndex = (startPos + relativePos) % laneLength
-                        val refBlock = refLane * laneLength + refIndex
-
-                        if (pass == 0) {
-                            compressGInto(
-                                memory, prevBlock * BLOCK_SIZE_LONGS,
-                                memory, refBlock * BLOCK_SIZE_LONGS,
-                                memory, curBlock * BLOCK_SIZE_LONGS,
-                                r, z
-                            )
-                        } else {
-                            compressGIntoXor(
-                                memory, prevBlock * BLOCK_SIZE_LONGS,
-                                memory, refBlock * BLOCK_SIZE_LONGS,
-                                memory, curBlock * BLOCK_SIZE_LONGS,
-                                r, z
+                        val tasks = ArrayList<Callable<Unit>>(parallelism)
+                        for (lane in 0 until parallelism) {
+                            tasks.add(
+                                Callable {
+                                    val r = LongArray(BLOCK_SIZE_LONGS)
+                                    val z = LongArray(BLOCK_SIZE_LONGS)
+                                    val addrInput = LongArray(BLOCK_SIZE_LONGS)
+                                    val addrBlock = LongArray(BLOCK_SIZE_LONGS)
+                                    try {
+                                        computeLaneSlice(
+                                            pass = pass,
+                                            slice = slice,
+                                            lane = lane,
+                                            memory = memory,
+                                            laneLength = laneLength,
+                                            segmentLength = segmentLength,
+                                            memoryBlocks = memoryBlocks,
+                                            iterations = iterations,
+                                            parallelism = parallelism,
+                                            zeroBlock = zeroBlock,
+                                            r = r,
+                                            z = z,
+                                            addrInput = addrInput,
+                                            addrBlock = addrBlock
+                                        )
+                                    } finally {
+                                        Arrays.fill(r, 0L)
+                                        Arrays.fill(z, 0L)
+                                        Arrays.fill(addrInput, 0L)
+                                        Arrays.fill(addrBlock, 0L)
+                                    }
+                                }
                             )
                         }
-
-                        prevBlock = curBlock
-                        curBlock++
+                        val futures = laneExecutor.invokeAll(tasks)
+                        for (f in futures) {
+                            f.get()
+                        }
                     }
                 }
             }
-        }
 
-        // Finalize: XOR last block of every lane
-        val finalBlock = LongArray(BLOCK_SIZE_LONGS)
-        for (lane in 0 until parallelism) {
-            val lastBlockOffset = (lane * laneLength + laneLength - 1) * BLOCK_SIZE_LONGS
-            for (k in 0 until BLOCK_SIZE_LONGS) {
-                finalBlock[k] = finalBlock[k] xor memory[lastBlockOffset + k]
+            // Finalize: XOR last block of every lane
+            val finalBlock = LongArray(BLOCK_SIZE_LONGS)
+            for (lane in 0 until parallelism) {
+                val lastBlockOffset = (lane * laneLength + laneLength - 1) * BLOCK_SIZE_LONGS
+                for (k in 0 until BLOCK_SIZE_LONGS) {
+                    finalBlock[k] = finalBlock[k] xor memory[lastBlockOffset + k]
+                }
             }
+            val finalBytes = ByteArray(1024)
+            blockToBytes(finalBlock, finalBytes)
+            val out = ByteArray(outputLength)
+            hPrime(finalBytes, outputLength, out)
+            Arrays.fill(finalBlock, 0L)
+            Arrays.fill(finalBytes, 0.toByte())
+            return out
+        } finally {
+            Arrays.fill(memory, 0L)
+            singleR?.let { Arrays.fill(it, 0L) }
+            singleZ?.let { Arrays.fill(it, 0L) }
+            singleAddrIn?.let { Arrays.fill(it, 0L) }
+            singleAddrBlk?.let { Arrays.fill(it, 0L) }
         }
-        val finalBytes = ByteArray(1024)
-        blockToBytes(finalBlock, finalBytes)
-        val out = ByteArray(outputLength)
-        hPrime(finalBytes, outputLength, out)
+    }
 
-        Arrays.fill(memory, 0L)
-        Arrays.fill(finalBlock, 0L)
-        Arrays.fill(finalBytes, 0.toByte())
-        Arrays.fill(r, 0L)
-        Arrays.fill(z, 0L)
-        return out
+    private fun computeLaneSlice(
+        pass: Int,
+        slice: Int,
+        lane: Int,
+        memory: LongArray,
+        laneLength: Int,
+        segmentLength: Int,
+        memoryBlocks: Int,
+        iterations: Int,
+        parallelism: Int,
+        zeroBlock: LongArray,
+        r: LongArray,
+        z: LongArray,
+        addrInput: LongArray,
+        addrBlock: LongArray
+    ) {
+        val dataIndependent = (pass == 0 && slice < SYNC_POINTS / 2)
+        val startIdx = if (pass == 0 && slice == 0) 2 else 0
+        val baseOffset = slice * segmentLength
+        var addrCounter = 0
+
+        fun nextAddresses(counter: Int) {
+            Arrays.fill(addrInput, 0L)
+            addrInput[0] = pass.toLong()
+            addrInput[1] = lane.toLong()
+            addrInput[2] = slice.toLong()
+            addrInput[3] = memoryBlocks.toLong()
+            addrInput[4] = iterations.toLong()
+            addrInput[5] = TYPE_ARGON2ID.toLong()
+            addrInput[6] = counter.toLong()
+            compressGInto(zeroBlock, 0, addrInput, 0, addrBlock, r, z)
+            System.arraycopy(addrBlock, 0, addrInput, 0, BLOCK_SIZE_LONGS)
+            compressGInto(zeroBlock, 0, addrInput, 0, addrBlock, r, z)
+        }
+
+        if (dataIndependent && startIdx == 2) {
+            addrCounter = 1
+            nextAddresses(addrCounter)
+        }
+
+        var curBlock = lane * laneLength + baseOffset + startIdx
+        var prevBlock = if (curBlock == lane * laneLength) {
+            lane * laneLength + laneLength - 1
+        } else {
+            curBlock - 1
+        }
+
+        for (index in startIdx until segmentLength) {
+            val pseudoRand: Long = if (dataIndependent) {
+                val mod = index % BLOCK_SIZE_LONGS
+                if (mod == 0) {
+                    addrCounter++
+                    nextAddresses(addrCounter)
+                }
+                addrBlock[mod]
+            } else {
+                memory[prevBlock * BLOCK_SIZE_LONGS]
+            }
+
+            val refLane = if (pass == 0 && slice == 0) {
+                lane
+            } else {
+                ((pseudoRand ushr 32) and 0xFFFF_FFFFL).toInt().let {
+                    Integer.remainderUnsigned(it, parallelism)
+                }
+            }
+
+            val referenceAreaSize = if (pass == 0) {
+                if (slice == 0) {
+                    index - 1
+                } else if (refLane == lane) {
+                    baseOffset + index - 1
+                } else {
+                    baseOffset + (if (index == 0) -1 else 0)
+                }
+            } else {
+                if (refLane == lane) {
+                    laneLength - segmentLength + index - 1
+                } else {
+                    laneLength - segmentLength + (if (index == 0) -1 else 0)
+                }
+            }
+
+            val j1 = pseudoRand and 0xFFFF_FFFFL
+            val x = (j1 * j1) ushr 32
+            val y = (referenceAreaSize.toLong() * x) ushr 32
+            val relativePos = referenceAreaSize - 1 - y.toInt()
+            val startPos = if (pass != 0 && slice != SYNC_POINTS - 1) {
+                (slice + 1) * segmentLength
+            } else {
+                0
+            }
+            val refIndex = (startPos + relativePos) % laneLength
+            val refBlock = refLane * laneLength + refIndex
+
+            if (pass == 0) {
+                compressGInto(
+                    memory, prevBlock * BLOCK_SIZE_LONGS,
+                    memory, refBlock * BLOCK_SIZE_LONGS,
+                    memory, curBlock * BLOCK_SIZE_LONGS,
+                    r, z
+                )
+            } else {
+                compressGIntoXor(
+                    memory, prevBlock * BLOCK_SIZE_LONGS,
+                    memory, refBlock * BLOCK_SIZE_LONGS,
+                    memory, curBlock * BLOCK_SIZE_LONGS,
+                    r, z
+                )
+            }
+
+            prevBlock = curBlock
+            curBlock++
+        }
     }
 
     private fun compressGInto(

@@ -36,6 +36,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -75,6 +76,9 @@ class RevPrivilegedAppEngine(
 
     private fun privilegeModeForBackend(backend: RevDaemonClient.Backend): PrivilegeMode =
         if (backend == RevDaemonClient.Backend.ROOT) PrivilegeMode.ROOT else PrivilegeMode.SHIZUKU
+
+    private fun currentKeystoreFingerprint(): String =
+        "${Build.MANUFACTURER}|${Build.MODEL}|${Build.VERSION.SDK_INT}|${Build.FINGERPRINT.hashCode()}"
 
     private fun checkDestinationSpace(targetPath: String, requiredBytes: Long, cfg: AppEngineConfig): Result<Long> {
         if (cfg.skipSpaceChecks || !cfg.spacePreflight || requiredBytes <= 0L) return Result.success(Long.MAX_VALUE)
@@ -320,8 +324,9 @@ class RevPrivilegedAppEngine(
                     recordPart(UnifiedBackupPart("data_de", status = PartStatus.SKIPPED, errorCode = "ERR_PART_SIZE_LIMIT", errorMessage = "Skipped: DE data exceeds ${partLimits.dataMb} MiB limit"))
                 }
             } else if (wantsPrivateData) {
-                onProgress(60, "stopping", app.packageName)
-                RevDaemonClient.forceStop(context, backend, app.packageName)
+                // Live non-disruptive backup (Swift Backup parity): SQLite WAL/journal consistency is preserved
+                // without killing active apps, VPN tunnels, or background sessions during backup.
+                onProgress(60, "archiving-data", app.packageName)
                 val cePath = if (BackupItemType.DATA in request.items) "/data/user/${request.userId}/${app.packageName}" else ""
                 val dePath = if (BackupItemType.DATA_DE in request.items) "/data/user_de/${request.userId}/${app.packageName}" else ""
 
@@ -625,7 +630,8 @@ class RevPrivilegedAppEngine(
                             excludeCache = excludeCache,
                             passphrase = if (encryptData) effectivePass else "",
                             includeGlobs = includeGlobs,
-                            excludeGlobs = excludeGlobs
+                            excludeGlobs = excludeGlobs,
+                            codecSpec = request.compression.apiKey
                         ) { pct, _, item, _, _ ->
                             onProgress(50 + (pct * 35) / 100, "archiving-data", item)
                         }
@@ -746,7 +752,8 @@ class RevPrivilegedAppEngine(
                         excludeCache = excludeCache,
                         passphrase = if (encryptData) effectivePass else "",
                         includeGlobs = includeGlobs,
-                        excludeGlobs = excludeGlobs
+                        excludeGlobs = excludeGlobs,
+                        codecSpec = request.compression.apiKey
                     )
                     val dt = System.currentTimeMillis() - t0
                     val extArchiveSize = extRes.optLong("archiveSize", -1L).let {
@@ -869,6 +876,8 @@ class RevPrivilegedAppEngine(
             if (sharedLibs.isNotEmpty()) {
                 extraFields.put("shared_libs", JSONArray(sharedLibs))
             }
+            extraFields.put("keystore_fingerprint", currentKeystoreFingerprint())
+            extraFields.put("app_enabled_state", if (app.isEnabled) 1 else 3)
 
             // Run root/Shizuku metadata queries in parallel so per-app overhead stays ~150ms instead of 2s+
             coroutineScope {
@@ -877,7 +886,7 @@ class RevPrivilegedAppEngine(
                         val t0 = System.currentTimeMillis()
                         runCatching {
                             if (systemManager != null) {
-                                val opsD = async { systemManager.captureAppOps(app.packageName, backend) }
+                                val opsD = async { systemManager.captureAppOpsBundle(app.packageName, backend, request.userId) }
                                 val batD = async { systemManager.captureBatteryWhitelist(app.packageName, backend) }
                                 val notifD = async { systemManager.captureNotificationPolicy(app.packageName, backend) }
                                 val notifXmlD = async {
@@ -897,7 +906,7 @@ class RevPrivilegedAppEngine(
                                 val nlD = async {
                                     systemManager.capturePackageComponentSetting(app.packageName, "enabled_notification_listeners", backend)
                                 }
-                                val ops = opsD.await()
+                                val opsBundle = opsD.await()
                                 val bat = batD.await()
                                 val notif = notifD.await()
                                 val xmlBlock = notifXmlD.await()
@@ -906,7 +915,7 @@ class RevPrivilegedAppEngine(
                                 val accServices = accD.await()
                                 val notifListeners = nlD.await()
                                 val extraMeta = Triple(xmlBlock, notifChan, appLocales)
-                                Triple(Triple(ops, bat, notif), Triple(extraMeta, accServices, notifListeners), System.currentTimeMillis() - t0)
+                                Triple(Triple(opsBundle, bat, notif), Triple(extraMeta, accServices, notifListeners), System.currentTimeMillis() - t0)
                             } else null
                         }
                     }
@@ -922,19 +931,28 @@ class RevPrivilegedAppEngine(
                 val netpolicyDeferred = if (request.includeNetpolicy && backend == RevDaemonClient.Backend.ROOT && systemManager != null) {
                     async(Dispatchers.IO) {
                         val t0 = System.currentTimeMillis()
-                        val uid = runCatching { store.env.packageManager.getApplicationInfo(app.packageName, 0).uid }.getOrDefault(-1)
+                        val uid = if (request.userId == 0) {
+                            runCatching { store.env.packageManager.getApplicationInfo(app.packageName, 0).uid }.getOrDefault(-1)
+                        } else {
+                            RevDaemonClient.queryPackageState(context, backend, app.packageName, request.userId).optInt("uid", -1)
+                        }
                         runCatching { systemManager.captureNetpolicy(uid) } to (System.currentTimeMillis() - t0)
                     }
                 } else null
 
                 permsDeferred?.await()?.onSuccess { bundle ->
                     if (bundle != null) {
-                        val (ops, bat, notif) = bundle.first
+                        val (opsBundle, bat, notif) = bundle.first
+                        val (ops, uidOps) = opsBundle
                         val (extraMeta, accServices, notifListeners) = bundle.second
                         val (xmlBlock, notifChan, appLocales) = extraMeta
                         if (ops.length() > 0) {
                             extraFields.put("appops", ops)
                             appopsCount = ops.length()
+                        }
+                        if (uidOps.length() > 0) {
+                            extraFields.put("appops_uid", uidOps)
+                            appopsCount += uidOps.length()
                         }
                         extraFields.put("battery_whitelist", bat)
                         notif?.let { extraFields.put("notification_allowed", it.optBoolean("allowed", true)) }
@@ -1083,8 +1101,10 @@ class RevPrivilegedAppEngine(
         userId: Int,
         backend: RevDaemonClient.Backend
     ): Int {
-        val pmUid = runCatching { store.env.packageManager.getApplicationInfo(pkg, 0).uid }.getOrDefault(-1)
-        if (pmUid > 0) return pmUid
+        if (userId == 0) {
+            val pmUid = runCatching { store.env.packageManager.getApplicationInfo(pkg, 0).uid }.getOrDefault(-1)
+            if (pmUid > 0) return pmUid
+        }
 
         val state = RevDaemonClient.queryPackageState(context, backend, pkg, userId)
         val installed = state.optBoolean("installed", false)
@@ -1101,6 +1121,20 @@ class RevPrivilegedAppEngine(
             error("ERR_UID_NOT_FOUND: Cannot resolve current UID for installed package $pkg.")
         }
         return daemonUid
+    }
+
+    private suspend fun waitForAppDataDir(
+        pkg: String,
+        userId: Int,
+        backend: RevDaemonClient.Backend
+    ) {
+        if (backend != RevDaemonClient.Backend.ROOT) return
+        val ceDir = "/data/user/$userId/$pkg"
+        repeat(12) { attempt ->
+            val listed = RevDaemonClient.listDir(context, backend, ceDir)
+            if (listed.optBoolean("ok", false)) return
+            if (attempt < 11) delay(200)
+        }
     }
 
     private fun appendSkippedDependentParts(
@@ -1142,6 +1176,7 @@ class RevPrivilegedAppEngine(
         deepSpoof: Boolean = false,
         asSystem: Boolean = false,
         cleanRestore: Boolean = false,
+        targetUserIdOverride: Int = -1,
         onProgress: (percent: Int, phase: String, item: String) -> Unit
     ): Result<String> = restoreAppWithOutcomes(
         ref = ref,
@@ -1156,6 +1191,7 @@ class RevPrivilegedAppEngine(
         deepSpoof = deepSpoof,
         asSystem = asSystem,
         cleanRestore = cleanRestore,
+        targetUserIdOverride = targetUserIdOverride,
         onProgress = onProgress
     ).fold(
         onSuccess = { outcome ->
@@ -1190,6 +1226,7 @@ class RevPrivilegedAppEngine(
         inPlaceDowngrade: Boolean = false,
         includeMagiskDenyList: Boolean = false,
         allowInteractiveFallback: Boolean = true,
+        targetUserIdOverride: Int = -1,
         onProgress: (percent: Int, phase: String, item: String) -> Unit
     ): Result<RestoreExecutionOutcome> = withContext(Dispatchers.IO) {
         val dir = File(ref)
@@ -1216,6 +1253,11 @@ class RevPrivilegedAppEngine(
         }
 
         val cfg = store.readConfig()
+        val resolvedTargetUserId = if (targetUserIdOverride >= 0) {
+            targetUserIdOverride
+        } else {
+            manifest.optInt("user_id", manifest.optInt("user", 0))
+        }
         val originalInstaller = manifest.optString("installer_package", "")
         val targetInstaller = if (spoofInstaller || cfg.forcePlayStoreInstaller) "com.android.vending" else originalInstaller
         val effectiveSelectedItems = if (selectedItems.isEmpty()) setOf(BackupItemType.APK) else selectedItems
@@ -1238,7 +1280,8 @@ class RevPrivilegedAppEngine(
                 allowDowngrade = allowDowngrade || cfg.allowBatchApkDowngrades,
                 inPlaceDowngrade = inPlaceDowngrade || cfg.inPlaceApkDowngrades,
                 allowInteractiveFallback = allowInteractiveFallback,
-                skipUnavailablePlanning = true
+                skipUnavailablePlanning = true,
+                targetUserIdOverride = resolvedTargetUserId
             ) { pct, phase, item ->
                 onProgress((pct * 60) / 100, phase, item)
             }
@@ -1302,7 +1345,7 @@ class RevPrivilegedAppEngine(
         }
 
         val outRes = runCatching {
-            val userId = manifest.optInt("user_id", manifest.optInt("user", 0))
+            val userId = resolvedTargetUserId
             val effectivePass = resolvedPassphrase.ifBlank { resolvePassphrase(pkg) }
             val itemsMeta = manifest.optJSONArray("items_meta") ?: manifest.optJSONArray("parts") ?: JSONArray()
             val extraSummary = mutableListOf<String>()
@@ -1326,7 +1369,15 @@ class RevPrivilegedAppEngine(
                     timingSpans = timingSpans
                 )
             }
+            if ("apk" in wantedKeys && needsInstalledPackage && backend == RevDaemonClient.Backend.ROOT) {
+                waitForAppDataDir(pkg, userId, backend)
+            }
             val currentUid = uidResult.getOrDefault(-1)
+            val currentCacheGid = if (currentUid >= 10_000 && (currentUid % 100_000) in 10_000..19_999) {
+                currentUid + 10_000
+            } else {
+                -1
+            }
 
             // Record explicit SKIPPED/ERR_UNAVAILABLE outcomes for parts unsupported by active privilege mode (e.g. Shizuku + DATA/DATA_DE/SSAID)
             val unavailableIds = mutableSetOf<String>()
@@ -1401,10 +1452,12 @@ class RevPrivilegedAppEngine(
                                 val estBytes = io.optLong("size", io.optLong("size_bytes", 0L))
                                 val targetPath = if (type == "data") "/data/user/$userId/$pkg" else "/data/user_de/$userId/$pkg"
                                 checkDestinationSpace(targetPath, estBytes, cfg).getOrThrow()
-                                RevDaemonClient.forceStop(context, backend, pkg)
+                                RevDaemonClient.forceStop(context, backend, pkg, userId)
                                 val repoPath = io.optString("snapshot_repo")
-                                val sampleEncChunk = File(repoPath, "chunks").listFiles()
-                                    ?.firstOrNull { it.isFile && RevVaultCrypto.isEncryptedContainer(it) }
+                                val sampleEncChunk = File(repoPath, "chunks")
+                                    .takeIf { it.isDirectory }
+                                    ?.walkTopDown()
+                                    ?.firstOrNull { it.isFile && !it.name.endsWith(".tmp") && RevVaultCrypto.isEncryptedContainer(it) }
                                 val passForSnap = if (sampleEncChunk != null) {
                                     RevPasswordKeyring.resolveWorkingPassphrase(sampleEncChunk, candidatePasswords)?.first ?: effectivePass
                                 } else effectivePass
@@ -1436,7 +1489,7 @@ class RevPrivilegedAppEngine(
                                 val estBytes = io.optLong("size", io.optLong("size_bytes", 0L))
                                 val targetPath = if (type == "data") "/data/user/$userId/$pkg" else "/data/user_de/$userId/$pkg"
                                 checkDestinationSpace(targetPath, estBytes, cfg).getOrThrow()
-                                RevDaemonClient.forceStop(context, backend, pkg)
+                                RevDaemonClient.forceStop(context, backend, pkg, userId)
                                 val mirRes = RevDaemonClient.syncDaemonMirror(
                                     context = context,
                                     backend = backend,
@@ -1476,7 +1529,7 @@ class RevPrivilegedAppEngine(
                                     error("ERR_UID_NOT_FOUND: Cannot resolve current UID for $pkg")
                                 }
                                 checkDestinationSpace("/data", estBytes, cfg).getOrThrow()
-                                RevDaemonClient.forceStop(context, backend, pkg)
+                                RevDaemonClient.forceStop(context, backend, pkg, userId)
                                 val ceTarget = if ("data" in wantedKeys && "data" !in unavailableIds) "/data/user/$userId/$pkg" else ""
                                 val deTarget = if ("data_de" in wantedKeys && "data_de" !in unavailableIds) "/data/user_de/$userId/$pkg" else ""
                                 val daemonArcPath = RevPathResolver.resolvePrivilegedPath(
@@ -1496,6 +1549,7 @@ class RevPrivilegedAppEngine(
                                     targetDeDataDir = deTarget,
                                     targetUid = currentUid,
                                     targetGid = currentUid,
+                                    cacheGid = currentCacheGid,
                                     restoreSelinux = true,
                                     cleanRestore = cleanRestore,
                                     passphrase = passForArc
@@ -1529,6 +1583,7 @@ class RevPrivilegedAppEngine(
                                 }
                                 val targetPath = "/storage/emulated/$userId/$defaultSub"
                                 checkDestinationSpace(targetPath, estBytes, cfg).getOrThrow()
+                                RevDaemonClient.forceStop(context, backend, pkg, userId)
                                 val extUid = if (type == "media") 1023 else (if (currentUid > 0) currentUid else 1023)
                                 val extGid = when (type) {
                                     "external" -> 1078 // AID_EXT_DATA_RW
@@ -1784,16 +1839,16 @@ class RevPrivilegedAppEngine(
                         var grantedCount = 0
                         for (perm in toGrant) {
                             if (declaredPerms.isNotEmpty() && perm !in declaredPerms) continue
-                            if (perm !in changeablePerms && perm in currentlyGranted) {
+                            if (perm !in changeablePerms && perm in currentlyGranted && userId == 0) {
                                 // Install-time normal/signature permission already granted by PackageManager
                                 continue
                             }
-                            val ok = RevDaemonClient.grantPermission(context, backend, pkg, perm) == 0 ||
-                                context.packageManager.checkPermission(perm, pkg) == PackageManager.PERMISSION_GRANTED
+                            val ok = RevDaemonClient.grantPermission(context, backend, pkg, perm, userId) == 0 ||
+                                (userId == 0 && context.packageManager.checkPermission(perm, pkg) == PackageManager.PERMISSION_GRANTED)
                             if (ok) {
                                 grantedCount++
                                 appliedOkCount++
-                                store.indexRepository.logDiagnostic("INFO", "PERMS", pkg, "Permission restored: $perm = Granted")
+                                store.indexRepository.logDiagnostic("INFO", "PERMS", pkg, "Permission restored: $perm = Granted (user $userId)")
                             } else {
                                 permFailures.add("grant $perm")
                                 store.indexRepository.logDiagnostic("WARN", "PERMS", pkg, "Permission grant failed: $perm")
@@ -1803,12 +1858,12 @@ class RevPrivilegedAppEngine(
 
                         var revokedCount = 0
                         for (perm in toRevoke) {
-                            val ok = RevDaemonClient.revokePermission(context, backend, pkg, perm) == 0 ||
-                                context.packageManager.checkPermission(perm, pkg) == PackageManager.PERMISSION_DENIED
+                            val ok = RevDaemonClient.revokePermission(context, backend, pkg, perm, userId) == 0 ||
+                                (userId == 0 && context.packageManager.checkPermission(perm, pkg) == PackageManager.PERMISSION_DENIED)
                             if (ok) {
                                 revokedCount++
                                 appliedOkCount++
-                                store.indexRepository.logDiagnostic("INFO", "PERMS", pkg, "Permission restored: $perm = Denied")
+                                store.indexRepository.logDiagnostic("INFO", "PERMS", pkg, "Permission restored: $perm = Denied (user $userId)")
                             } else {
                                 permFailures.add("revoke $perm")
                                 store.indexRepository.logDiagnostic("WARN", "PERMS", pkg, "Permission revoke failed: $perm")
@@ -1818,15 +1873,15 @@ class RevPrivilegedAppEngine(
                     }
 
                     if (cfg.restoreSpecialDataDefault) {
+                        var restoredOps = 0
                         val opsArr = manifest.optJSONArray("appops")
                         if (opsArr != null && opsArr.length() > 0) {
-                            var restoredOps = 0
                             for (idx in 0 until opsArr.length()) {
                                 val item = opsArr.optJSONObject(idx) ?: continue
                                 val op = item.optString("op")
                                 val mode = item.optString("mode")
                                 if (op.isBlank() || mode.isBlank()) continue
-                                val ok = RevDaemonClient.setAppOp(context, backend, pkg, op, mode) == 0
+                                val ok = RevDaemonClient.setAppOp(context, backend, pkg, op, mode, userId = userId, uidMode = false) == 0
                                 if (ok) {
                                     restoredOps++
                                     appliedOkCount++
@@ -1836,8 +1891,23 @@ class RevPrivilegedAppEngine(
                                     store.indexRepository.logDiagnostic("WARN", "APPOPS", pkg, "AppOp restore failed: $op = $mode")
                                 }
                             }
-                            if (restoredOps > 0) extraSummary.add("$restoredOps appops")
                         }
+                        val uidOpsArr = manifest.optJSONArray("appops_uid")
+                        if (uidOpsArr != null && uidOpsArr.length() > 0) {
+                            for (idx in 0 until uidOpsArr.length()) {
+                                val item = uidOpsArr.optJSONObject(idx) ?: continue
+                                val op = item.optString("op")
+                                val mode = item.optString("mode")
+                                if (op.isBlank() || mode.isBlank()) continue
+                                val ok = RevDaemonClient.setAppOp(context, backend, pkg, op, mode, userId = userId, uidMode = true) == 0
+                                if (ok) {
+                                    restoredOps++
+                                    appliedOkCount++
+                                    store.indexRepository.logDiagnostic("INFO", "APPOPS", pkg, "UID AppOp restored: $op = $mode")
+                                }
+                            }
+                        }
+                        if (restoredOps > 0) extraSummary.add("$restoredOps appops")
                         if (manifest.has("battery_whitelist")) {
                             val whitelisted = manifest.optBoolean("battery_whitelist", false)
                             val ok = systemManager?.restoreBatteryWhitelist(pkg, whitelisted, backend) == true
@@ -2032,6 +2102,24 @@ class RevPrivilegedAppEngine(
                     if (err is CancellationException) throw err
                     partOutcomes.add(PartOutcome("sysmount", "System Mount", PartOutcomeStatus.FAILED, durationMs = System.currentTimeMillis() - t0, errorCode = "ERR_SYSMOUNT", errorMessage = err.message ?: "SysMount failed"))
                 }
+            }
+            if (manifest.optInt("app_enabled_state", 1) == 3) {
+                if (RevDaemonClient.setPackageEnabledState(context, backend, pkg, userId, 3)) {
+                    extraSummary.add("disabled state")
+                }
+            }
+            val savedKsFp = manifest.optString("keystore_fingerprint", "")
+            val restoredPrivateData = partOutcomes.any {
+                (it.partId == "data" || it.partId == "data_de") && it.status == PartOutcomeStatus.SUCCESS
+            }
+            if (restoredPrivateData && savedKsFp.isNotBlank() && savedKsFp != currentKeystoreFingerprint()) {
+                extraSummary.add("cross-device KeyStore: app re-login may be needed")
+                store.indexRepository.logDiagnostic(
+                    "INFO",
+                    "KEYSTORE",
+                    pkg,
+                    "Cross-device/ROM KeyStore hardware keys cannot migrate; apps using AndroidKeyStore tokens may prompt for re-login."
+                )
             }
             onProgress(100, "restored", pkg)
             val failedCount = partOutcomes.count { it.status == PartOutcomeStatus.FAILED }

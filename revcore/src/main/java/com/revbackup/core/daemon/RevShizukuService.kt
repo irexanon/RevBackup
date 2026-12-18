@@ -291,6 +291,77 @@ class RevShizukuService : IRevDaemon.Stub {
         passphrase: String
     ): String = delegate.restoreArtProfiles(packageName, userId, targetUid, archivePath, passphrase)
 
+    override fun forceStopUser(packageName: String, userId: Int): Int =
+        delegate.forceStopUser(packageName, userId)
+
+    override fun installApksWithOptions(
+        packageName: String,
+        apkPaths: Array<out String>?,
+        installerPackage: String,
+        userId: Int,
+        allowDowngrade: Boolean,
+        grantRuntimePermissions: Boolean
+    ): String = delegate.installApksWithOptions(
+        packageName, apkPaths, installerPackage, userId, allowDowngrade, grantRuntimePermissions
+    )
+
+    override fun uninstallPackageKeepData(packageName: String, userId: Int): Int =
+        delegate.uninstallPackageKeepData(packageName, userId)
+
+    override fun grantPermissionForUser(packageName: String, permission: String, userId: Int): Int =
+        delegate.grantPermissionForUser(packageName, permission, userId)
+
+    override fun revokePermissionForUser(packageName: String, permission: String, userId: Int): Int =
+        delegate.revokePermissionForUser(packageName, permission, userId)
+
+    override fun setAppOpForUser(
+        packageName: String,
+        op: String,
+        mode: String,
+        userId: Int,
+        uidMode: Boolean
+    ): Int = delegate.setAppOpForUser(packageName, op, mode, userId, uidMode)
+
+    override fun getAppOpsForUser(packageName: String, userId: Int): String =
+        delegate.getAppOpsForUser(packageName, userId)
+
+    override fun setUidNetpolicyMask(uid: Int, policyMask: Int): Boolean =
+        delegate.setUidNetpolicyMask(uid, policyMask)
+
+    override fun setPackageEnabledState(packageName: String, userId: Int, enabledState: Int): Boolean =
+        delegate.setPackageEnabledState(packageName, userId, enabledState)
+
+    override fun restoreVerifierGuardIfNeeded(): Boolean =
+        delegate.restoreVerifierGuardIfNeeded()
+
+    override fun packDirectoryWithCodec(
+        sourceDir: String,
+        outArchivePath: String,
+        excludeCache: Boolean,
+        includeGlobs: Array<out String>?,
+        excludeGlobs: Array<out String>?,
+        passphrase: String,
+        codecSpec: String,
+        callback: IRevProgressCallback?
+    ): String = delegate.packDirectoryWithCodec(
+        sourceDir, outArchivePath, excludeCache, includeGlobs, excludeGlobs, passphrase, codecSpec, callback
+    )
+
+    override fun backupAppDataTreeWithCodec(
+        packageName: String,
+        sourceDataDir: String,
+        sourceDeDataDir: String,
+        outArchivePath: String,
+        excludeCache: Boolean,
+        includeGlobs: Array<out String>?,
+        excludeGlobs: Array<out String>?,
+        passphrase: String,
+        codecSpec: String,
+        callback: IRevProgressCallback?
+    ): String = delegate.backupAppDataTreeWithCodec(
+        packageName, sourceDataDir, sourceDeDataDir, outArchivePath, excludeCache, includeGlobs, excludeGlobs, passphrase, codecSpec, callback
+    )
+
     @Suppress("unused")
     fun destroy() {}
 }

@@ -32,19 +32,27 @@ object RootShell {
             }
         }
     }
-    private val candidateBinDirs: List<String>
-        get() = listOf(
-            "/data/adb/revbackup/bin",
-            "/data/data/com.termux/files/usr/bin",
-            "/data/adb/ksu/bin",
-            "/data/adb/ap/bin",
-            "/data/adb/magisk",
-            "/data/local/tmp/revbackup/bin",
-            "/system/bin",
-            "/system/xbin",
-            "/vendor/bin",
-            "/sbin"
-        )
+    /**
+     * Strictly root-owned executable search paths for uid 0 commands.
+     * App-writable or world/shell-writable directories (`/data/local/tmp`, `/data/data/com.termux`,
+     * `/sdcard`) are intentionally excluded to prevent root binary hijacking.
+     */
+    internal val trustedRootBinDirs: List<String> = listOf(
+        "/data/adb/revbackup/bin",
+        "/data/adb/ksu/bin",
+        "/data/adb/ap/bin",
+        "/data/adb/magisk",
+        "/system/bin",
+        "/system/xbin",
+        "/vendor/bin",
+        "/sbin"
+    )
+
+    private val unprivilegedBinDirs: List<String> = listOf(
+        "/system/bin",
+        "/system/xbin",
+        "/vendor/bin"
+    )
 
     fun primaryAbi(): String =
         Build.SUPPORTED_ABIS.firstOrNull()?.takeIf { it.isNotBlank() } ?: "arm64-v8a"
@@ -164,14 +172,13 @@ object RootShell {
         }
 
         val tools = listOf("tar", "gzip", "rclone", "restic", "restorecon", "pm", "appops")
-        val pathDirs = (candidateBinDirs + (System.getenv("PATH")?.split(":").orEmpty())).distinct()
         val resolvedByTool = HashMap<String, String>(tools.size)
 
         if (rooted) {
-            // Resolve all 7 tools in ONE shell roundtrip instead of 7 sequential root commands
-            val searchPath = shellSingleQuote(buildSearchPath())
+            // Resolve all 7 tools in ONE shell roundtrip strictly from root-owned directories
+            val searchPath = shellSingleQuote(buildRootSearchPath())
             val res = execRoot(
-                "SP=$searchPath:\$PATH; for t in tar gzip rclone restic restorecon pm appops; do " +
+                "SP=$searchPath; for t in tar gzip rclone restic restorecon pm appops; do " +
                     "p=\$(PATH=\"\$SP\" command -v \"\$t\" 2>/dev/null || true); " +
                     "printf '%s|%s\\n' \"\$t\" \"\$p\"; done",
                 timeoutSec = 6
@@ -181,10 +188,13 @@ object RootShell {
                 if (idx > 0) {
                     val t = raw.substring(0, idx).trim()
                     val p = raw.substring(idx + 1).trim()
-                    if (p.startsWith("/")) resolvedByTool[t] = p
+                    if (p.startsWith("/") && isTrustedRootBinaryPath(p)) {
+                        resolvedByTool[t] = p
+                    }
                 }
             }
         } else {
+            val pathDirs = (unprivilegedBinDirs + (System.getenv("PATH")?.split(":").orEmpty())).distinct()
             for (tool in tools) {
                 val p = pathDirs.map { File(it, tool) }.firstOrNull { it.exists() && it.canExecute() }?.absolutePath.orEmpty()
                 if (p.isNotEmpty()) resolvedByTool[tool] = p
@@ -254,11 +264,21 @@ object RootShell {
         changed
     }
 
-    fun buildSearchPath(): String =
-        (candidateBinDirs + (System.getenv("PATH")?.split(":").orEmpty()))
-            .filter { it.isNotBlank() }
-            .distinct()
-            .joinToString(":")
+    fun buildRootSearchPath(): String =
+        trustedRootBinDirs.joinToString(":")
+
+    fun buildSearchPath(): String = buildRootSearchPath()
+
+    fun isTrustedRootBinaryPath(path: String): Boolean {
+        val clean = path.trim()
+        if (!clean.startsWith("/") || clean.contains("..")) return false
+        if (clean.startsWith("/data/local/tmp") || clean.startsWith("/data/data/") || clean.startsWith("/sdcard") || clean.startsWith("/storage")) {
+            return false
+        }
+        return trustedRootBinDirs.any { dir ->
+            clean == dir || clean.startsWith("$dir/")
+        } || clean.startsWith("/data/adb/modules/")
+    }
 
     suspend fun execRoot(command: String, timeoutSec: Long = 30): ShellResult = withContext(Dispatchers.IO) {
         if (!isAndroidRuntime) return@withContext ShellResult(-1, "", "Non-Android JVM test runtime")

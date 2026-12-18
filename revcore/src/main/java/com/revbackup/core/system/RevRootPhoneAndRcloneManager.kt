@@ -1,6 +1,7 @@
 package com.revbackup.core.system
 
 import android.content.Context
+import com.revbackup.core.crypto.RevSecretBox
 import com.revbackup.core.daemon.RevDaemonClient
 import com.revbackup.core.engine.RevVaultStore
 import com.revbackup.core.model.RcloneBackupEntry
@@ -272,21 +273,44 @@ class RevRootPhoneAndRcloneManager(
 
     // ---- External rclone CLI Cloud Sync (when rclone binary is available) ----
 
+    private fun readRcloneConfigPlaintext(): String {
+        if (!rcloneConfFile.exists()) return ""
+        return RevSecretBox.readSecretFile(
+            target = rcloneConfFile,
+            fallbackRootDir = localEngine.stateDir,
+            aad = RCLONE_CONF_AAD,
+            autoMigratePlaintext = true
+        )
+    }
+
+    private fun writeRcloneConfigPlaintext(content: String) {
+        if (content.isBlank()) {
+            RevSecretBox.secureZeroAndDelete(rcloneConfFile)
+            return
+        }
+        RevSecretBox.writeSecretFile(
+            target = rcloneConfFile,
+            plaintext = content,
+            fallbackRootDir = localEngine.stateDir,
+            aad = RCLONE_CONF_AAD
+        )
+    }
+
     fun writeRcloneConfig(remoteSlug: String, backend: String, params: Map<String, String>) {
         val section = buildRcloneIniSection(remoteSlug, backend, params)
-        val existing = if (rcloneConfFile.exists()) rcloneConfFile.readText() else ""
+        val existing = readRcloneConfigPlaintext()
         val stripped = removeRcloneIniSection(existing, remoteSlug)
         val combined = buildString {
             if (stripped.isNotBlank()) append(stripped.trimEnd()).append("\n\n")
             append(section).append("\n")
         }
-        rcloneConfFile.writeText(combined)
+        writeRcloneConfigPlaintext(combined)
     }
 
     fun deleteRcloneConfigSection(remoteSlug: String) {
         if (!rcloneConfFile.exists()) return
-        val stripped = removeRcloneIniSection(rcloneConfFile.readText(), remoteSlug)
-        rcloneConfFile.writeText(stripped)
+        val stripped = removeRcloneIniSection(readRcloneConfigPlaintext(), remoteSlug)
+        writeRcloneConfigPlaintext(stripped)
     }
 
     suspend fun findRcloneBinary(rooted: Boolean): String? {
@@ -294,8 +318,14 @@ class RevRootPhoneAndRcloneManager(
             val rootBin = "/data/adb/revbackup/bin/rclone"
             val check = RootShell.execRoot("test -x $rootBin && echo OK || true", 4)
             if (check.stdout.trim() == "OK") return rootBin
+            val discoveredRoot = RootShell.discoverTools(true)
+                .firstOrNull { it.name == "rclone" && it.available }
+                ?.resolvedPath
+                ?.takeIf { RootShell.isTrustedRootBinaryPath(it) }
+            // Never return an app-writable binary when executing as root!
+            return discoveredRoot
         }
-        val discovered = RootShell.discoverTools(rooted)
+        val discovered = RootShell.discoverTools(false)
             .firstOrNull { it.name == "rclone" && it.available }
             ?.resolvedPath
         if (!discovered.isNullOrBlank()) return discovered
@@ -313,6 +343,11 @@ class RevRootPhoneAndRcloneManager(
         cancelOAuth()
         val bin = findRcloneBinary(rooted)
             ?: return@withContext Result.failure(IllegalStateException("Install rclone first using the Install button above."))
+        if (rooted && !RootShell.isTrustedRootBinaryPath(bin)) {
+            return@withContext Result.failure(
+                SecurityException("ERR_UNTRUSTED_RCLONE: Refusing to execute untrusted rclone path as root: $bin")
+            )
+        }
 
         val argv = if (rooted) {
             val suBin = RootShell.resolvedSuPath.ifBlank { "su" }
@@ -419,54 +454,84 @@ class RevRootPhoneAndRcloneManager(
     }
 
     private suspend fun runRcloneCommand(args: List<String>, rooted: Boolean, timeoutSec: Int = 60): Pair<Int, String> {
-        if (rooted) {
-            val res = RevDaemonClient.runRclone(
-                context, RevDaemonClient.Backend.ROOT, rcloneConfFile.absolutePath, args, timeoutSec
-            )
-            return res.optInt("exitCode", -1) to res.optString("output")
+        localEngine.stateDir.mkdirs()
+        RevSecretBox.enforceOwnerOnlyDir(localEngine.stateDir)
+        val plainConf = readRcloneConfigPlaintext()
+        val tempConf = File(localEngine.stateDir, ".rclone_run_${System.nanoTime()}.conf")
+        try {
+            tempConf.writeText(plainConf, Charsets.UTF_8)
+            RevSecretBox.enforceOwnerOnlyFile(tempConf)
+
+            val result: Pair<Int, String> = if (rooted) {
+                val res = RevDaemonClient.runRclone(
+                    context, RevDaemonClient.Backend.ROOT, tempConf.absolutePath, args, timeoutSec
+                )
+                res.optInt("exitCode", -1) to res.optString("output")
+            } else {
+                val bin = findRcloneBinary(false) ?: return -1 to "rclone binary not installed on device"
+                val fullArgs = listOf(bin, "--config", tempConf.absolutePath) + args
+                runCatching {
+                    val pb = ProcessBuilder(fullArgs).redirectErrorStream(true)
+                    pb.environment()["SSL_CERT_DIR"] = "/system/etc/security/cacerts"
+                    pb.environment()["HOME"] = context.filesDir.absolutePath
+                    val p = pb.start()
+                    val outHolder = AtomicReference("")
+                    val reader = Thread({
+                        outHolder.set(runCatching { p.inputStream.bufferedReader().use { it.readText() } }.getOrDefault(""))
+                    }, "RevRcloneCmdReader").apply {
+                        isDaemon = true
+                        start()
+                    }
+                    if (!p.waitFor(timeoutSec.toLong(), TimeUnit.SECONDS)) {
+                        p.destroyForcibly()
+                        runCatching { p.inputStream.close() }
+                        runCatching { reader.join(1_000L) }
+                        -1 to "rclone timed out"
+                    } else {
+                        runCatching { reader.join(2_000L) }
+                        p.exitValue() to outHolder.get()
+                    }
+                }.getOrElse { -1 to (it.message ?: "rclone execution failed") }
+            }
+
+            // Re-seal refreshed OAuth tokens if rclone updated the transient config during execution
+            if (tempConf.exists()) {
+                val updatedConf = runCatching { tempConf.readText(Charsets.UTF_8) }.getOrDefault(plainConf)
+                if (updatedConf.isNotBlank() && updatedConf != plainConf) {
+                    writeRcloneConfigPlaintext(updatedConf)
+                }
+            }
+            return result
+        } finally {
+            RevSecretBox.secureZeroAndDelete(tempConf)
         }
-        val bin = findRcloneBinary(false) ?: return -1 to "rclone binary not installed on device"
-        val fullArgs = listOf(bin, "--config", rcloneConfFile.absolutePath) + args
-        return runCatching {
-            val pb = ProcessBuilder(fullArgs).redirectErrorStream(true)
-            pb.environment()["SSL_CERT_DIR"] = "/system/etc/security/cacerts"
-            pb.environment()["HOME"] = context.filesDir.absolutePath
-            val p = pb.start()
-            val outHolder = AtomicReference("")
-            val reader = Thread({
-                outHolder.set(runCatching { p.inputStream.bufferedReader().use { it.readText() } }.getOrDefault(""))
-            }, "RevRcloneCmdReader").apply {
-                isDaemon = true
-                start()
-            }
-            if (!p.waitFor(timeoutSec.toLong(), TimeUnit.SECONDS)) {
-                p.destroyForcibly()
-                runCatching { p.inputStream.close() }
-                runCatching { reader.join(1_000L) }
-                return -1 to "rclone timed out"
-            }
-            runCatching { reader.join(2_000L) }
-            p.exitValue() to outHolder.get()
-        }.getOrElse { -1 to (it.message ?: "rclone execution failed") }
     }
 
     suspend fun testRcloneRemote(remoteSpec: String, rooted: Boolean): Result<String> = withContext(Dispatchers.IO) {
-        val (code, out) = runRcloneCommand(listOf("lsd", remoteSpec), rooted, timeoutSec = 20)
+        val (code, out) = runRcloneCommand(listOf("lsd", remoteSpec), rooted, timeoutSec = 30)
         if (code == 0) Result.success("Connected rclone remote: $remoteSpec")
         else Result.failure(Exception(out.ifBlank { "rclone lsd failed ($code)" }))
     }
 
     suspend fun pushRcloneBackup(localDir: File, remoteSpec: String, pkg: String, rooted: Boolean): Result<String> =
         withContext(Dispatchers.IO) {
-            val destPath = "${remoteSpec.trimEnd('/')}/$pkg/${localDir.name}"
-            val (code, out) = runRcloneCommand(listOf("copy", localDir.absolutePath, destPath), rooted, timeoutSec = 180)
+            val safePkg = RevSecurityGuards.sanitizeArchiveEntry(pkg)
+                ?: return@withContext Result.failure(IllegalArgumentException("Invalid package name: $pkg"))
+            val dirBytes = localEngine.calculateDirectorySize(localDir)
+            val timeoutSec = computeTransferTimeoutSec(dirBytes)
+            val destPath = "${remoteSpec.trimEnd('/')}/$safePkg/${localDir.name}"
+            val (code, out) = runRcloneCommand(
+                listOf("copy", localDir.absolutePath, destPath),
+                rooted,
+                timeoutSec = timeoutSec
+            )
             if (code == 0) Result.success(destPath)
             else Result.failure(Exception(out.ifBlank { "rclone upload failed ($code)" }))
         }
 
     suspend fun listRcloneRemote(destId: String, remoteSpec: String, rooted: Boolean): List<RcloneBackupEntry> =
         withContext(Dispatchers.IO) {
-            val (code, out) = runRcloneCommand(listOf("lsf", "--dirs-only", "-R", remoteSpec), rooted, timeoutSec = 30)
+            val (code, out) = runRcloneCommand(listOf("lsf", "--dirs-only", "-R", remoteSpec), rooted, timeoutSec = 45)
             if (code != 0) return@withContext emptyList()
             out.lineSequence()
                 .map { it.trim().trimEnd('/') }
@@ -483,29 +548,118 @@ class RevRootPhoneAndRcloneManager(
         withContext(Dispatchers.IO) {
             val cleanRel = RevSecurityGuards.sanitizeArchiveEntry(rref)
                 ?: return@withContext Result.failure(IllegalArgumentException("Invalid remote path"))
+            val canonicalOutRoot = outRoot.canonicalFile
+            val target = runCatching {
+                RevSecurityGuards.requirePathUnderTarget(canonicalOutRoot, cleanRel)
+            }.getOrElse { err ->
+                return@withContext Result.failure(err)
+            }
             val src = "${remoteSpec.trimEnd('/')}/$cleanRel"
-            val target = File(outRoot, cleanRel).apply { mkdirs() }
-            val (code, out) = runRcloneCommand(listOf("copy", src, target.absolutePath), rooted, timeoutSec = 180)
-            if (code == 0) Result.success("Downloaded $cleanRel")
-            else Result.failure(Exception(out.ifBlank { "rclone download failed ($code)" }))
+            target.parentFile?.mkdirs()
+            val stageDir = File(
+                target.parentFile ?: canonicalOutRoot,
+                ".${target.name}.rclone_pull_${System.nanoTime()}"
+            ).apply { mkdirs() }
+            try {
+                val (code, out) = runRcloneCommand(
+                    listOf("copy", src, stageDir.absolutePath),
+                    rooted,
+                    timeoutSec = 1800
+                )
+                if (code != 0) {
+                    return@withContext Result.failure(Exception(out.ifBlank { "rclone download failed ($code)" }))
+                }
+                if (!File(stageDir, "manifest.json").isFile) {
+                    return@withContext Result.failure(
+                        IllegalStateException("Downloaded rclone snapshot '$cleanRel' is incomplete (manifest.json missing)")
+                    )
+                }
+                val oldBackup = if (target.exists()) {
+                    File(target.parentFile, ".${target.name}.old_${System.nanoTime()}").also { bak ->
+                        if (!target.renameTo(bak)) target.deleteRecursively()
+                    }
+                } else null
+                if (!stageDir.renameTo(target)) {
+                    stageDir.copyRecursively(target, overwrite = true)
+                    stageDir.deleteRecursively()
+                }
+                oldBackup?.takeIf { it.exists() }?.deleteRecursively()
+                Result.success("Downloaded $cleanRel")
+            } finally {
+                if (stageDir.exists()) {
+                    runCatching { stageDir.deleteRecursively() }
+                }
+            }
         }
 
     suspend fun deleteRcloneRemoteEntry(remoteSpec: String, rref: String, rooted: Boolean): Boolean =
         withContext(Dispatchers.IO) {
             val cleanRel = RevSecurityGuards.sanitizeArchiveEntry(rref) ?: return@withContext false
             val target = "${remoteSpec.trimEnd('/')}/$cleanRel"
-            runRcloneCommand(listOf("purge", target), rooted, timeoutSec = 30).first == 0
+            runRcloneCommand(listOf("purge", target), rooted, timeoutSec = 45).first == 0
         }
 
     companion object {
+        private const val RCLONE_CONF_AAD = "rclone_conf_v1"
+
+        fun computeTransferTimeoutSec(bytes: Long): Int =
+            (120L + (bytes.coerceAtLeast(0L) / (256L * 1024L))).coerceIn(180L, 3600L).toInt()
+
         private val UNSAFE_SYSTEM_SETTING_KEYS = setOf(
             "android_id",
             "boot_count",
             "adb_enabled",
+            "adb_wifi_enabled",
             "development_settings_enabled",
             "device_provisioned",
             "user_setup_complete",
-            "verifier_verify_adb_installs"
+            "install_non_market_apps",
+            "bluetooth_address",
+            "bluetooth_name",
+            "default_input_method",
+            "enabled_input_methods",
+            "selected_input_method_subtype",
+            "enabled_accessibility_services",
+            "accessibility_enabled",
+            "touch_exploration_enabled",
+            "enabled_notification_listeners",
+            "enabled_notification_assistant",
+            "enabled_vr_listeners",
+            "mock_location",
+            "airplane_mode_radios",
+            "airplane_mode_on",
+            "mobile_data",
+            "network_watchlist_enabled",
+            "always_on_vpn_app",
+            "always_on_vpn_lockdown",
+            "always_on_vpn_lockdown_whitelist",
+            "package_verifier_enable",
+            "package_verifier_user_consent",
+            "verifier_verify_adb_installs",
+            "zen_mode_config_etag"
+        )
+
+        private val UNSAFE_SYSTEM_SETTING_PREFIXES = listOf(
+            "verifier_",
+            "package_verifier_",
+            "hidden_api_",
+            "lockscreen",
+            "lock_pattern",
+            "biometric",
+            "fingerprint",
+            "face_",
+            "trust_agent",
+            "telephony",
+            "preferred_network_mode",
+            "mobile_data",
+            "multi_sim_",
+            "sim_",
+            "euicc_",
+            "selinux",
+            "sys_uidcpupower",
+            "settings_config_",
+            "secure_frp_",
+            "adb_"
         )
 
         fun parseSettingsList(raw: String): Map<String, String> {
@@ -523,8 +677,13 @@ class RevRootPhoneAndRcloneManager(
             return out
         }
 
-        fun isSafeSystemSettingKey(key: String): Boolean =
-            key.matches(Regex("^[a-zA-Z0-9_.:-]+$")) && key !in UNSAFE_SYSTEM_SETTING_KEYS
+        fun isSafeSystemSettingKey(key: String): Boolean {
+            if (!key.matches(Regex("^[a-zA-Z0-9_.:-]+$"))) return false
+            val lower = key.lowercase()
+            if (lower in UNSAFE_SYSTEM_SETTING_KEYS) return false
+            if (UNSAFE_SYSTEM_SETTING_PREFIXES.any { lower.startsWith(it) }) return false
+            return true
+        }
 
         fun filterSafeSystemSettings(raw: Map<String, String>): Map<String, String> =
             raw.filterKeys { isSafeSystemSettingKey(it) }

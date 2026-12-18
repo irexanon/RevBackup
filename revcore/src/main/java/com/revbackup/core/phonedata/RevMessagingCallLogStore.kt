@@ -18,6 +18,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.security.MessageDigest
 
 data class ExportSmsResult(val json: JSONArray, val xml: String, val count: Int)
 
@@ -111,24 +112,35 @@ class RevMessagingCallLogStore(private val context: Context) {
         val xml = StringBuilder()
         xml.appendLine("<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>")
         val rowsXml = StringBuilder()
-        resolver.query(
+        val baseCols = arrayOf(
+            Telephony.Sms.ADDRESS,
+            Telephony.Sms.DATE,
+            Telephony.Sms.DATE_SENT,
+            Telephony.Sms.TYPE,
+            Telephony.Sms.BODY,
+            Telephony.Sms.READ,
+            Telephony.Sms.SEEN,
+            Telephony.Sms.SUBJECT,
+            Telephony.Sms.STATUS,
+            Telephony.Sms.THREAD_ID
+        )
+        val cursor = runCatching {
+            resolver.query(
+                Telephony.Sms.CONTENT_URI,
+                baseCols + Telephony.Sms.SUBSCRIPTION_ID,
+                null,
+                null,
+                "${Telephony.Sms.DATE} DESC"
+            )
+        }.getOrNull() ?: resolver.query(
             Telephony.Sms.CONTENT_URI,
-            arrayOf(
-                Telephony.Sms.ADDRESS,
-                Telephony.Sms.DATE,
-                Telephony.Sms.DATE_SENT,
-                Telephony.Sms.TYPE,
-                Telephony.Sms.BODY,
-                Telephony.Sms.READ,
-                Telephony.Sms.SEEN,
-                Telephony.Sms.SUBJECT,
-                Telephony.Sms.STATUS,
-                Telephony.Sms.THREAD_ID
-            ),
+            baseCols,
             null,
             null,
             "${Telephony.Sms.DATE} DESC"
-        )?.use { c ->
+        )
+        cursor?.use { c ->
+            val subIdx = c.getColumnIndex(Telephony.Sms.SUBSCRIPTION_ID)
             while (c.moveToNext()) {
                 if (maxCount > 0 && arr.length() >= maxCount) break
                 val address = c.getString(0).orEmpty()
@@ -141,6 +153,7 @@ class RevMessagingCallLogStore(private val context: Context) {
                 val subject = c.getString(7).orEmpty()
                 val status = c.getInt(8)
                 val threadId = c.getLong(9)
+                val subId = if (subIdx >= 0 && !c.isNull(subIdx)) c.getInt(subIdx) else -1
                 arr.put(JSONObject().apply {
                     put("address", address)
                     put("date", date)
@@ -152,9 +165,11 @@ class RevMessagingCallLogStore(private val context: Context) {
                     put("thread_id", threadId)
                     if (subject.isNotBlank()) put("subject", subject)
                     put("status", status)
+                    if (subId >= 0) put("sub_id", subId)
                 })
                 rowsXml.append("  <sms address=\"").append(xmlEsc(address))
                     .append("\" date=\"").append(date)
+                    .append("\" date_sent=\"").append(dateSent)
                     .append("\" type=\"").append(type)
                     .append("\" body=\"").append(xmlEsc(body))
                     .append("\" read=\"").append(read)
@@ -377,6 +392,30 @@ class RevMessagingCallLogStore(private val context: Context) {
                 skipped++
                 continue
             }
+            val participantAddrs = linkedSetOf<String>()
+            for (a in 0 until addrs.length()) {
+                val ao = addrs.optJSONObject(a) ?: continue
+                val addrStr = ao.optString("address").trim()
+                val addrType = ao.optInt("type", 0)
+                // Exclude blank / placeholder tokens; for incoming MMS (137 = FROM) or outgoing (151 = TO, 130 = CC, 129 = BCC), collect conversation peers
+                if (addrStr.isNotBlank() && !addrStr.equals("insert-address-token", ignoreCase = true)) {
+                    if (addrs.length() == 1 || (box == Telephony.Mms.MESSAGE_BOX_SENT && addrType != 137) || (box != Telephony.Mms.MESSAGE_BOX_SENT && addrType != 151) || participantAddrs.isEmpty()) {
+                        participantAddrs.add(addrStr)
+                    }
+                }
+            }
+            if (participantAddrs.isEmpty()) {
+                for (a in 0 until addrs.length()) {
+                    val addrStr = addrs.optJSONObject(a)?.optString("address")?.trim().orEmpty()
+                    if (addrStr.isNotBlank() && !addrStr.equals("insert-address-token", ignoreCase = true)) {
+                        participantAddrs.add(addrStr)
+                    }
+                }
+            }
+            val resolvedThreadId = if (participantAddrs.isNotEmpty()) {
+                runCatching { Telephony.Threads.getOrCreateThreadId(context, participantAddrs) }.getOrDefault(0L)
+            } else 0L
+
             val cv = ContentValues().apply {
                 put(Telephony.Mms.DATE, dateSec)
                 put(Telephony.Mms.MESSAGE_BOX, box)
@@ -385,6 +424,7 @@ class RevMessagingCallLogStore(private val context: Context) {
                 put(Telephony.Mms.MESSAGE_TYPE, if (box == Telephony.Mms.MESSAGE_BOX_SENT) 128 else 132)
                 put(Telephony.Mms.MMS_VERSION, 18)
                 put(Telephony.Mms.CONTENT_TYPE, "application/vnd.wap.multipart.related")
+                if (resolvedThreadId > 0L) put(Telephony.Mms.THREAD_ID, resolvedThreadId)
                 if (subject.isNotBlank()) put(Telephony.Mms.SUBJECT, subject)
             }
             val insertedUri = runCatching { resolver.insert(Telephony.Mms.CONTENT_URI, cv) }.getOrNull() ?: continue
@@ -593,8 +633,8 @@ class RevMessagingCallLogStore(private val context: Context) {
                     while (c.moveToNext()) {
                         val addr = normalizePhone(c.getString(0).orEmpty())
                         val dt = c.getLong(1)
-                        val bodyHash = c.getString(2).orEmpty().hashCode()
-                        existing.add("$addr|$dt|$bodyHash")
+                        val bodyDigest = sha256BodyDigest(c.getString(2).orEmpty())
+                        existing.add("$addr|$dt|$bodyDigest")
                     }
                 }
             }
@@ -602,6 +642,7 @@ class RevMessagingCallLogStore(private val context: Context) {
         var added = 0
         var skipped = 0
         val batch = ArrayList<ContentValues>(100)
+        val threadCache = HashMap<String, Long>()
 
         fun flushBatch() {
             if (batch.isEmpty()) return
@@ -624,18 +665,28 @@ class RevMessagingCallLogStore(private val context: Context) {
             val body = o.optString("body")
             val date = o.optLong("date", 0L)
             if (address.isBlank() || date <= 0L) continue
-            val key = "${normalizePhone(address)}|$date|${body.hashCode()}"
+            val normAddr = normalizePhone(address)
+            val key = "$normAddr|$date|${sha256BodyDigest(body)}"
             if (!existing.add(key)) {
                 skipped++
                 continue
+            }
+            val resolvedThreadId = threadCache.getOrPut(normAddr) {
+                runCatching { Telephony.Threads.getOrCreateThreadId(context, address) }.getOrDefault(0L)
             }
             val cv = ContentValues().apply {
                 put(Telephony.Sms.ADDRESS, address)
                 put(Telephony.Sms.BODY, body)
                 put(Telephony.Sms.DATE, date)
+                val dateSent = o.optLong("date_sent", 0L)
+                if (dateSent > 0L) put(Telephony.Sms.DATE_SENT, dateSent)
                 put(Telephony.Sms.TYPE, o.optInt("type", Telephony.Sms.MESSAGE_TYPE_INBOX))
                 put(Telephony.Sms.READ, o.optInt("read", 1))
                 put(Telephony.Sms.SEEN, o.optInt("seen", 1))
+                if (o.has("status")) put(Telephony.Sms.STATUS, o.optInt("status", Telephony.Sms.STATUS_NONE))
+                val subId = o.optInt("sub_id", -1)
+                if (subId >= 0) put(Telephony.Sms.SUBSCRIPTION_ID, subId)
+                if (resolvedThreadId > 0L) put(Telephony.Sms.THREAD_ID, resolvedThreadId)
                 val subject = o.optString("subject")
                 if (subject.isNotBlank()) put(Telephony.Sms.SUBJECT, subject)
             }
@@ -646,6 +697,18 @@ class RevMessagingCallLogStore(private val context: Context) {
         return added to skipped
     }
 
+    private fun sha256BodyDigest(body: String): String {
+        val bytes = MessageDigest.getInstance("SHA-256").digest(body.toByteArray(Charsets.UTF_8))
+        val hex = CharArray(32) // 128-bit prefix is collision-proof and compact
+        val digits = "0123456789abcdef"
+        for (i in 0 until 16) {
+            val v = bytes[i].toInt() and 0xFF
+            hex[i * 2] = digits[v ushr 4]
+            hex[i * 2 + 1] = digits[v and 0x0F]
+        }
+        return String(hex)
+    }
+
     private fun normalizePhone(num: String): String =
-        num.filter { it.isDigit() || it == '+' }.trim()
+        RevContactsCalendarWallpaperStore.normalizePhoneKey(num)
 }

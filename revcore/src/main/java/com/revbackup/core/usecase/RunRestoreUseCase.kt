@@ -99,6 +99,7 @@ class RunRestoreUseCase(
                 inPlaceDowngrade = request.inPlaceDowngrade,
                 includeMagiskDenyList = request.includeMagiskDenyList,
                 allowInteractiveFallback = allowInteractiveFallback,
+                targetUserIdOverride = request.userId,
                 onProgress = onProgress
             )
         } else {
@@ -114,6 +115,7 @@ class RunRestoreUseCase(
                 inPlaceDowngrade = request.inPlaceDowngrade,
                 allowInteractiveFallback = allowInteractiveFallback,
                 privilegeProvider = privilege,
+                targetUserIdOverride = request.userId,
                 onProgress = onProgress
             )
         }

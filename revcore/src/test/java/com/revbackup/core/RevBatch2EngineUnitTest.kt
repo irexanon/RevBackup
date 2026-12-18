@@ -256,7 +256,7 @@ class RevBatch2EngineUnitTest {
         val refs = orphans.map { it.remoteRef }.toSet()
         assertTrue("com.keep.app/20260504.tmp" in refs)
         assertTrue("com.keep.app/20260501" in refs)
-        assertTrue("com.gone.app/20260501" in refs)
+        assertFalse("Offsite-only cloud backups must not be flagged as orphans", "com.gone.app/20260501" in refs)
         assertFalse("com.keep.app/20260503" in refs)
         assertFalse("_phone/20260501" in refs)
     }

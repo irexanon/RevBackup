@@ -48,14 +48,36 @@ class RevSystemManager(
 
     // ---- AppOps / SSAID / Netpolicy Root App Metadata ----
 
-    suspend fun captureAppOps(packageName: String, backend: RevDaemonClient.Backend): JSONArray = withContext(Dispatchers.IO) {
-        if (!RevSecurityGuards.isValidPackageName(packageName)) return@withContext JSONArray()
-        val res = RevDaemonClient.getAppOps(context, backend, packageName)
-        if (res.optInt("exitCode", -1) != 0) return@withContext JSONArray()
-        parseAppOpsOutput(res.optString("output"))
+    suspend fun captureAppOps(
+        packageName: String,
+        backend: RevDaemonClient.Backend,
+        userId: Int = 0
+    ): JSONArray = captureAppOpsBundle(packageName, backend, userId).first
+
+    suspend fun captureAppOpsBundle(
+        packageName: String,
+        backend: RevDaemonClient.Backend,
+        userId: Int = 0
+    ): Pair<JSONArray, JSONArray> = withContext(Dispatchers.IO) {
+        if (!RevSecurityGuards.isValidPackageName(packageName)) {
+            return@withContext JSONArray() to JSONArray()
+        }
+        val res = RevDaemonClient.getAppOps(context, backend, packageName, userId)
+        if (!res.optBoolean("ok", res.optInt("exitCode", -1) == 0)) {
+            return@withContext JSONArray() to JSONArray()
+        }
+        val pkgOps = parseAppOpsOutput(res.optString("output"))
+        val uidOps = parseAppOpsOutput(res.optString("uidOutput"))
+        pkgOps to uidOps
     }
 
-    suspend fun restoreAppOps(packageName: String, ops: JSONArray?, backend: RevDaemonClient.Backend): Int =
+    suspend fun restoreAppOps(
+        packageName: String,
+        ops: JSONArray?,
+        backend: RevDaemonClient.Backend,
+        userId: Int = 0,
+        uidMode: Boolean = false
+    ): Int =
         withContext(Dispatchers.IO) {
             if (ops == null || ops.length() == 0 || !RevSecurityGuards.isValidPackageName(packageName)) return@withContext 0
             var applied = 0
@@ -64,7 +86,9 @@ class RevSystemManager(
                 val op = o.optString("op")
                 val mode = o.optString("mode")
                 if (op.isNotBlank() && mode.isNotBlank()) {
-                    if (RevDaemonClient.setAppOp(context, backend, packageName, op, mode) == 0) applied++
+                    if (RevDaemonClient.setAppOp(context, backend, packageName, op, mode, userId = userId, uidMode = uidMode) == 0) {
+                        applied++
+                    }
                 }
             }
             applied
@@ -89,6 +113,12 @@ class RevSystemManager(
 
     suspend fun restoreNetpolicy(uid: Int, policy: JSONObject?): Boolean = withContext(Dispatchers.IO) {
         if (uid <= 0 || policy == null) return@withContext false
+        val policyMask = policy.optInt("uid_policy_mask", -1)
+        if (policyMask >= 0) {
+            if (RevDaemonClient.setUidNetpolicyMask(context, RevDaemonClient.Backend.ROOT, uid, policyMask)) {
+                return@withContext true
+            }
+        }
         val restrictBg = policy.optBoolean(
             "restrict_background",
             policy.optBoolean("restrict_background_blacklist", false)
@@ -201,8 +231,17 @@ class RevSystemManager(
         val current = currentRes.optString("value", "")
         val merged = mergeComponentEntries(current, entriesToAdd)
         if (merged.isBlank()) return@withContext false
-        if (merged == current) return@withContext true
-        RevDaemonClient.putSystemSetting(context, backend, "secure", settingKey, merged)
+        val wrote = if (merged == current) {
+            true
+        } else {
+            RevDaemonClient.putSystemSetting(context, backend, "secure", settingKey, merged)
+        }
+        if (wrote && settingKey == "enabled_accessibility_services") {
+            runCatching {
+                RevDaemonClient.putSystemSetting(context, backend, "secure", "accessibility_enabled", "1")
+            }
+        }
+        wrote
     }
 
     /**
@@ -596,6 +635,7 @@ class RevSystemManager(
             .filter { it.isFile && it.name.endsWith(".tmp") }
             .forEach { runCatching { it.delete() } }
         runCatching { localEngine.unifiedStore.cleanupIncompleteBackups() }
+        runCatching { RevDaemonClient.restoreVerifierGuardIfNeeded(context, RevDaemonClient.Backend.ROOT) }
         localEngine.pruneAuditLog(200)
     }
 

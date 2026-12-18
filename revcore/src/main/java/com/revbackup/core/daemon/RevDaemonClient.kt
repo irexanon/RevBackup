@@ -171,15 +171,21 @@ object RevDaemonClient {
         if (res.optBoolean("ok", false)) res else null
     }
 
-    suspend fun forceStop(context: Context, backend: Backend, packageName: String): Result<Unit> =
-        withContext(Dispatchers.IO) {
-            val code = callDaemon(context, backend, Int.MIN_VALUE) { it.forceStop(packageName) }
-            when (code) {
-                0 -> Result.success(Unit)
-                Int.MIN_VALUE -> Result.failure(IllegalStateException("ERR_DAEMON_UNAVAILABLE"))
-                else -> Result.failure(IllegalStateException("ERR_FORCE_STOP: Exit $code"))
-            }
+    suspend fun forceStop(
+        context: Context,
+        backend: Backend,
+        packageName: String,
+        userId: Int = 0
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val code = callDaemon(context, backend, Int.MIN_VALUE) { d ->
+            if (userId > 0) d.forceStopUser(packageName, userId) else d.forceStop(packageName)
         }
+        when (code) {
+            0 -> Result.success(Unit)
+            Int.MIN_VALUE -> Result.failure(IllegalStateException("ERR_DAEMON_UNAVAILABLE"))
+            else -> Result.failure(IllegalStateException("ERR_FORCE_STOP: Exit $code"))
+        }
+    }
 
     suspend fun queryPackageState(context: Context, backend: Backend, packageName: String, userId: Int): JSONObject =
         callDaemonJson(context, backend) { it.queryPackageState(packageName, userId) }
@@ -211,12 +217,18 @@ object RevDaemonClient {
         passphrase: String = "",
         includeGlobs: List<String> = emptyList(),
         excludeGlobs: List<String> = emptyList(),
+        codecSpec: String = "",
         onProgress: (Int, String, String, Long, Long) -> Unit = { _, _, _, _, _ -> }
     ): JSONObject = callDaemonJson(context, backend) { d ->
-        if (includeGlobs.isEmpty() && excludeGlobs.isEmpty()) {
-            d.packDirectory(sourceDir, outArchivePath, excludeCache, passphrase, progressCallback(onProgress))
-        } else {
-            d.packDirectoryFiltered(
+        when {
+            codecSpec.isNotBlank() -> d.packDirectoryWithCodec(
+                sourceDir, outArchivePath, excludeCache,
+                includeGlobs.toTypedArray(), excludeGlobs.toTypedArray(),
+                passphrase, codecSpec, progressCallback(onProgress)
+            )
+            includeGlobs.isEmpty() && excludeGlobs.isEmpty() ->
+                d.packDirectory(sourceDir, outArchivePath, excludeCache, passphrase, progressCallback(onProgress))
+            else -> d.packDirectoryFiltered(
                 sourceDir, outArchivePath, excludeCache,
                 includeGlobs.toTypedArray(), excludeGlobs.toTypedArray(),
                 passphrase, progressCallback(onProgress)
@@ -240,10 +252,31 @@ object RevDaemonClient {
         backend: Backend,
         packageName: String,
         apkPaths: List<String>,
-        installerPackage: String = ""
+        installerPackage: String = "",
+        userId: Int = 0,
+        allowDowngrade: Boolean = false,
+        grantRuntimePermissions: Boolean = false
     ): JSONObject = callDaemonJson(context, backend) { d ->
-        d.installApks(packageName, apkPaths.toTypedArray(), installerPackage)
+        if (userId != 0 || allowDowngrade || grantRuntimePermissions) {
+            d.installApksWithOptions(
+                packageName,
+                apkPaths.toTypedArray(),
+                installerPackage,
+                userId,
+                allowDowngrade,
+                grantRuntimePermissions
+            )
+        } else {
+            d.installApks(packageName, apkPaths.toTypedArray(), installerPackage)
+        }
     }
+
+    suspend fun uninstallPackageKeepData(
+        context: Context,
+        backend: Backend,
+        packageName: String,
+        userId: Int = 0
+    ): Int = callDaemon(context, backend, -1) { it.uninstallPackageKeepData(packageName, userId) }
 
     suspend fun setInstallSource(
         context: Context,
@@ -258,29 +291,48 @@ object RevDaemonClient {
         context: Context,
         backend: Backend,
         packageName: String,
-        permission: String
-    ): Int = callDaemon(context, backend, -1) { it.grantPermission(packageName, permission) }
+        permission: String,
+        userId: Int = 0
+    ): Int = callDaemon(context, backend, -1) { d ->
+        if (userId > 0) d.grantPermissionForUser(packageName, permission, userId)
+        else d.grantPermission(packageName, permission)
+    }
 
     suspend fun revokePermission(
         context: Context,
         backend: Backend,
         packageName: String,
-        permission: String
-    ): Int = callDaemon(context, backend, -1) { it.revokePermission(packageName, permission) }
+        permission: String,
+        userId: Int = 0
+    ): Int = callDaemon(context, backend, -1) { d ->
+        if (userId > 0) d.revokePermissionForUser(packageName, permission, userId)
+        else d.revokePermission(packageName, permission)
+    }
 
     suspend fun setAppOp(
         context: Context,
         backend: Backend,
         packageName: String,
         op: String,
-        mode: String
-    ): Int = callDaemon(context, backend, -1) { it.setAppOp(packageName, op, mode) }
+        mode: String,
+        userId: Int = 0,
+        uidMode: Boolean = false
+    ): Int = callDaemon(context, backend, -1) { d ->
+        if (userId > 0 || uidMode) d.setAppOpForUser(packageName, op, mode, userId, uidMode)
+        else d.setAppOp(packageName, op, mode)
+    }
 
     suspend fun listUsers(context: Context, backend: Backend): JSONObject =
         callDaemonJson(context, backend) { it.listUsers() }
 
-    suspend fun getAppOps(context: Context, backend: Backend, packageName: String): JSONObject =
-        callDaemonJson(context, backend) { it.getAppOps(packageName) }
+    suspend fun getAppOps(
+        context: Context,
+        backend: Backend,
+        packageName: String,
+        userId: Int = 0
+    ): JSONObject = callDaemonJson(context, backend) { d ->
+        if (userId > 0) d.getAppOpsForUser(packageName, userId) else d.getAppOps(packageName)
+    }
 
     suspend fun readPackageSsaid(context: Context, backend: Backend, packageName: String, userId: Int): JSONObject =
         callDaemonJson(context, backend) { it.readPackageSsaid(packageName, userId) }
@@ -293,6 +345,15 @@ object RevDaemonClient {
 
     suspend fun setNetpolicy(context: Context, backend: Backend, uid: Int, restrictBackground: Boolean, whitelist: Boolean): Boolean =
         callDaemonBoolean(context, backend) { it.setNetpolicy(uid, restrictBackground, whitelist) }
+
+    suspend fun setUidNetpolicyMask(context: Context, backend: Backend, uid: Int, policyMask: Int): Boolean =
+        callDaemonBoolean(context, backend) { it.setUidNetpolicyMask(uid, policyMask) }
+
+    suspend fun setPackageEnabledState(context: Context, backend: Backend, packageName: String, userId: Int, enabledState: Int): Boolean =
+        callDaemonBoolean(context, backend) { it.setPackageEnabledState(packageName, userId, enabledState) }
+
+    suspend fun restoreVerifierGuardIfNeeded(context: Context, backend: Backend): Boolean =
+        callDaemonBoolean(context, backend) { it.restoreVerifierGuardIfNeeded() }
 
     suspend fun getBatteryWhitelist(context: Context, backend: Backend, packageName: String): Boolean =
         callDaemonBoolean(context, backend) { it.getBatteryWhitelist(packageName) }
@@ -394,14 +455,19 @@ object RevDaemonClient {
         passphrase: String = "",
         includeGlobs: List<String> = emptyList(),
         excludeGlobs: List<String> = emptyList(),
+        codecSpec: String = "",
         onProgress: (percent: Int, phase: String, item: String, done: Long, total: Long) -> Unit = { _, _, _, _, _ -> }
     ): JSONObject = callDaemonJson(context, backend) { daemon ->
-        if (includeGlobs.isEmpty() && excludeGlobs.isEmpty()) {
-            daemon.backupAppDataTree(
+        when {
+            codecSpec.isNotBlank() -> daemon.backupAppDataTreeWithCodec(
+                packageName, sourceDataDir, sourceDeDataDir, outArchivePath, excludeCache,
+                includeGlobs.toTypedArray(), excludeGlobs.toTypedArray(),
+                passphrase, codecSpec, progressCallback(onProgress)
+            )
+            includeGlobs.isEmpty() && excludeGlobs.isEmpty() -> daemon.backupAppDataTree(
                 packageName, sourceDataDir, sourceDeDataDir, outArchivePath, excludeCache, passphrase, progressCallback(onProgress)
             )
-        } else {
-            daemon.backupAppDataTreeFiltered(
+            else -> daemon.backupAppDataTreeFiltered(
                 packageName, sourceDataDir, sourceDeDataDir, outArchivePath, excludeCache,
                 includeGlobs.toTypedArray(), excludeGlobs.toTypedArray(),
                 passphrase, progressCallback(onProgress)

@@ -1,6 +1,8 @@
 package com.revbackup.core.cloud
 
 import android.content.Context
+import com.revbackup.core.archive.RevPosixFs
+import com.revbackup.core.crypto.RevSecretBox
 import com.revbackup.core.model.TelegramBackupEntry
 import com.revbackup.core.model.TelegramSessionState
 import com.revbackup.core.security.RevSecurityGuards
@@ -8,23 +10,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.io.OutputStreamWriter
-import java.io.PrintWriter
-import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
-import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
-import java.util.zip.ZipOutputStream
 
 /**
  * Pure-Kotlin HTTPS Telegram Bot API cloud vault transport.
@@ -35,7 +28,10 @@ import java.util.zip.ZipOutputStream
 class TelegramCloudClient(private val context: Context) {
 
     companion object {
-        const val MAX_PART_BYTES: Long = 45L * 1024L * 1024L // 45 MiB (Bot API upload limit is 50 MB)
+        // Telegram Bot API sendDocument supports 50 MB, but getFile has a hard 20 MB download limit.
+        // 19 MiB ensures every uploaded part can be cleanly downloaded and reassembled via getFile.
+        const val MAX_PART_BYTES: Long = 19L * 1024L * 1024L
+        private const val SESSION_AAD = "telegram_session_v1"
         private const val INDEX_DOC_NAME = "revbackup_index.json"
         private const val CAPTION_TAG = "#revbackup"
         private val BOT_TOKEN_REGEX = Regex("""^\d{5,15}:[A-Za-z0-9_-]{20,}$""")
@@ -99,7 +95,14 @@ class TelegramCloudClient(private val context: Context) {
 
     private fun readStoredSession(): StoredSession? = runCatching {
         if (!sessionFile.exists()) return null
-        val o = JSONObject(sessionFile.readText())
+        val raw = RevSecretBox.readSecretFile(
+            target = sessionFile,
+            fallbackRootDir = context.filesDir,
+            aad = SESSION_AAD,
+            autoMigratePlaintext = true
+        )
+        if (raw.isBlank()) return null
+        val o = JSONObject(raw)
         val token = o.optString("bot_token", "")
         val chatId = o.optString("chat_id", "")
         if (!isValidBotToken(token) || chatId.isBlank()) return null
@@ -117,9 +120,12 @@ class TelegramCloudClient(private val context: Context) {
             .put("chat_id", session.chatId)
             .put("bot_username", session.botUsername)
             .put("channel_display", session.channelDisplay)
-        val tmp = File(sessionFile.parentFile, "${sessionFile.name}.tmp")
-        tmp.writeText(o.toString(2))
-        tmp.renameTo(sessionFile)
+        RevSecretBox.writeSecretFile(
+            target = sessionFile,
+            plaintext = o.toString(2),
+            fallbackRootDir = context.filesDir,
+            aad = SESSION_AAD
+        )
     }
 
     fun loadSession(): TelegramSessionState {
@@ -214,8 +220,8 @@ class TelegramCloudClient(private val context: Context) {
 
     suspend fun logout(): Boolean = withContext(Dispatchers.IO) {
         runCatching {
-            sessionFile.delete()
-            indexFile.delete()
+            RevSecretBox.secureZeroAndDelete(sessionFile)
+            RevSecretBox.secureZeroAndDelete(indexFile)
             true
         }.getOrDefault(false)
     }
@@ -310,12 +316,15 @@ class TelegramCloudClient(private val context: Context) {
                     }
                 }
 
+                val canonicalRoot = targetLocalRoot.canonicalFile
                 val subParts = entry.name.trim('/').split('/').filter { it.isNotBlank() }
-                val destDir = if (subParts.size >= 2) {
-                    File(File(targetLocalRoot, subParts.dropLast(1).joinToString("/")), subParts.last())
+                val relPath = if (subParts.size >= 2) {
+                    subParts.joinToString("/")
                 } else {
-                    File(File(targetLocalRoot, entry.subFolder.ifBlank { "apps" }), sanitizeArchiveName(entry.name))
-                }.apply { mkdirs() }
+                    val safeSub = RevSecurityGuards.sanitizeArchiveEntry(entry.subFolder.ifBlank { "apps" }) ?: "apps"
+                    "$safeSub/${sanitizeArchiveName(entry.name)}"
+                }
+                val destDir = RevSecurityGuards.requirePathUnderTarget(canonicalRoot, relPath).apply { mkdirs() }
 
                 TelegramApiTransport.unzipSafely(mergedZip, destDir)
                 destDir
@@ -411,9 +420,10 @@ class TelegramCloudClient(private val context: Context) {
     }.getOrDefault(emptyList())
 
     private fun writeLocalIndex(entries: List<TelegramBackupEntry>) {
-        val tmp = File(indexFile.parentFile, "${indexFile.name}.tmp")
-        tmp.writeText(serializeIndexJson(entries))
-        tmp.renameTo(indexFile)
+        indexFile.parentFile?.mkdirs()
+        val tmp = File(indexFile.parentFile, ".${indexFile.name}.${System.nanoTime()}.tmp")
+        tmp.writeText(serializeIndexJson(entries), Charsets.UTF_8)
+        RevPosixFs.atomicReplaceFile(tmp, indexFile)
     }
 
     private fun parseIndexJson(raw: String): List<TelegramBackupEntry> {

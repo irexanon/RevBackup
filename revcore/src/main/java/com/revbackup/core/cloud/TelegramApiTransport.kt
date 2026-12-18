@@ -20,13 +20,19 @@ import java.util.zip.ZipOutputStream
  * Pure-Kotlin HTTPS transport and safe archive/part splitter for [TelegramCloudClient].
  */
 internal object TelegramApiTransport {
+    private const val MAX_UNZIP_TOTAL_BYTES = 64L * 1024L * 1024L * 1024L // 64 GiB
+
     fun zipDirectoryContents(sourceDir: File, outZip: File) {
         ZipOutputStream(BufferedOutputStream(FileOutputStream(outZip))).use { zos ->
             val rootPath = sourceDir.canonicalPath
             sourceDir.walkTopDown().filter { it.isFile }.forEach { f ->
                 val rel = f.canonicalPath.removePrefix(rootPath).trimStart(File.separatorChar).replace(File.separatorChar, '/')
                 if (rel.isBlank()) return@forEach
-                zos.putNextEntry(ZipEntry(rel))
+                val entry = ZipEntry(rel).apply {
+                    val mtime = f.lastModified()
+                    if (mtime > 0L) time = mtime
+                }
+                zos.putNextEntry(entry)
                 BufferedInputStream(FileInputStream(f)).use { it.copyTo(zos, 64 * 1024) }
                 zos.closeEntry()
             }
@@ -69,14 +75,28 @@ internal object TelegramApiTransport {
 
     fun unzipSafely(zipFile: File, destDir: File) {
         val canonicalRoot = destDir.canonicalFile
+        var totalExtracted = 0L
+        val buf = ByteArray(64 * 1024)
         ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zis ->
             while (true) {
                 val entry = zis.nextEntry ?: break
+                val entryTime = entry.time
                 if (!entry.isDirectory) {
                     val resolved = RevSecurityGuards.requirePathUnderTarget(canonicalRoot, entry.name)
                     resolved.parentFile?.mkdirs()
                     BufferedOutputStream(FileOutputStream(resolved)).use { out ->
-                        zis.copyTo(out, 64 * 1024)
+                        while (true) {
+                            val n = zis.read(buf)
+                            if (n < 0) break
+                            totalExtracted += n
+                            if (totalExtracted > MAX_UNZIP_TOTAL_BYTES) {
+                                throw SecurityException("ERR_UNSAFE_ARCHIVE: Zip extraction exceeded 64 GiB safety ceiling")
+                            }
+                            out.write(buf, 0, n)
+                        }
+                    }
+                    if (entryTime > 0L) {
+                        runCatching { resolved.setLastModified(entryTime) }
                     }
                 }
                 zis.closeEntry()

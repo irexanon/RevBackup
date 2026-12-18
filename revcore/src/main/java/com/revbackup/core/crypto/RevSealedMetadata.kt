@@ -1,5 +1,7 @@
 package com.revbackup.core.crypto
 
+import com.revbackup.core.archive.RevPosixFs
+import com.revbackup.core.security.RevSecurityGuards
 import org.json.JSONObject
 import java.io.File
 
@@ -20,15 +22,21 @@ object RevSealedMetadata {
         "requested_permissions_count",
         "appops",
         "appops_count",
+        "appops_uid",
         "ssaid",
         "has_ssaid",
         "netpolicy",
+        "uid_netpolicy_mask",
+        "battery_whitelist",
         "battery_whitelisted",
+        "notification_allowed",
         "notification_policy_xml",
         "has_notification_policy_xml",
         "notification_channels_summary",
         "notification_bubbles",
         "app_locales",
+        "app_enabled_state",
+        "magisk_denylist",
         "accessibility_services",
         "has_accessibility_service",
         "notification_listeners",
@@ -38,6 +46,7 @@ object RevSealedMetadata {
         "shared_libs",
         "note",
         "tags",
+        "items",
         "parts",
         "items_meta",
         "archive_file",
@@ -49,12 +58,13 @@ object RevSealedMetadata {
         "source_path",
         "saf_tree_uri",
         "deleted_paths",
-        "paths"
+        "paths",
+        "keystore_backend"
     )
 
     /**
-     * Extracts sensitive fields from [manifest], writes them encrypted to `meta.rvb2` inside [backupDir],
-     * and returns a scrubbed public `manifest.json` object with `metadata_sealed = true`.
+     * Extracts sensitive fields from [manifest], writes them encrypted atomically to `meta.rvb2`
+     * inside [backupDir], and returns a scrubbed public `manifest.json` object with `metadata_sealed = true`.
      * When [passphrase] is blank, returns [manifest] unmodified.
      */
     fun sealManifest(
@@ -63,6 +73,7 @@ object RevSealedMetadata {
         passphrase: String
     ): JSONObject {
         if (passphrase.isBlank()) return manifest
+        backupDir.mkdirs()
         val publicManifest = JSONObject(manifest.toString())
         val secretPayload = JSONObject()
 
@@ -79,7 +90,14 @@ object RevSealedMetadata {
             role = RevVaultCrypto.ROLE_METADATA,
             useSessionSubkey = true
         )
-        File(backupDir, SEALED_META_FILE).writeBytes(encBytes)
+        val targetFile = File(backupDir, SEALED_META_FILE)
+        val tmpFile = File(backupDir, ".$SEALED_META_FILE.${System.nanoTime()}.tmp")
+        try {
+            tmpFile.writeBytes(encBytes)
+            RevPosixFs.atomicReplaceFile(tmpFile, targetFile, fsyncFile = true)
+        } finally {
+            if (tmpFile.exists()) tmpFile.delete()
+        }
 
         publicManifest.put("encrypted", true)
         publicManifest.put("metadata_sealed", true)
@@ -90,8 +108,11 @@ object RevSealedMetadata {
     /**
      * Unseals `meta.rvb2` into a merged copy of [publicManifest].
      * Returns `(mergedManifest, unlocked)`:
-     * - If backup has no sealed metadata, returns `(publicManifest, true)`.
-     * - If passphrase is blank or wrong, returns `(publicManifest, false)` (or throws if [strict] = true).
+     * - If backup has no sealed metadata and does not claim `metadata_sealed`, returns `(publicManifest, true)`.
+     * - If `sealed_meta_file` attempts path traversal or is missing when `metadata_sealed == true`,
+     *   returns `(publicManifest, false)` (or throws if [strict] = true).
+     * - If passphrase is blank, wrong, or role mismatches `ROLE_METADATA`,
+     *   returns `(publicManifest, false)` (or throws if [strict] = true).
      */
     fun unsealManifest(
         backupDir: File,
@@ -99,17 +120,46 @@ object RevSealedMetadata {
         passphrase: String,
         strict: Boolean = false
     ): Pair<JSONObject, Boolean> {
-        val sealedName = publicManifest.optString("sealed_meta_file", SEALED_META_FILE)
-        val sealedFile = File(backupDir, sealedName)
-        if (!sealedFile.exists()) {
+        val declaresSealed = publicManifest.optBoolean("metadata_sealed", false) ||
+            publicManifest.has("sealed_meta_file")
+        val rawSealedName = publicManifest.optString("sealed_meta_file", SEALED_META_FILE)
+            .ifBlank { SEALED_META_FILE }
+
+        // Reject directory separators or traversal in sealed_meta_file; sidecar must be a direct child file.
+        if (rawSealedName.contains('/') || rawSealedName.contains('\\') || rawSealedName.contains("..")) {
+            if (strict) {
+                throw SecurityException("ERR_UNSAFE_ARCHIVE: Invalid sealed_meta_file '$rawSealedName'")
+            }
+            return publicManifest to false
+        }
+        val sealedFile = try {
+            RevSecurityGuards.requirePathUnderTarget(backupDir, rawSealedName)
+        } catch (se: SecurityException) {
+            if (strict) throw se
+            return publicManifest to false
+        }
+
+        if (!sealedFile.exists() || !sealedFile.isFile) {
+            if (declaresSealed) {
+                if (strict) {
+                    throw SecurityException("ERR_CRYPTO: Sealed metadata file '$rawSealedName' is missing")
+                }
+                return publicManifest to false
+            }
             return publicManifest to true
         }
+
         if (passphrase.isBlank()) {
             if (strict) throw SecurityException("ERR_CRYPTO: Backup metadata is sealed; passphrase required")
             return publicManifest to false
         }
+
         return try {
-            val plain = RevVaultCrypto.decryptBytes(sealedFile.readBytes(), passphrase)
+            val plain = RevVaultCrypto.decryptBytes(
+                ciphertext = sealedFile.readBytes(),
+                passphrase = passphrase,
+                expectedRole = RevVaultCrypto.ROLE_METADATA
+            )
             val secretJson = JSONObject(String(plain, Charsets.UTF_8))
             val merged = JSONObject(publicManifest.toString())
             val keys = secretJson.keys()
@@ -125,5 +175,5 @@ object RevSealedMetadata {
     }
 
     fun hasSealedMetadata(backupDir: File): Boolean =
-        File(backupDir, SEALED_META_FILE).exists()
+        File(backupDir, SEALED_META_FILE).isFile
 }

@@ -11,6 +11,7 @@ import com.revbackup.core.archive.RevArchiveEngine
 import com.revbackup.core.crypto.RevPasswordKeyring
 import com.revbackup.core.crypto.RevSealedMetadata
 import com.revbackup.core.crypto.RevVaultCrypto
+import com.revbackup.core.daemon.RevDaemonClient
 import com.revbackup.core.privilege.RootShell
 import com.revbackup.core.store.BackupKind
 import com.revbackup.core.store.PartStatus
@@ -255,17 +256,25 @@ class RevAppInspectorEngine(
             ?.let { calculateDirectorySize(it) } ?: 0L
 
         val dataBytes = if (isRooted && app.isInstalled &&
-            com.revbackup.core.privilege.SecurityValidators.isValidPackageName(app.packageName) &&
+            SecurityValidators.isValidPackageName(app.packageName) &&
             app.userId >= 0
         ) {
-            runCatching {
-                val res = RootShell.execRootArgs(
-                    "du -sb \"/data/user/\$1/\$2\" 2>/dev/null || du -sb \"/data/data/\$2\" 2>/dev/null",
-                    listOf(app.userId.toString(), app.packageName),
-                    timeoutSec = 6
-                )
-                res.stdout.trim().split(Regex("\\s+")).firstOrNull()?.toLongOrNull() ?: 0L
+            val cePath = "/data/user/${app.userId}/${app.packageName}"
+            val daemonMeasured = runCatching {
+                RevDaemonClient.measurePathBytes(context, RevDaemonClient.Backend.ROOT, cePath)
             }.getOrDefault(0L)
+            if (daemonMeasured > 0L) {
+                daemonMeasured
+            } else {
+                runCatching {
+                    val res = RootShell.execRootArgs(
+                        "du -sk \"/data/user/\$1/\$2\" 2>/dev/null || du -sk \"/data/data/\$2\" 2>/dev/null",
+                        listOf(app.userId.toString(), app.packageName),
+                        timeoutSec = 6
+                    )
+                    (res.stdout.trim().split(Regex("\\s+")).firstOrNull()?.toLongOrNull() ?: 0L) * 1024L
+                }.getOrDefault(0L)
+            }
         } else 0L
 
         AppSizeBreakdown(
@@ -330,13 +339,13 @@ class RevAppInspectorEngine(
                             }
                         } else if (part.snapshotRepo.isNotBlank()) {
                             checkedAny = true
-                            if (!File(part.snapshotRepo).isDirectory) {
+                            if (!isHealthySnapshotRepo(part.snapshotRepo, part.snapshotId)) {
                                 allMatch = false
                                 break
                             }
                         } else if (part.mirrorDir.isNotBlank()) {
                             checkedAny = true
-                            if (!File(part.mirrorDir).isDirectory) {
+                            if (!isHealthyMirrorDir(part.mirrorDir)) {
                                 allMatch = false
                                 break
                             }
@@ -355,6 +364,7 @@ class RevAppInspectorEngine(
                             if (status != "SUCCESS") continue
                             val arcName = io.optString("archive").ifBlank { io.optString("archive_file") }
                             val snapRepo = io.optString("snapshot_repo")
+                            val snapId = io.optString("snapshot_id")
                             val mirrorDir = io.optString("mirror_dir")
                             if (arcName.isNotBlank()) {
                                 checkedAny = true
@@ -366,13 +376,13 @@ class RevAppInspectorEngine(
                                 }
                             } else if (snapRepo.isNotBlank()) {
                                 checkedAny = true
-                                if (!File(snapRepo).isDirectory) {
+                                if (!isHealthySnapshotRepo(snapRepo, snapId)) {
                                     allMatch = false
                                     break
                                 }
                             } else if (mirrorDir.isNotBlank()) {
                                 checkedAny = true
-                                if (!File(mirrorDir).isDirectory) {
+                                if (!isHealthyMirrorDir(mirrorDir)) {
                                     allMatch = false
                                     break
                                 }
@@ -498,12 +508,13 @@ class RevAppInspectorEngine(
                         val itemArcName = io.optString("archive").ifBlank { io.optString("archive_file") }
                         if (itemArcName.isBlank()) {
                             val snapRepo = io.optString("snapshot_repo")
+                            val snapId = io.optString("snapshot_id")
                             val mirrorDir = io.optString("mirror_dir")
-                            if (snapRepo.isNotBlank() && !File(snapRepo).isDirectory) {
-                                error("ERR_MISSING_ARCHIVE: Snapshot repository missing: $snapRepo")
+                            if (snapRepo.isNotBlank() && !isHealthySnapshotRepo(snapRepo, snapId)) {
+                                error("ERR_MISSING_ARCHIVE: Snapshot repository missing or corrupted: $snapRepo")
                             }
-                            if (mirrorDir.isNotBlank() && !File(mirrorDir).isDirectory) {
-                                error("ERR_MISSING_ARCHIVE: Mirror directory missing: $mirrorDir")
+                            if (mirrorDir.isNotBlank() && !isHealthyMirrorDir(mirrorDir)) {
+                                error("ERR_MISSING_ARCHIVE: Mirror directory missing or empty: $mirrorDir")
                             }
                             continue
                         }
@@ -541,5 +552,25 @@ class RevAppInspectorEngine(
             appendAudit("restore-test", pkg.ifBlank { dir.name }, "ok", "Verified SHA-256 & streamed $verifiedMembers member(s) cleanly", "ERR_NONE")
             "Verified SHA-256 integrity and authenticated $verifiedMembers member(s) cleanly."
         }
+    }
+
+    private fun isHealthySnapshotRepo(repoPath: String, snapshotId: String = ""): Boolean {
+        val repo = File(repoPath)
+        val snapsDir = File(repo, "snapshots")
+        val chunksDir = File(repo, "chunks")
+        if (!repo.isDirectory || !snapsDir.isDirectory || !chunksDir.isDirectory) return false
+        return if (snapshotId.isNotBlank()) {
+            val snapFile = File(snapsDir, "$snapshotId.json")
+            snapFile.isFile && snapFile.length() > 2L
+        } else {
+            snapsDir.listFiles()?.any { it.isFile && it.extension == "json" && it.length() > 2L } == true
+        }
+    }
+
+    private fun isHealthyMirrorDir(mirrorPath: String): Boolean {
+        val dir = File(mirrorPath)
+        if (!dir.isDirectory) return false
+        // Accept an existing mirror directory that has either synced files or a valid .rev_mirror_state marker
+        return dir.listFiles()?.isNotEmpty() == true
     }
 }

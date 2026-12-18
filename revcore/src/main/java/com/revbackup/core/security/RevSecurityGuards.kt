@@ -40,6 +40,7 @@ object RevSecurityGuards {
         "/data/app",
         "/data/media",
         "/data/adb",
+        "/data/misc_ce",
         "/data/misc/apexdata/com.android.wifi",
         "/data/misc/wifi",
         "/data/misc/bluedroid",
@@ -106,6 +107,23 @@ object RevSecurityGuards {
         activeMode: PrivilegeMode,
         selfPackage: String = SELF_PACKAGE
     ): Boolean = skipReasonForPackage(packageName, activeMode, selfPackage) != null
+
+    /**
+     * Daemon-side guard ensuring RevBackup itself, active root managers, and Shizuku (when running
+     * under Shizuku) can never be force-stopped, overwritten, downgraded, or unmounted via IPC.
+     */
+    fun isProtectedDaemonTarget(
+        packageName: String,
+        modeLabel: String = "root",
+        selfPackage: String = SELF_PACKAGE
+    ): Boolean {
+        val mode = if (modeLabel.equals("shizuku", ignoreCase = true)) {
+            PrivilegeMode.SHIZUKU
+        } else {
+            PrivilegeMode.ROOT
+        }
+        return shouldSkipPackage(packageName, mode, selfPackage)
+    }
 
     fun isAllowedReadPath(rawPath: String): Boolean = isUnderAllowedRoots(rawPath, ALLOWED_READ_ROOTS)
 

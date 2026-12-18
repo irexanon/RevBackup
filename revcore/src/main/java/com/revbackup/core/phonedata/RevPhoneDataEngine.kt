@@ -53,6 +53,25 @@ class RevPhoneDataEngine(
     val messagingStore = RevMessagingCallLogStore(context)
     val contactsWallpaperStore = RevContactsCalendarWallpaperStore(context)
 
+    companion object {
+        val ALL_KNOWN_CATEGORIES: Set<String> = setOf(
+            "contacts", "calendar", "wallpaper", "messages", "call_logs",
+            "wifi", "bluetooth", "rcs", "dns", "system_settings"
+        )
+
+        fun normalizeCategory(raw: String): String = when (raw.trim().lowercase()) {
+            "wallpapers", "wallpaper" -> "wallpaper"
+            "sms", "mms", "messages" -> "messages"
+            "calls", "call_log", "calllogs", "call_logs" -> "call_logs"
+            "settings", "system_settings" -> "system_settings"
+            "private_dns", "dns" -> "dns"
+            else -> raw.trim().lowercase()
+        }
+
+        fun normalizeCategories(categories: Collection<String>): List<String> =
+            categories.map { normalizeCategory(it) }.filter { it.isNotBlank() }.distinct()
+    }
+
     private fun hasPerm(perm: String): Boolean =
         ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
 
@@ -200,11 +219,7 @@ class RevPhoneDataEngine(
         onProgress: (Int, String, String) -> Unit
     ): Result<SpecialBackupRecord> = withContext(Dispatchers.IO) {
         runCatching {
-            val allKnown = setOf(
-                "contacts", "calendar", "wallpaper", "messages", "call_logs",
-                "wifi", "bluetooth", "rcs", "dns", "system_settings"
-            )
-            val wanted = categories.filter { it in allKnown }
+            val wanted = normalizeCategories(categories).filter { it in ALL_KNOWN_CATEGORIES }
             if (wanted.isEmpty()) {
                 error("Select at least one phone data category to back up.")
             }
@@ -508,12 +523,13 @@ class RevPhoneDataEngine(
         isRooted: Boolean = false
     ): Result<SpecialRestoreOutcome> = withContext(Dispatchers.IO) {
         runCatching {
+            val normalizedRequestedCats = normalizeCategories(categories)
             val smsWriteAllowlisted = if (isRooted || runCatching {
                     rikka.shizuku.Shizuku.pingBinder() &&
                         rikka.shizuku.Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
                 }.getOrDefault(false)
             ) {
-                grantViaRootIfPossible(categories, write = true)
+                grantViaRootIfPossible(normalizedRequestedCats, write = true)
             } else false
             val dir = File(ref)
             val mf = unified.inspectBackupWithStoredKeys(dir, BackupKind.PHONE_DATA, passphrase)
@@ -567,9 +583,11 @@ class RevPhoneDataEngine(
                     }
                 }
 
-                val targetCats = categories.ifEmpty {
-                    mf.phoneDataMeta?.categories.orEmpty().ifEmpty { mf.succeededPartIds }
-                }
+                val targetCats = normalizeCategories(
+                    normalizedRequestedCats.ifEmpty {
+                        mf.phoneDataMeta?.categories.orEmpty().ifEmpty { mf.succeededPartIds }
+                    }
+                )
                 val summary = mutableListOf<String>()
                 val failures = mutableListOf<String>()
                 val partOutcomes = mutableListOf<PartOutcome>()

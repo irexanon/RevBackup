@@ -1,5 +1,6 @@
 package com.revbackup.core.cloud
 
+import com.revbackup.core.archive.RevPosixFs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -27,6 +28,7 @@ object SegmentedCloudDownloader {
     private const val DEFAULT_MIN_PARALLEL_BYTES = 2L * 1024L * 1024L // 2 MiB
     private const val DEFAULT_MAX_SEGMENTS = 4
     private const val BUFFER_BYTES = 128 * 1024
+    private const val MAX_REDIRECTS = 5
 
     data class DownloadStats(
         val bytesDownloaded: Long,
@@ -70,11 +72,7 @@ object SegmentedCloudDownloader {
                 downloadSingleStream(urlStr, tmpFile, authHeader, timeoutMs)
             }
 
-            if (outFile.exists()) outFile.delete()
-            if (!tmpFile.renameTo(outFile)) {
-                tmpFile.copyTo(outFile, overwrite = true)
-                tmpFile.delete()
-            }
+            RevPosixFs.atomicReplaceFile(tmpFile, outFile)
             succeeded = true
             stats
         } finally {
@@ -84,16 +82,54 @@ object SegmentedCloudDownloader {
         }
     }
 
-    private fun openConnection(urlStr: String, method: String, authHeader: String?, timeoutMs: Int): HttpURLConnection {
-        return (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            requestMethod = method
-            connectTimeout = timeoutMs
-            readTimeout = timeoutMs
-            instanceFollowRedirects = true
-            setRequestProperty("Accept-Encoding", "identity")
-            if (!authHeader.isNullOrBlank()) {
-                setRequestProperty("Authorization", authHeader)
+    private fun openConnection(
+        urlStr: String,
+        method: String,
+        authHeader: String?,
+        timeoutMs: Int,
+        extraHeaders: Map<String, String> = emptyMap()
+    ): HttpURLConnection {
+        var currentUrl = URL(urlStr)
+        var currentAuth = authHeader?.takeIf { it.isNotBlank() }
+        if (currentAuth != null) {
+            WebDavCloudClient.requireSecureTransportForAuth(currentUrl.toString(), hasAuth = true)
+        }
+        var hops = 0
+        while (true) {
+            val conn = (currentUrl.openConnection() as HttpURLConnection).apply {
+                requestMethod = method
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
+                instanceFollowRedirects = false
+                setRequestProperty("Accept-Encoding", "identity")
+                if (!currentAuth.isNullOrBlank()) {
+                    setRequestProperty("Authorization", currentAuth)
+                }
+                extraHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
             }
+            val code = conn.responseCode
+            if (code !in setOf(301, 302, 303, 307, 308)) {
+                return conn
+            }
+            val location = conn.getHeaderField("Location").orEmpty().trim()
+            conn.disconnect()
+            if (location.isBlank() || hops >= MAX_REDIRECTS) {
+                error("Redirect failed or exceeded $MAX_REDIRECTS hops for $urlStr (HTTP $code)")
+            }
+            val nextUrl = URL(currentUrl, location)
+            if (!currentAuth.isNullOrBlank()) {
+                if (currentUrl.protocol.equals("https", ignoreCase = true) &&
+                    !nextUrl.protocol.equals("https", ignoreCase = true)
+                ) {
+                    throw SecurityException("ERR_INSECURE_REDIRECT: Blocked HTTPS to HTTP downgrade redirect with credentials")
+                }
+                WebDavCloudClient.requireSecureTransportForAuth(nextUrl.toString(), hasAuth = true)
+                if (!currentUrl.authority.equals(nextUrl.authority, ignoreCase = true)) {
+                    currentAuth = null
+                }
+            }
+            currentUrl = nextUrl
+            hops++
         }
     }
 
@@ -109,9 +145,10 @@ object SegmentedCloudDownloader {
                     return@runCatching RemoteProbe(len, true)
                 }
                 // Some WebDAV servers omit Accept-Ranges on HEAD; verify with a 1-byte Range probe
-                val probeConn = openConnection(urlStr, "GET", authHeader, timeoutMs).apply {
-                    setRequestProperty("Range", "bytes=0-0")
-                }
+                val probeConn = openConnection(
+                    urlStr, "GET", authHeader, timeoutMs,
+                    extraHeaders = mapOf("Range" to "bytes=0-0")
+                )
                 val pCode = probeConn.responseCode
                 val contentRange = probeConn.getHeaderField("Content-Range").orEmpty()
                 runCatching { probeConn.inputStream?.close() }
@@ -163,9 +200,10 @@ object SegmentedCloudDownloader {
         timeoutMs: Int
     ): Long = coroutineScope {
         val expectedBytes = (endInclusive - startInclusive) + 1L
-        val conn = openConnection(urlStr, "GET", authHeader, timeoutMs).apply {
-            setRequestProperty("Range", "bytes=$startInclusive-$endInclusive")
-        }
+        val conn = openConnection(
+            urlStr, "GET", authHeader, timeoutMs,
+            extraHeaders = mapOf("Range" to "bytes=$startInclusive-$endInclusive")
+        )
         try {
             val code = conn.responseCode
             if (code != HttpURLConnection.HTTP_PARTIAL) {
@@ -207,6 +245,7 @@ object SegmentedCloudDownloader {
             if (code !in 200..299) {
                 error("HTTP $code downloading $urlStr")
             }
+            val expectedLen = conn.contentLengthLong
             var total = 0L
             val buf = ByteArray(BUFFER_BYTES)
             BufferedInputStream(conn.inputStream, BUFFER_BYTES).use { input ->
@@ -218,6 +257,9 @@ object SegmentedCloudDownloader {
                         total += n
                     }
                 }
+            }
+            if (expectedLen > 0L && total != expectedLen) {
+                error("Incomplete download for $urlStr: expected $expectedLen bytes, got $total")
             }
             return DownloadStats(bytesDownloaded = total, segmentsUsed = 1, rangeSupported = false)
         } finally {

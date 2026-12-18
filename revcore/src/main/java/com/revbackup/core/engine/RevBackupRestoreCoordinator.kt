@@ -173,8 +173,9 @@ internal class RevBackupRestoreCoordinator(
             val needsPrivileged = request.items.any {
                 it == BackupItemType.DATA || it == BackupItemType.DATA_DE ||
                     it == BackupItemType.PERMISSIONS || it == BackupItemType.SSAID ||
-                    it == BackupItemType.EXTERNAL || it == BackupItemType.OBB
-            } || request.includeSsaid || request.includeNetpolicy || request.compression == CompressionCodec.ZSTD || request.mode != BackupMode.FULL || request.dryRun
+                    it == BackupItemType.EXTERNAL || it == BackupItemType.OBB ||
+                    it == BackupItemType.PROFILES
+            } || request.includeSsaid || request.includeNetpolicy || request.compression != CompressionCodec.GZIP || request.mode != BackupMode.FULL || request.dryRun
             val progressCb: (Int, String, String) -> Unit = { pct, phase, item ->
                 tracker.upsertOp(
                     OperationProgress(opid = opid, title = title, type = "backup", percent = pct, phase = phase, item = item)
@@ -182,7 +183,7 @@ internal class RevBackupRestoreCoordinator(
             }
             val cfg = store.readConfig()
             val effectiveStrategy = request.multipleBackupStrategy ?: cfg.multipleBackupStrategy
-            val existingBackups = browser.listLocalBackups(app.packageName)
+            val existingBackups = browser.listLocalBackups(app.packageName).filter { it.userId == request.userId }
             val dataChanged = if (effectiveStrategy == MultipleBackupStrategy.CONDITIONAL_DATA ||
                 effectiveStrategy == MultipleBackupStrategy.CONDITIONAL_APK_OR_DATA
             ) {
@@ -225,13 +226,33 @@ internal class RevBackupRestoreCoordinator(
                 }
                 val uploadTarget = cloudCoordinator.resolveUploadDestination(request.destId, autoCloudUpload, autoCloudWifiOnly)
                 var cloudNote = ""
-                if (uploadTarget != null) {
+                var effectiveRunStatus = rec.runStatus
+                val finalParts = rec.partResults.toMutableList()
+                if (uploadTarget != null && rec.runStatus != OperationRunStatus.FAILED) {
                     tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "backup", percent = 92, phase = "uploading", item = uploadTarget.first.name))
+                    val upStart = System.currentTimeMillis()
                     val upRes = cloudCoordinator.uploadDirToDestination(uploadTarget.first, uploadTarget.second, app.packageName, File(rec.ref))
-                    cloudNote = if (upRes.isSuccess) " · Synced to ${uploadTarget.first.name}"
-                    else " · Cloud upload failed (${upRes.exceptionOrNull()?.message})"
+                    if (upRes.isSuccess) {
+                        cloudNote = " · Synced to ${uploadTarget.first.name}"
+                    } else {
+                        val upErr = upRes.exceptionOrNull()?.message ?: "Upload failed"
+                        cloudNote = " · Cloud upload failed ($upErr)"
+                        if (effectiveRunStatus == OperationRunStatus.SUCCESS) {
+                            effectiveRunStatus = OperationRunStatus.COMPLETED_WITH_ISSUES
+                        }
+                        finalParts.add(
+                            PartOutcome(
+                                partId = "cloud_upload",
+                                label = "Cloud Sync (${uploadTarget.first.name})",
+                                status = PartOutcomeStatus.FAILED,
+                                durationMs = System.currentTimeMillis() - upStart,
+                                errorCode = "ERR_CLOUD_UPLOAD",
+                                errorMessage = upErr
+                            )
+                        )
+                    }
                 }
-                val finalPhase = when (rec.runStatus) {
+                val finalPhase = when (effectiveRunStatus) {
                     OperationRunStatus.FAILED -> "failed"
                     OperationRunStatus.COMPLETED_WITH_ISSUES -> "completed_with_issues"
                     else -> "verified"
@@ -240,23 +261,23 @@ internal class RevBackupRestoreCoordinator(
                 store.appendAudit(
                     op = "app-backup",
                     target = app.packageName,
-                    status = rec.runStatus.name,
+                    status = effectiveRunStatus.name,
                     detail = detail,
-                    code = if (rec.runStatus == OperationRunStatus.SUCCESS) "ERR_NONE" else "ERR_PARTIAL",
+                    code = if (effectiveRunStatus == OperationRunStatus.SUCCESS) "ERR_NONE" else "ERR_PARTIAL",
                     timingSpans = rec.timingSpans
                 )
                 tracker.upsertOp(
                     OperationProgress(
                         opid = opid, title = title, type = "backup", percent = 100, phase = finalPhase,
-                        done = true, ok = rec.runStatus != OperationRunStatus.FAILED,
-                        runStatus = rec.runStatus,
-                        partResults = rec.partResults,
+                        done = true, ok = effectiveRunStatus != OperationRunStatus.FAILED,
+                        runStatus = effectiveRunStatus,
+                        partResults = finalParts,
                         timingSpans = rec.timingSpans,
                         summaryDetail = detail
                     )
                 )
                 tracker.emitMessage(
-                    if (rec.runStatus == OperationRunStatus.COMPLETED_WITH_ISSUES)
+                    if (effectiveRunStatus == OperationRunStatus.COMPLETED_WITH_ISSUES)
                         "Backed up ${app.label} with partial issues$cloudNote"
                     else
                         "Backed up ${app.label}$cloudNote"
@@ -302,6 +323,7 @@ internal class RevBackupRestoreCoordinator(
             val completedAppsAtomic = AtomicInteger(0)
             var okCount = 0
             var issueApps = 0
+            val cloudFailCount = AtomicInteger(0)
             val fails = mutableMapOf<String, Int>()
             val failedApps = mutableListOf<AppEntry>()
             val partOutcomes = mutableListOf<PartOutcome>()
@@ -309,8 +331,8 @@ internal class RevBackupRestoreCoordinator(
             val stateMutex = Mutex()
             val startMs = System.currentTimeMillis()
 
-            // Load existing backups once upfront instead of N repeated Room/disk queries
-            val backupsByPkg = browser.listLocalBackups().groupBy { it.packageName }
+            // Load existing backups once upfront grouped by (userId, packageName) instead of N repeated Room/disk queries
+            val backupsByUserAndPkg = browser.listLocalBackups().groupBy { "${it.userId}:${it.packageName}" }
             val workerCount = RevWorkerPool.evaluateThermalAndBattery(env.appContext)
                 .maxConcurrentWorkers
                 .coerceIn(1, 4)
@@ -338,7 +360,8 @@ internal class RevBackupRestoreCoordinator(
                                     freeBytes = (totalEstBytes - curBytes).coerceAtLeast(0L)
                                 )
                             )
-                            val req = template.copy(packageName = app.packageName)
+                            val effectiveUserId = if (template.userId != 0) template.userId else app.userId
+                            val req = template.copy(packageName = app.packageName, userId = effectiveUserId)
                             val progressCb: (Int, String, String) -> Unit = { _, phase, _ ->
                                 val curDone = completedAppsAtomic.get()
                                 val curB = bytesDoneAtomic.get()
@@ -354,7 +377,7 @@ internal class RevBackupRestoreCoordinator(
                                 )
                             }
                             val effectiveStrategy = req.multipleBackupStrategy ?: cfg.multipleBackupStrategy
-                            val existingForApp = backupsByPkg[app.packageName].orEmpty()
+                            val existingForApp = backupsByUserAndPkg["${req.userId}:${app.packageName}"].orEmpty()
                             val dataChangedForApp = if (effectiveStrategy == MultipleBackupStrategy.CONDITIONAL_DATA ||
                                 effectiveStrategy == MultipleBackupStrategy.CONDITIONAL_APK_OR_DATA
                             ) {
@@ -371,7 +394,7 @@ internal class RevBackupRestoreCoordinator(
                                     it == BackupItemType.PERMISSIONS || it == BackupItemType.SSAID ||
                                     it == BackupItemType.EXTERNAL || it == BackupItemType.OBB ||
                                     it == BackupItemType.PROFILES
-                            } || req.includeSsaid || req.includeNetpolicy || req.compression == CompressionCodec.ZSTD || req.mode != BackupMode.FULL || req.dryRun
+                            } || req.includeSsaid || req.includeNetpolicy || req.compression != CompressionCodec.GZIP || req.mode != BackupMode.FULL || req.dryRun
                             val res = if (backend != null && (isRooted || needsPrivileged)) {
                                 privilegedAppEngine.backupAppWithRevCore(app, req, backend, systemManager, progressCb)
                             } else {
@@ -402,11 +425,21 @@ internal class RevBackupRestoreCoordinator(
                                     )
                                     store.unifiedStore.applyRetention(com.revbackup.core.store.BackupKind.APP, app.packageName, retStrat)
                                 }
+                                var cloudUploadErr: String? = null
                                 if (uploadTarget != null && rec.runStatus != OperationRunStatus.FAILED) {
-                                    cloudCoordinator.uploadDirToDestination(uploadTarget.first, uploadTarget.second, app.packageName, File(rec.ref))
+                                    val upRes = cloudCoordinator.uploadDirToDestination(uploadTarget.first, uploadTarget.second, app.packageName, File(rec.ref))
+                                    if (upRes.isFailure) {
+                                        cloudFailCount.incrementAndGet()
+                                        cloudUploadErr = upRes.exceptionOrNull()?.message ?: "Cloud upload failed"
+                                    }
+                                }
+                                val effectiveAppStatus = if (cloudUploadErr != null && rec.runStatus == OperationRunStatus.SUCCESS) {
+                                    OperationRunStatus.COMPLETED_WITH_ISSUES
+                                } else {
+                                    rec.runStatus
                                 }
                                 stateMutex.withLock {
-                                    when (rec.runStatus) {
+                                    when (effectiveAppStatus) {
                                         OperationRunStatus.FAILED -> {
                                             failedApps.add(app)
                                             val failMsg = rec.partResults
@@ -430,11 +463,17 @@ internal class RevBackupRestoreCoordinator(
                                         }
                                         OperationRunStatus.COMPLETED_WITH_ISSUES -> {
                                             issueApps++
-                                            val issueDetail = rec.partResults
+                                            val partWarnings = rec.partResults
                                                 .filter { it.status == PartOutcomeStatus.FAILED || (it.status == PartOutcomeStatus.SKIPPED && it.errorMessage.isNotBlank()) }
                                                 .joinToString("; ") { "${it.partId}: ${it.errorMessage}" }
-                                                .ifBlank { "Completed with part warnings" }
+                                            val issueDetail = listOfNotNull(
+                                                partWarnings.takeIf { it.isNotBlank() },
+                                                cloudUploadErr?.let { "cloud: $it" }
+                                            ).joinToString("; ").ifBlank { "Completed with part warnings" }
                                             if (lastErrMsg.isBlank()) lastErrMsg = "${app.label}: $issueDetail"
+                                            if (cloudUploadErr != null) {
+                                                fails["ERR_CLOUD_UPLOAD"] = (fails["ERR_CLOUD_UPLOAD"] ?: 0) + 1
+                                            }
                                             partOutcomes.add(
                                                 PartOutcome(
                                                     partId = app.packageName,
@@ -442,7 +481,7 @@ internal class RevBackupRestoreCoordinator(
                                                     status = PartOutcomeStatus.SKIPPED,
                                                     bytesProcessed = rec.sizeBytes,
                                                     durationMs = appElapsedMs,
-                                                    errorCode = "ERR_PARTIAL",
+                                                    errorCode = if (cloudUploadErr != null) "ERR_CLOUD_UPLOAD" else "ERR_PARTIAL",
                                                     errorMessage = issueDetail
                                                 )
                                             )
@@ -498,7 +537,12 @@ internal class RevBackupRestoreCoordinator(
                 OperationRunStatus.COMPLETED_WITH_ISSUES -> "completed_with_issues"
                 else -> "failed"
             }
-            val cloudSuffix = uploadTarget?.let { " & synced to ${it.first.name}" }.orEmpty()
+            val cloudFails = cloudFailCount.get()
+            val cloudSuffix = when {
+                uploadTarget == null -> ""
+                cloudFails == 0 -> " & synced to ${uploadTarget.first.name}"
+                else -> " (${cloudFails} cloud upload(s) to ${uploadTarget.first.name} failed)"
+            }
             val summary = if (runStatus == OperationRunStatus.SUCCESS) {
                 "$okCount of ${apps.size} apps backed up$cloudSuffix"
             } else {
@@ -689,6 +733,7 @@ internal class RevBackupRestoreCoordinator(
                             it.snapshotId.isNotBlank() || it.mirrorDir.isNotBlank() || it.archiveFile.contains(".tar")
                         } == true
                 }.getOrDefault(false)
+                val batchTargetUserId = if (userId >= 0) userId else -1
                 val res = if (backend != null && (isRooted || needsPrivilegedRestore || isRevCoreMf)) {
                     privilegedAppEngine.restoreAppWithOutcomes(
                         ref = rec.ref,
@@ -705,6 +750,7 @@ internal class RevBackupRestoreCoordinator(
                         inPlaceDowngrade = inPlaceDowngrade || cfgForBatch.inPlaceApkDowngrades,
                         includeMagiskDenyList = includeMagiskDenyList || cfgForBatch.includeMagiskDenyList,
                         allowInteractiveFallback = false,
+                        targetUserIdOverride = batchTargetUserId,
                         onProgress = progressCb
                     )
                 } else {
@@ -720,6 +766,7 @@ internal class RevBackupRestoreCoordinator(
                         inPlaceDowngrade = inPlaceDowngrade || cfgForBatch.inPlaceApkDowngrades,
                         allowInteractiveFallback = false,
                         privilegeProvider = privilege,
+                        targetUserIdOverride = batchTargetUserId,
                         onProgress = progressCb
                     )
                 }

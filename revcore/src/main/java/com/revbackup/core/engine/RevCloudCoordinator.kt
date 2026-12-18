@@ -390,25 +390,27 @@ internal class RevCloudCoordinator(
 
     override suspend fun scanImportBackups(source: ImportSourceType, path: String): RevResult<List<ImportCandidate>> =
         RevResult.catching {
-            if (source == ImportSourceType.SWIFT_BACKUP) {
-                return@catching swiftImporter.scanDirectory(path)
-            }
-            withContext(Dispatchers.IO) {
-                val root = File(path)
-                if (!root.exists() || !root.isDirectory) return@withContext emptyList()
-                root.listFiles()?.filter { it.isDirectory }?.mapNotNull { dir ->
-                    val pkg = dir.name
-                    if (!pkg.contains('.')) return@mapNotNull null
-                    ImportCandidate(
-                        ref = dir.absolutePath,
-                        packageName = pkg,
-                        label = pkg,
-                        source = source,
-                        encrypted = dir.listFiles()?.any { it.name.endsWith(".enc") || it.name.endsWith(".rvb2") } == true,
-                        sizeBytes = store.calculateDirectorySize(dir),
-                        timestamp = store.nowIso()
-                    )
-                }.orEmpty()
+            when (source) {
+                ImportSourceType.SWIFT_BACKUP,
+                ImportSourceType.NEO_BACKUP,
+                ImportSourceType.ANDROID_DATABACKUP -> swiftImporter.scanDirectory(path, source)
+                else -> withContext(Dispatchers.IO) {
+                    val root = File(path)
+                    if (!root.exists() || !root.isDirectory) return@withContext emptyList()
+                    root.listFiles()?.filter { it.isDirectory }?.mapNotNull { dir ->
+                        val pkg = dir.name
+                        if (!pkg.contains('.')) return@mapNotNull null
+                        ImportCandidate(
+                            ref = dir.absolutePath,
+                            packageName = pkg,
+                            label = pkg,
+                            source = source,
+                            encrypted = dir.listFiles()?.any { it.name.endsWith(".enc") || it.name.endsWith(".rvb2") } == true,
+                            sizeBytes = store.calculateDirectorySize(dir),
+                            timestamp = store.nowIso()
+                        )
+                    }.orEmpty()
+                }
             }
         }
 
@@ -418,12 +420,23 @@ internal class RevCloudCoordinator(
         tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "import", percent = 10, phase = "scanning"))
         tracker.notifyForegroundStart(title)
         val job = tracker.scope.launch {
-            val res = if (candidate.source == ImportSourceType.SWIFT_BACKUP) {
-                swiftImporter.importAndRestoreCandidate(candidate, isRooted) { pct, phase, item ->
+            val res = if (candidate.source in setOf(
+                    ImportSourceType.SWIFT_BACKUP,
+                    ImportSourceType.NEO_BACKUP,
+                    ImportSourceType.ANDROID_DATABACKUP
+                )
+            ) {
+                swiftImporter.importAndRestoreCandidate(
+                    candidate = candidate,
+                    isRooted = isRooted,
+                    password = password,
+                    includeSsaid = includeSsaid,
+                    targetUserId = userId
+                ) { pct, phase, item ->
                     tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "import", percent = pct, phase = phase, item = item))
                 }
             } else {
-                Result.failure(Exception("Format '${candidate.source.label}' import requires Swift Backup compatible archive layout."))
+                Result.failure(Exception("Format '${candidate.source.label}' import requires Swift/Neo/DataBackup archive layout."))
             }
             res.onSuccess { msg ->
                 tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "import", percent = 100, phase = "imported", done = true, ok = true, summaryDetail = msg))
@@ -519,20 +532,36 @@ internal class RevCloudCoordinator(
             localBackups: List<BackupRecord>,
             keepPerPackage: Int = 5
         ): List<CloudOrphanEntry> {
-            val localByPkg = localBackups.groupBy { it.packageName }
+            // Protect remote snapshots that correspond to pinned or locked local backups
+            val protectedRemoteKeys = localBackups
+                .asSequence()
+                .filter { it.pinned || it.locked }
+                .flatMap { rec ->
+                    val folderSlug = File(rec.ref).name
+                    sequenceOf(
+                        "${rec.packageName}/$folderSlug",
+                        "${rec.packageName}/${rec.createdAt}"
+                    )
+                }
+                .toSet()
+
             val orphans = mutableListOf<CloudOrphanEntry>()
             val seen = mutableSetOf<String>()
             remoteEntries.groupBy { it.packageName }.forEach { (pkg, pkgEntries) ->
                 if (pkg.startsWith("_")) return@forEach
                 val sorted = pkgEntries.sortedByDescending { it.timestampVersion }
                 sorted.forEachIndexed { idx, entry ->
+                    val matchKey = "$pkg/${entry.timestampVersion}"
+                    val isProtected = matchKey in protectedRemoteKeys || entry.rref in protectedRemoteKeys
+                    // Offsite-only cloud backups (where no local copy exists) are valid vault records and MUST NOT be flagged as orphans.
                     val reason = when {
-                        entry.timestampVersion.isBlank() || entry.timestampVersion.endsWith(".tmp") ->
+                        entry.timestampVersion.isBlank() ||
+                            entry.timestampVersion.endsWith(".tmp") ||
+                            entry.timestampVersion.contains(".webdav_pull_") ||
+                            entry.timestampVersion.contains(".rclone_pull_") ->
                             "Incomplete or temporary upload"
-                        keepPerPackage > 0 && idx >= keepPerPackage ->
+                        keepPerPackage > 0 && idx >= keepPerPackage && !isProtected ->
                             "Exceeds retention limit (keep $keepPerPackage)"
-                        localBackups.isNotEmpty() && pkg !in localByPkg ->
-                            "No matching local backup for $pkg"
                         else -> null
                     }
                     if (reason != null && seen.add(entry.rref)) {

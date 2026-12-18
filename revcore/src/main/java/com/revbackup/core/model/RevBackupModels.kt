@@ -211,7 +211,8 @@ data class RestoreRequest(
     val cleanRestore: Boolean = false,
     val allowDowngrade: Boolean = false,
     val inPlaceDowngrade: Boolean = false,
-    val includeMagiskDenyList: Boolean = false
+    val includeMagiskDenyList: Boolean = false,
+    val userId: Int = -1
 )
 
 data class OperationProgress(
