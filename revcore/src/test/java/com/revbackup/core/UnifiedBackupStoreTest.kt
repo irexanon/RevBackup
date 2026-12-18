@@ -218,4 +218,116 @@ class UnifiedBackupStoreTest {
         assertTrue(goodDir.exists())
         assertTrue(partialDir.exists())
     }
+
+    @Test
+    fun item23_retentionKeepsIncrementalBaseWithDeltasAndPreservesSoleApkBackup() = runBlocking {
+        val (_, unified) = newStore()
+
+        // 1. Incremental chain: BASE + DELTA1 + DELTA2 must be kept together as one unit under Single/Conditional(1)
+        val folderId = "folder_chain_23"
+        val baseDir = unified.allocateBackupDir(BackupKind.FOLDER, folderId)
+        File(baseDir, "path.tar.zst").writeBytes(ByteArray(64) { 1 })
+        unified.commitBackup(
+            dir = baseDir,
+            manifest = UnifiedManifest(
+                backupId = baseDir.name,
+                ref = baseDir.absolutePath,
+                kind = BackupKind.FOLDER,
+                scopeId = folderId,
+                title = "Docs",
+                createdAt = UnifiedManifestCodec.formatMsToIso(1_700_000_000_000L),
+                createdAtMs = 1_700_000_000_000L,
+                mode = "base",
+                parts = listOf(UnifiedBackupPart("folder_base", "path.tar.zst", "sha_b", 64L, PartStatus.SUCCESS)),
+                folderMeta = UnifiedFolderMeta(
+                    folderId = folderId,
+                    displayName = "Docs",
+                    sourcePath = "/sdcard/Docs",
+                    backupType = FolderBackupType.BASE,
+                    baseBackupId = baseDir.name,
+                    baseRef = baseDir.name,
+                    engine = "revcore-incremental"
+                )
+            )
+        )
+
+        val deltaDir = unified.allocateBackupDir(BackupKind.FOLDER, folderId)
+        File(deltaDir, "path.tar.zst").writeBytes(ByteArray(32) { 2 })
+        unified.commitBackup(
+            dir = deltaDir,
+            manifest = UnifiedManifest(
+                backupId = deltaDir.name,
+                ref = deltaDir.absolutePath,
+                kind = BackupKind.FOLDER,
+                scopeId = folderId,
+                title = "Docs",
+                createdAt = UnifiedManifestCodec.formatMsToIso(1_700_000_100_000L),
+                createdAtMs = 1_700_000_100_000L,
+                mode = "incremental",
+                parts = listOf(UnifiedBackupPart("folder_incremental", "path.tar.zst", "sha_d", 32L, PartStatus.SUCCESS)),
+                folderMeta = UnifiedFolderMeta(
+                    folderId = folderId,
+                    displayName = "Docs",
+                    sourcePath = "/sdcard/Docs",
+                    backupType = FolderBackupType.INCREMENTAL,
+                    parentBackupId = baseDir.name,
+                    baseBackupId = baseDir.name,
+                    parentRef = baseDir.name,
+                    baseRef = baseDir.name,
+                    engine = "revcore-incremental"
+                )
+            )
+        )
+
+        val removedChain = unified.applyRetention(BackupKind.FOLDER, folderId, BackupRetentionStrategy.Single)
+        assertEquals("Single retention must NOT delete BASE referenced by live delta", 0, removedChain)
+        assertTrue("BASE must survive with its delta", baseDir.exists())
+        assertTrue("Delta must survive", deltaDir.exists())
+
+        // 2. Sole APK backup protection: older APK+DATA backup must survive when newer backup is DATA-only
+        val apkDir = unified.allocateBackupDir(BackupKind.APP, "com.example.soleapk", "1")
+        File(apkDir, "apk.zip").writeBytes(ByteArray(64) { 5 })
+        File(apkDir, "data.tar.zst").writeBytes(ByteArray(64) { 6 })
+        unified.commitBackup(
+            dir = apkDir,
+            manifest = UnifiedManifest(
+                backupId = apkDir.name,
+                ref = apkDir.absolutePath,
+                kind = BackupKind.APP,
+                scopeId = "com.example.soleapk",
+                title = "SoleApk",
+                createdAt = UnifiedManifestCodec.formatMsToIso(1_700_000_000_000L),
+                createdAtMs = 1_700_000_000_000L,
+                parts = listOf(
+                    UnifiedBackupPart("apk", "apk.zip", "sha_a", 64L, PartStatus.SUCCESS),
+                    UnifiedBackupPart("data", "data.tar.zst", "sha_d1", 64L, PartStatus.SUCCESS)
+                ),
+                appMeta = UnifiedAppMeta("com.example.soleapk", "1.0", 1L)
+            )
+        )
+
+        val dataOnlyDir = unified.allocateBackupDir(BackupKind.APP, "com.example.soleapk", "1")
+        File(dataOnlyDir, "data.tar.zst").writeBytes(ByteArray(64) { 7 })
+        unified.commitBackup(
+            dir = dataOnlyDir,
+            manifest = UnifiedManifest(
+                backupId = dataOnlyDir.name,
+                ref = dataOnlyDir.absolutePath,
+                kind = BackupKind.APP,
+                scopeId = "com.example.soleapk",
+                title = "SoleApk",
+                createdAt = UnifiedManifestCodec.formatMsToIso(1_700_000_200_000L),
+                createdAtMs = 1_700_000_200_000L,
+                parts = listOf(
+                    UnifiedBackupPart("data", "data.tar.zst", "sha_d2", 64L, PartStatus.SUCCESS)
+                ),
+                appMeta = UnifiedAppMeta("com.example.soleapk", "1.0", 1L)
+            )
+        )
+
+        val removedApp = unified.applyRetention(BackupKind.APP, "com.example.soleapk", BackupRetentionStrategy.Single)
+        assertEquals("Retention must NOT delete the only backup containing an APK", 0, removedApp)
+        assertTrue("Sole APK backup must survive", apkDir.exists())
+        assertTrue("Newest DATA-only backup must survive", dataOnlyDir.exists())
+    }
 }

@@ -76,7 +76,9 @@ object ArchiveCodecEngine {
     suspend fun compressFileZst(srcFile: File, destZst: File, level: Int = 6): Result<Long> = withContext(Dispatchers.IO) {
         runCatching {
             destZst.parentFile?.mkdirs()
-            ZstdOutputStream(BufferedOutputStream(FileOutputStream(destZst)), level.coerceIn(1, 19)).use { zos ->
+            ZstdOutputStream(BufferedOutputStream(FileOutputStream(destZst)), level.coerceIn(1, 19)).apply {
+                runCatching { setChecksum(true) }
+            }.use { zos ->
                 BufferedInputStream(FileInputStream(srcFile)).use { input ->
                     input.copyTo(zos, 64 * 1024)
                 }
@@ -124,7 +126,9 @@ object ArchiveCodecEngine {
         runCatching {
             destArchive.parentFile?.mkdirs()
             var count = 0
-            ZstdOutputStream(BufferedOutputStream(FileOutputStream(destArchive)), level.coerceIn(1, 19)).use { zos ->
+            ZstdOutputStream(BufferedOutputStream(FileOutputStream(destArchive)), level.coerceIn(1, 19)).apply {
+                runCatching { setChecksum(true) }
+            }.use { zos ->
                 count = writeDirectoryToTarStream(sourceDir, zos, onEntry)
             }
             count
@@ -216,7 +220,7 @@ object ArchiveCodecEngine {
                 error("ERR_UNSAFE_ARCHIVE: Unsafe path '$rawEntry'")
             }
             if (cleanedRaw != "." && cleanedRaw != "./") {
-                val safeName = sanitizeRelativePath(cleanedRaw.trimStart('.').trimStart('/'))
+                val safeName = sanitizeRelativePath(stripLeadingDotSlash(cleanedRaw).trimStart('/'))
                     ?: error("ERR_UNSAFE_ARCHIVE: Invalid entry path '$rawEntry'")
                 val targetFile = com.revbackup.core.privilege.SecurityValidators.requirePathUnderTarget(targetDir, safeName)
                 if (typeFlag == '2' && !com.revbackup.core.privilege.SecurityValidators.isSafeSymlinkTarget(targetDir, targetFile, linkName)) {
@@ -307,7 +311,7 @@ object ArchiveCodecEngine {
                 error("ERR_UNSAFE_ARCHIVE: Unsafe tar entry '$rawEntry'")
             }
 
-            val entryName = normalized.trimStart('.').trimStart('/')
+            val entryName = stripLeadingDotSlash(normalized).trimStart('/')
             val isDir = typeFlag == '5' || entryName.endsWith("/")
             val safeName = sanitizeRelativePath(entryName)
 
@@ -448,6 +452,14 @@ object ArchiveCodecEngine {
     private fun writeOctal(buf: ByteArray, offset: Int, length: Int, value: Long) {
         val formatted = String.format("%0${length - 1}o\u0000", value)
         formatted.toByteArray(Charsets.US_ASCII).copyInto(buf, offset, 0, length)
+    }
+
+    private fun stripLeadingDotSlash(raw: String): String {
+        var s = raw
+        while (s.startsWith("./")) {
+            s = s.removePrefix("./")
+        }
+        return s
     }
 
     private fun sanitizeRelativePath(raw: String): String? {

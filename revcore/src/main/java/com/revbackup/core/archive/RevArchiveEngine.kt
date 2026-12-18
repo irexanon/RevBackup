@@ -10,15 +10,18 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
-import java.io.FilterOutputStream
+import java.io.EOFException
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.FilterOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.DigestInputStream
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.zip.GZIPInputStream
@@ -242,6 +245,7 @@ object RevArchiveEngine {
                                 currentFrameRawStart = countingRaw.count
                                 currentFramePlainBytes = 0L
                                 currentZstd = ZstdOutputStream(NonClosingOutputStream(countingRaw), effectiveLevel).apply {
+                                    runCatching { setChecksum(true) }
                                     runCatching { setWorkers(zstdWorkers.coerceIn(1, 4)) }
                                 }
                             }
@@ -417,14 +421,12 @@ object RevArchiveEngine {
                 } finally {
                     runCatching { baseOut.close() }
                 }
+                runCatching { rawFos.flush() }
+                runCatching { rawFos.fd.sync() }
             }
 
             if (isCancelled()) throw InterruptedException("ERR_CANCELLED: Backup cancelled")
-            if (outArchiveFile.exists()) outArchiveFile.delete()
-            if (!tmpOutFile.renameTo(outArchiveFile)) {
-                tmpOutFile.copyTo(outArchiveFile, overwrite = true)
-                tmpOutFile.delete()
-            }
+            RevPosixFs.atomicReplaceFile(tmpOutFile, outArchiveFile, fsyncFile = false)
             RevPosixFs.alignMediaOwnership(outArchiveFile)
             val shaHex = shaDigest.digest().joinToString("") { "%02x".format(it) }
             succeeded = true
@@ -506,6 +508,7 @@ object RevArchiveEngine {
                         currentFrameRawStart = countingRaw.count
                         currentFramePlainBytes = 0L
                         currentZstd = ZstdOutputStream(NonClosingOutputStream(countingRaw), effectiveLevel).apply {
+                            runCatching { setChecksum(true) }
                             runCatching { setWorkers(zstdWorkers.coerceIn(1, 4)) }
                         }
                     }
@@ -972,6 +975,9 @@ object RevArchiveEngine {
         var pendingPax: Map<String, ByteArray>? = null
         while (RevTarWire.readExact(tarStream, headerBuf)) {
             if (RevTarWire.isZeroBlock(headerBuf)) break
+            if (!RevTarWire.verifyUstarHeaderChecksum(headerBuf)) {
+                throw IOException("ERR_CORRUPT_ARCHIVE: Invalid TAR header checksum")
+            }
             val hdr = RevTarWire.parseUstarHeader(headerBuf)
             val type = hdr.typeFlag
             if (type == 'x'.code.toByte()) {
@@ -991,19 +997,53 @@ object RevArchiveEngine {
             pendingPax = null
             pendingLongName = null
 
-            val rawName = pax?.get("path")?.let { String(it, Charsets.UTF_8) } ?: longName ?: hdr.name
+            val sparseSpec = RevTarWire.parseSparsePax(pax)
+            val rawName = sparseSpec?.realName?.takeIf { it.isNotBlank() }
+                ?: pax?.get("path")?.let { String(it, Charsets.UTF_8) }
+                ?: longName
+                ?: hdr.name
             val entrySize = pax?.get("size")?.let { String(it, Charsets.UTF_8).toLongOrNull() } ?: hdr.size
             val safe = RevSecurityGuards.sanitizeArchiveEntry(rawName)
-            if (safe == normalizedTarget && (type == '0'.code.toByte() || type == 0.toByte())) {
+            if (safe == normalizedTarget && (type == '0'.code.toByte() || type == 0.toByte() || sparseSpec != null)) {
                 outFile.parentFile?.mkdirs()
-                BufferedOutputStream(FileOutputStream(outFile), IO_BUFFER_SIZE).use { fos ->
-                    var left = entrySize
-                    while (left > 0L) {
-                        val want = minOf(ioBuf.size.toLong(), left).toInt()
-                        val read = tarStream.read(ioBuf, 0, want)
-                        if (read <= 0) break
-                        fos.write(ioBuf, 0, read)
-                        left -= read
+                if (sparseSpec != null) {
+                    var remainingPayload = entrySize
+                    val extents = if (sparseSpec.formatMajor == 1 && sparseSpec.formatMinor == 0 && sparseSpec.extents.isEmpty()) {
+                        val (parsedExtents, headerConsumed) = RevTarWire.readPax10SparseHeader(tarStream)
+                        remainingPayload = (entrySize - headerConsumed).coerceAtLeast(0L)
+                        parsedExtents
+                    } else {
+                        sparseSpec.extents
+                    }
+                    RandomAccessFile(outFile, "rw").use { raf ->
+                        raf.setLength(sparseSpec.realSize.coerceAtLeast(0L))
+                        for (ext in extents) {
+                            raf.seek(ext.offset)
+                            var left = minOf(ext.length, remainingPayload)
+                            while (left > 0L) {
+                                val want = minOf(ioBuf.size.toLong(), left).toInt()
+                                val read = tarStream.read(ioBuf, 0, want)
+                                if (read <= 0) {
+                                    throw EOFException("ERR_TRUNCATED_ARCHIVE: Unexpected EOF while extracting sparse '$rawName'")
+                                }
+                                raf.write(ioBuf, 0, read)
+                                left -= read
+                                remainingPayload -= read
+                            }
+                        }
+                    }
+                } else {
+                    BufferedOutputStream(FileOutputStream(outFile), IO_BUFFER_SIZE).use { fos ->
+                        var left = entrySize
+                        while (left > 0L) {
+                            val want = minOf(ioBuf.size.toLong(), left).toInt()
+                            val read = tarStream.read(ioBuf, 0, want)
+                            if (read <= 0) {
+                                throw EOFException("ERR_TRUNCATED_ARCHIVE: Unexpected EOF while extracting '$rawName'")
+                            }
+                            fos.write(ioBuf, 0, read)
+                            left -= read
+                        }
                     }
                 }
                 return true
@@ -1095,6 +1135,7 @@ object RevArchiveEngine {
         val stageDirs = linkedMapOf<RestoreTarget, File>()
         val nonSymlinkCountByTarget = HashMap<RestoreTarget, Int>()
         val selinuxRecordedCountByTarget = HashMap<RestoreTarget, Int>()
+        val entryMetaByTarget = HashMap<RestoreTarget, LinkedHashMap<String, StagedEntryMeta>>()
 
         fun warn(msg: String) {
             warnings.add(msg)
@@ -1102,17 +1143,19 @@ object RevArchiveEngine {
         }
 
         try {
+            // Always stage onto the SAME filesystem as targetDir first (never wipe targetDir before
+            // the archive is fully authenticated, decompressed, checksum-verified, and extracted).
             for (target in targets) {
                 target.targetDir.mkdirs()
-                if (cleanRestore && !skipExisting) {
-                    RevPosixFs.wipeDirectoryContents(target.targetDir)
-                } else {
-                    val parent = stagingParentDir?.takeIf { it.exists() || it.mkdirs() }
-                        ?: target.targetDir.parentFile
-                    val stage = File(parent, ".rev_stage_${UUID.randomUUID().toString().take(8)}")
-                    stage.mkdirs()
-                    stageDirs[target] = stage
-                }
+                val sameFsParent = target.targetDir.parentFile?.takeIf { it.exists() && it.canWrite() }
+                val parent = sameFsParent
+                    ?: stagingParentDir?.takeIf { it.exists() || it.mkdirs() }
+                    ?: target.targetDir.parentFile
+                    ?: target.targetDir
+                val stage = File(parent, ".rev_stage_${UUID.randomUUID().toString().take(8)}")
+                stage.mkdirs()
+                stageDirs[target] = stage
+                entryMetaByTarget[target] = LinkedHashMap()
             }
 
             val totalArchiveSize = totalArchiveBytesHint.coerceAtLeast(1L)
@@ -1125,17 +1168,28 @@ object RevArchiveEngine {
 
             val pendingXattrsByFile = linkedMapOf<File, Map<String, ByteArray>>()
             val pendingSelinuxByFile = linkedMapOf<File, Pair<RestoreTarget, String>>()
+            var sawEndOfArchive = false
             baseInput.use { cipherOrRaw ->
                 val buffered = BufferedInputStream(cipherOrRaw, IO_BUFFER_SIZE)
                 openDecompressStream(buffered).use { tarStream ->
                     val headerBuf = ByteArray(RevTarWire.TAR_BLOCK)
+                    val secondZeroBuf = ByteArray(RevTarWire.TAR_BLOCK)
                     var pendingLongName: String? = null
                     var pendingLongLink: String? = null
                     var pendingPax: Map<String, ByteArray>? = null
 
                     while (RevTarWire.readExact(tarStream, headerBuf)) {
                         if (isCancelled()) throw InterruptedException("ERR_CANCELLED: Restore cancelled")
-                        if (RevTarWire.isZeroBlock(headerBuf)) break
+                        if (RevTarWire.isZeroBlock(headerBuf)) {
+                            if (RevTarWire.readExact(tarStream, secondZeroBuf) && RevTarWire.isZeroBlock(secondZeroBuf)) {
+                                sawEndOfArchive = true
+                                break
+                            }
+                            throw EOFException("ERR_TRUNCATED_ARCHIVE: Missing second TAR end-of-archive zero block")
+                        }
+                        if (!RevTarWire.verifyUstarHeaderChecksum(headerBuf)) {
+                            throw IOException("ERR_CORRUPT_ARCHIVE: Invalid TAR header checksum")
+                        }
 
                         val hdr = RevTarWire.parseUstarHeader(headerBuf)
                         val type = hdr.typeFlag
@@ -1219,68 +1273,39 @@ object RevArchiveEngine {
                             skipPayloadAndPadding(tarStream, entrySize, ioBuf)
                             continue
                         }
-                        val useDirectClean = cleanRestore && !skipExisting
-                        val extractRoot = if (useDirectClean) target.targetDir else stageDirs.getValue(target)
+                        val extractRoot = stageDirs.getValue(target)
                         val outFile = RevSecurityGuards.requirePathUnderTarget(extractRoot, relPath)
-
-                        val resolvedUid = if (target.requireExplicitOwnership) {
-                            target.targetUid
-                        } else if (target.targetUid > 0) {
-                            target.targetUid
-                        } else {
-                            -1
-                        }
-                        val isCachePath = relPath.startsWith("cache/") ||
-                            relPath == "cache" ||
-                            relPath.startsWith("code_cache/") ||
-                            relPath == "code_cache"
-                        val resolvedGid = if (target.requireExplicitOwnership) {
-                            if (isCachePath && target.cacheGid > 0) target.cacheGid else target.targetGid
-                        } else if (target.targetGid > 0) {
-                            if (isCachePath && target.cacheGid > 0) target.cacheGid else target.targetGid
-                        } else {
-                            -1
-                        }
+                        val targetMeta = entryMetaByTarget.getValue(target)
 
                         when {
                             type == '5'.code.toByte() -> {
                                 outFile.mkdirs()
-                                val finalDest = RevSecurityGuards.requirePathUnderTarget(target.targetDir, relPath)
+                                targetMeta[relPath] = StagedEntryMeta(mode = hdr.mode, mtimeSec = hdr.mtime, isSymlink = false)
+                                RevPosixFs.applyOwnershipAndMode(
+                                    file = outFile,
+                                    uid = -1,
+                                    gid = -1,
+                                    mode = hdr.mode,
+                                    isSymlink = false,
+                                    mtimeSec = hdr.mtime,
+                                    selinuxContext = null
+                                )
                                 nonSymlinkCountByTarget[target] = (nonSymlinkCountByTarget[target] ?: 0) + 1
-                                if (entryXattrs.isNotEmpty()) pendingXattrsByFile[finalDest] = entryXattrs
+                                if (entryXattrs.isNotEmpty()) pendingXattrsByFile[finalDestCheck] = entryXattrs
                                 if (target.restoreSelinux && !selinux.isNullOrBlank()) {
-                                    pendingSelinuxByFile[finalDest] = target to selinux
+                                    pendingSelinuxByFile[finalDestCheck] = target to selinux
                                     selinuxRecordedCountByTarget[target] = (selinuxRecordedCountByTarget[target] ?: 0) + 1
-                                }
-                                if (useDirectClean) {
-                                    RevPosixFs.applyOwnershipAndMode(
-                                        file = outFile,
-                                        uid = resolvedUid,
-                                        gid = resolvedGid,
-                                        mode = hdr.mode,
-                                        isSymlink = false,
-                                        mtimeSec = hdr.mtime,
-                                        selinuxContext = null,
-                                        xattrs = entryXattrs
-                                    )
                                 }
                             }
                             type == '2'.code.toByte() -> {
-                                if (!RevSecurityGuards.isSafeSymlinkTarget(extractRoot, outFile, linkName)) {
-                                    throw SecurityException("ERR_UNSAFE_ARCHIVE: Symlink escape '$rawName' -> '$linkName'")
+                                // Validate symlink against target.targetDir so intra-app absolute symlinks (e.g. Termux)
+                                // are preserved; escaping symlinks are skipped with a warning rather than aborting restore.
+                                if (!RevSecurityGuards.isSafeSymlinkTarget(target.targetDir, finalDestCheck, linkName)) {
+                                    warn("Skipped unsafe symlink '$rawName' -> '$linkName'")
+                                    continue
                                 }
+                                targetMeta[relPath] = StagedEntryMeta(mode = hdr.mode, mtimeSec = hdr.mtime, isSymlink = true)
                                 RevPosixFs.createSymlink(linkName, outFile)
-                                if (useDirectClean) {
-                                    RevPosixFs.applyOwnershipAndMode(
-                                        file = outFile,
-                                        uid = resolvedUid,
-                                        gid = resolvedGid,
-                                        mode = hdr.mode,
-                                        isSymlink = true,
-                                        mtimeSec = hdr.mtime,
-                                        selinuxContext = null
-                                    )
-                                }
                             }
                             else -> {
                                 outFile.parentFile?.mkdirs()
@@ -1304,7 +1329,9 @@ object RevArchiveEngine {
                                                 if (isCancelled()) throw InterruptedException("ERR_CANCELLED: Restore cancelled")
                                                 val want = minOf(ioBuf.size.toLong(), left).toInt()
                                                 val read = tarStream.read(ioBuf, 0, want)
-                                                if (read <= 0) break
+                                                if (read <= 0) {
+                                                    throw EOFException("ERR_TRUNCATED_ARCHIVE: Unexpected EOF while reading sparse '$rawName' ($left bytes remaining)")
+                                                }
                                                 raf.write(ioBuf, 0, read)
                                                 left -= read
                                                 remainingPayload -= read
@@ -1323,7 +1350,9 @@ object RevArchiveEngine {
                                             if (isCancelled()) throw InterruptedException("ERR_CANCELLED: Restore cancelled")
                                             val want = minOf(ioBuf.size.toLong(), left).toInt()
                                             val read = tarStream.read(ioBuf, 0, want)
-                                            if (read <= 0) break
+                                            if (read <= 0) {
+                                                throw EOFException("ERR_TRUNCATED_ARCHIVE: Unexpected EOF while reading '$rawName' ($left bytes remaining)")
+                                            }
                                             fos.write(ioBuf, 0, read)
                                             left -= read
                                             bytesDone += read
@@ -1331,24 +1360,21 @@ object RevArchiveEngine {
                                     }
                                     skipTarPadding(tarStream, entrySize, ioBuf)
                                 }
-                                val finalDest = RevSecurityGuards.requirePathUnderTarget(target.targetDir, relPath)
+                                targetMeta[relPath] = StagedEntryMeta(mode = hdr.mode, mtimeSec = hdr.mtime, isSymlink = false)
+                                RevPosixFs.applyOwnershipAndMode(
+                                    file = outFile,
+                                    uid = -1,
+                                    gid = -1,
+                                    mode = hdr.mode,
+                                    isSymlink = false,
+                                    mtimeSec = hdr.mtime,
+                                    selinuxContext = null
+                                )
                                 nonSymlinkCountByTarget[target] = (nonSymlinkCountByTarget[target] ?: 0) + 1
-                                if (entryXattrs.isNotEmpty()) pendingXattrsByFile[finalDest] = entryXattrs
+                                if (entryXattrs.isNotEmpty()) pendingXattrsByFile[finalDestCheck] = entryXattrs
                                 if (target.restoreSelinux && !selinux.isNullOrBlank()) {
-                                    pendingSelinuxByFile[finalDest] = target to selinux
+                                    pendingSelinuxByFile[finalDestCheck] = target to selinux
                                     selinuxRecordedCountByTarget[target] = (selinuxRecordedCountByTarget[target] ?: 0) + 1
-                                }
-                                if (useDirectClean) {
-                                    RevPosixFs.applyOwnershipAndMode(
-                                        file = outFile,
-                                        uid = resolvedUid,
-                                        gid = resolvedGid,
-                                        mode = hdr.mode,
-                                        isSymlink = false,
-                                        mtimeSec = hdr.mtime,
-                                        selinuxContext = null,
-                                        xattrs = entryXattrs
-                                    )
                                 }
                             }
                         }
@@ -1362,15 +1388,33 @@ object RevArchiveEngine {
                 }
             }
 
-            if (!(cleanRestore && !skipExisting)) {
-                for ((target, stageDir) in stageDirs) {
-                    if (isCancelled()) throw InterruptedException("ERR_CANCELLED: Restore cancelled")
+            if (!sawEndOfArchive) {
+                throw EOFException("ERR_TRUNCATED_ARCHIVE: Archive ended before TAR end-of-archive marker")
+            }
+
+            // Archive is fully authenticated and extracted to same-FS staging dirs.
+            // Now commit each staged tree into targetDir (swapping cleanly on cleanRestore).
+            for ((target, stageDir) in stageDirs) {
+                if (isCancelled()) throw InterruptedException("ERR_CANCELLED: Restore cancelled")
+                val metaMap = entryMetaByTarget[target].orEmpty()
+                if (cleanRestore && !skipExisting) {
+                    replaceTargetFromStagedTree(
+                        stageDir = stageDir,
+                        targetDir = target.targetDir,
+                        target = target,
+                        metaByRelPath = metaMap,
+                        ioBuf = ioBuf,
+                        onWarning = ::warn
+                    )
+                } else {
                     mergeStagedTree(
                         stageDir = stageDir,
                         targetDir = target.targetDir,
                         target = target,
+                        metaByRelPath = metaMap,
                         ioBuf = ioBuf,
-                        skipExisting = skipExisting
+                        skipExisting = skipExisting,
+                        onWarning = ::warn
                     )
                 }
             }
@@ -1383,13 +1427,18 @@ object RevArchiveEngine {
                 }
             }
 
-            // Fast-path inline SELinux restoration via Os.setxattr("security.selinux"):
-            // If every restored non-symlink entry in a target had a recorded SELinux label and kernel setxattr succeeded,
-            // skip spawning the external `restorecon -RF` process for that target!
+            // Safe SELinux restoration: ONLY apply archived `security.selinux` inline when its MCS categories
+            // match the target app's current data directory context (prevents stale MCS after reinstall).
+            // Otherwise delegate to `restorecon -RF` so the kernel policy assigns the current MCS context.
+            val currentDirCtxByTarget = targets.associateWith { RevPosixFs.readSelinuxContext(it.targetDir) }
             val inlineSelinuxOkCount = HashMap<RestoreTarget, Int>()
             for ((dstFile, pair) in pendingSelinuxByFile) {
                 val (tgt, ctx) = pair
-                if (dstFile.exists() && !RevPosixFs.isSymlink(dstFile)) {
+                val currentDirCtx = currentDirCtxByTarget[tgt]
+                if (dstFile.exists() &&
+                    !RevPosixFs.isSymlink(dstFile) &&
+                    RevPosixFs.isSelinuxMcsCompatible(ctx, currentDirCtx)
+                ) {
                     if (RevPosixFs.trySetSelinuxContext(dstFile, ctx)) {
                         inlineSelinuxOkCount[tgt] = (inlineSelinuxOkCount[tgt] ?: 0) + 1
                     }
@@ -1437,10 +1486,15 @@ object RevArchiveEngine {
     }
 
     /**
-     * Streams through [archiveFile] verifying AEAD authentication tags, decompression, and TAR
-     * structure without writing any file to disk.
+     * Streams through [archiveFile] verifying optional SHA-256, AEAD authentication tags,
+     * decompression checksums, TAR header checksums, PAX payload sizes, and TAR end-of-archive
+     * markers without writing any file to disk.
      */
-    fun verifyArchive(archiveFile: File, passphrase: String = ""): ArchiveStats {
+    fun verifyArchive(
+        archiveFile: File,
+        passphrase: String = "",
+        expectedSha256: String? = null
+    ): ArchiveStats {
         require(archiveFile.exists()) { "ERR_NOT_FOUND: Archive not found at ${archiveFile.absolutePath}" }
         val isEncrypted = RevVaultCrypto.isEncryptedContainer(archiveFile)
         if (isEncrypted && passphrase.isBlank()) {
@@ -1449,40 +1503,76 @@ object RevArchiveEngine {
         var entries = 0
         var bytesDone = 0L
         val ioBuf = ByteArray(IO_BUFFER_SIZE)
-        val baseInput: InputStream = if (isEncrypted) {
-            RevVaultCrypto.openDecryptingStream(archiveFile, passphrase)
-        } else {
-            BufferedInputStream(FileInputStream(archiveFile), IO_BUFFER_SIZE)
-        }
-        baseInput.use { cipherOrRaw ->
-            val buffered = BufferedInputStream(cipherOrRaw, IO_BUFFER_SIZE)
-            openDecompressStream(buffered).use { tarStream ->
-                val headerBuf = ByteArray(RevTarWire.TAR_BLOCK)
-                var pendingPax: Map<String, ByteArray>? = null
-                while (RevTarWire.readExact(tarStream, headerBuf)) {
-                    if (RevTarWire.isZeroBlock(headerBuf)) break
-                    val hdr = RevTarWire.parseUstarHeader(headerBuf)
-                    val type = hdr.typeFlag
-                    if (type == 'x'.code.toByte()) {
-                        val paxBytes = readEntryBytes(tarStream, hdr.size)
-                        skipTarPadding(tarStream, hdr.size, ioBuf)
-                        pendingPax = RevTarWire.parsePaxPayloadBinary(paxBytes)
-                        continue
+        val shaDigest = MessageDigest.getInstance("SHA-256")
+        var sawEndOfArchive = false
+
+        DigestInputStream(BufferedInputStream(FileInputStream(archiveFile), IO_BUFFER_SIZE), shaDigest).use { digestIn ->
+            val nonClosingDigest = NonClosingInputStream(digestIn)
+            val baseInput: InputStream = if (isEncrypted) {
+                RevVaultCrypto.openDecryptingStream(nonClosingDigest, passphrase)
+            } else {
+                nonClosingDigest
+            }
+            baseInput.use { cipherOrRaw ->
+                val buffered = BufferedInputStream(cipherOrRaw, IO_BUFFER_SIZE)
+                openDecompressStream(buffered).use { tarStream ->
+                    val headerBuf = ByteArray(RevTarWire.TAR_BLOCK)
+                    val secondZeroBuf = ByteArray(RevTarWire.TAR_BLOCK)
+                    var pendingPax: Map<String, ByteArray>? = null
+                    while (RevTarWire.readExact(tarStream, headerBuf)) {
+                        if (RevTarWire.isZeroBlock(headerBuf)) {
+                            if (RevTarWire.readExact(tarStream, secondZeroBuf) && RevTarWire.isZeroBlock(secondZeroBuf)) {
+                                sawEndOfArchive = true
+                                break
+                            }
+                            throw EOFException("ERR_TRUNCATED_ARCHIVE: Missing second TAR end-of-archive zero block")
+                        }
+                        if (!RevTarWire.verifyUstarHeaderChecksum(headerBuf)) {
+                            throw IOException("ERR_CORRUPT_ARCHIVE: Invalid TAR header checksum")
+                        }
+                        val hdr = RevTarWire.parseUstarHeader(headerBuf)
+                        val type = hdr.typeFlag
+                        if (type == 'x'.code.toByte()) {
+                            val paxBytes = readEntryBytes(tarStream, hdr.size)
+                            skipTarPadding(tarStream, hdr.size, ioBuf)
+                            pendingPax = RevTarWire.parsePaxPayloadBinary(paxBytes)
+                            continue
+                        }
+                        if (type == 'g'.code.toByte() || type == 'L'.code.toByte() || type == 'K'.code.toByte()) {
+                            skipPayloadAndPadding(tarStream, hdr.size, ioBuf)
+                            continue
+                        }
+                        val pax = pendingPax
+                        pendingPax = null
+                        val entrySize = pax?.get("size")?.let { String(it, Charsets.UTF_8).toLongOrNull() } ?: hdr.size
+                        entries++
+                        bytesDone += entrySize
+                        skipPayloadAndPadding(tarStream, entrySize, ioBuf)
                     }
-                    if (type == 'g'.code.toByte() || type == 'L'.code.toByte() || type == 'K'.code.toByte()) {
-                        skipPayloadAndPadding(tarStream, hdr.size, ioBuf)
-                        continue
+                    // Drain any remaining compressed/decompressed trailing data (triggers final zstd checksum / AEAD final tag)
+                    while (tarStream.read(ioBuf) >= 0) {
+                        // consume until EOF
                     }
-                    val pax = pendingPax
-                    pendingPax = null
-                    val entrySize = pax?.get("size")?.let { String(it, Charsets.UTF_8).toLongOrNull() } ?: hdr.size
-                    entries++
-                    bytesDone += entrySize
-                    skipPayloadAndPadding(tarStream, entrySize, ioBuf)
                 }
             }
+            // Drain any trailing raw bytes (e.g. skippable index frames) so SHA-256 covers the entire file
+            while (digestIn.read(ioBuf) >= 0) {
+                // consume remaining bytes for digest
+            }
         }
-        return ArchiveStats(entriesProcessed = entries, bytesProcessed = bytesDone, encrypted = isEncrypted)
+        if (!sawEndOfArchive) {
+            throw EOFException("ERR_TRUNCATED_ARCHIVE: Archive ended before TAR end-of-archive marker")
+        }
+        val actualSha = shaDigest.digest().joinToString("") { "%02x".format(it) }
+        if (!expectedSha256.isNullOrBlank() && !actualSha.equals(expectedSha256.trim(), ignoreCase = true)) {
+            throw SecurityException("ERR_CHECKSUM_MISMATCH: Archive SHA-256 mismatch (expected $expectedSha256, got $actualSha)")
+        }
+        return ArchiveStats(
+            entriesProcessed = entries,
+            bytesProcessed = bytesDone,
+            encrypted = isEncrypted,
+            archiveSha256 = actualSha
+        )
     }
 
     private fun writeTarEntryWithSparse(
@@ -1664,7 +1754,7 @@ object RevArchiveEngine {
             if (src.excludeGlobs.any { RevSecurityGuards.matchesGlob(relPath, it) }) {
                 continue
             }
-            val st = RevPosixFs.stat(child, includeSelinux = src.isAppData, includeXattrs = src.isAppData)
+            val st = RevPosixFs.stat(child, includeSelinux = true, includeXattrs = true)
             val entryPath = if (prefix.isEmpty()) relPath else "$prefix/$relPath"
 
             if (st.isSpecial) {
@@ -1709,19 +1799,85 @@ object RevArchiveEngine {
         }
     }
 
+    private data class StagedEntryMeta(
+        val mode: Int,
+        val mtimeSec: Long,
+        val isSymlink: Boolean
+    )
+
+    /**
+     * Clean-restore swap after a verified staging extraction:
+     * moves existing target children aside into a sibling backup folder on the same filesystem,
+     * commits the staged tree into [targetDir], and deletes the old backup only after commit succeeds.
+     * If committing fails partway, rolls back the original children into [targetDir].
+     */
+    private fun replaceTargetFromStagedTree(
+        stageDir: File,
+        targetDir: File,
+        target: RestoreTarget,
+        metaByRelPath: Map<String, StagedEntryMeta>,
+        ioBuf: ByteArray,
+        onWarning: (String) -> Unit
+    ) {
+        val backupParent = targetDir.parentFile?.takeIf { it.exists() && it.canWrite() } ?: stageDir.parentFile
+        val prevBackupDir = backupParent?.let { File(it, ".rev_prev_${UUID.randomUUID().toString().take(8)}") }
+        val movedOldChildren = mutableListOf<Pair<File, File>>()
+        if (prevBackupDir != null && prevBackupDir.mkdirs()) {
+            targetDir.listFiles()?.forEach { oldChild ->
+                val saved = File(prevBackupDir, oldChild.name)
+                if (oldChild.renameTo(saved)) {
+                    movedOldChildren.add(saved to oldChild)
+                } else {
+                    RevPosixFs.deleteRecursivelyNoFollow(oldChild)
+                }
+            }
+        } else {
+            RevPosixFs.wipeDirectoryContents(targetDir)
+        }
+        try {
+            mergeStagedTree(
+                stageDir = stageDir,
+                targetDir = targetDir,
+                target = target,
+                metaByRelPath = metaByRelPath,
+                ioBuf = ioBuf,
+                skipExisting = false,
+                onWarning = onWarning
+            )
+            prevBackupDir?.let { runCatching { RevPosixFs.deleteRecursivelyNoFollow(it) } }
+        } catch (t: Throwable) {
+            if (prevBackupDir != null && prevBackupDir.exists()) {
+                runCatching {
+                    RevPosixFs.wipeDirectoryContents(targetDir)
+                    for ((saved, orig) in movedOldChildren) {
+                        saved.renameTo(orig)
+                    }
+                    RevPosixFs.deleteRecursivelyNoFollow(prevBackupDir)
+                }
+            }
+            throw t
+        }
+    }
+
     private fun mergeStagedTree(
         stageDir: File,
         targetDir: File,
         target: RestoreTarget,
+        metaByRelPath: Map<String, StagedEntryMeta> = emptyMap(),
         ioBuf: ByteArray,
-        skipExisting: Boolean = false
+        skipExisting: Boolean = false,
+        onWarning: (String) -> Unit = {}
     ) {
+        val deferredDirs = ArrayList<Triple<File, StagedEntryMeta?, Pair<Int, Int>>>()
         fun copyRecursive(srcDir: File, relBase: String) {
             val children = srcDir.listFiles() ?: return
             for (child in children) {
                 val relPath = if (relBase.isEmpty()) child.name else "$relBase/${child.name}"
                 val dst = RevSecurityGuards.requirePathUnderTarget(targetDir, relPath)
                 val st = RevPosixFs.stat(child)
+                val meta = metaByRelPath[relPath]
+                val effectiveMode = meta?.mode?.takeIf { it > 0 } ?: st.mode
+                val effectiveMtime = meta?.mtimeSec?.takeIf { it > 0L } ?: st.mtimeSec
                 val isCache = relPath.startsWith("cache/") || relPath == "cache" ||
                     relPath.startsWith("code_cache/") || relPath == "code_cache"
                 val uid = if (target.targetUid > 0) target.targetUid else -1
@@ -1737,18 +1893,19 @@ object RevArchiveEngine {
                             RevPosixFs.deleteRecursivelyNoFollow(dst)
                         }
                         dst.mkdirs()
-                        RevPosixFs.applyOwnershipAndMode(dst, uid, gid, st.mode, false, st.mtimeSec, null)
                         copyRecursive(child, relPath)
+                        deferredDirs.add(Triple(dst, StagedEntryMeta(effectiveMode, effectiveMtime, false), uid to gid))
                     }
                     RevPosixFs.PosixFileKind.SYMLINK -> {
                         if (skipExisting && RevPosixFs.isReadableLinkOrFile(dst)) continue
                         val linkTarget = st.symlinkTarget.orEmpty()
                         if (!RevSecurityGuards.isSafeSymlinkTarget(targetDir, dst, linkTarget)) {
-                            throw SecurityException("ERR_UNSAFE_ARCHIVE: Symlink escape during merge '$relPath' -> '$linkTarget'")
+                            onWarning("Skipped unsafe symlink during merge '$relPath' -> '$linkTarget'")
+                            continue
                         }
                         RevPosixFs.deleteRecursivelyNoFollow(dst)
                         RevPosixFs.createSymlink(linkTarget, dst)
-                        RevPosixFs.applyOwnershipAndMode(dst, uid, gid, st.mode, true, st.mtimeSec, null)
+                        RevPosixFs.applyOwnershipAndMode(dst, uid, gid, effectiveMode, true, effectiveMtime, null)
                     }
                     RevPosixFs.PosixFileKind.REGULAR -> {
                         if (skipExisting && RevPosixFs.isReadableLinkOrFile(dst)) continue
@@ -1769,13 +1926,19 @@ object RevArchiveEngine {
                                 }
                             }
                         }
-                        RevPosixFs.applyOwnershipAndMode(dst, uid, gid, st.mode, false, st.mtimeSec, null)
+                        RevPosixFs.applyOwnershipAndMode(dst, uid, gid, effectiveMode, false, effectiveMtime, null)
                     }
                     else -> Unit
                 }
             }
         }
         copyRecursive(stageDir, "")
+        // Apply directory modes and mtimes deepest-first AFTER children are placed so mtimes stay intact.
+        for ((dirFile, dirMeta, ownerPair) in deferredDirs) {
+            val mode = dirMeta?.mode ?: 0
+            val mtime = dirMeta?.mtimeSec ?: 0L
+            RevPosixFs.applyOwnershipAndMode(dirFile, ownerPair.first, ownerPair.second, mode, false, mtime, null)
+        }
     }
 
     private fun openDecompressStream(buffered: BufferedInputStream): InputStream {
@@ -1816,7 +1979,9 @@ object RevArchiveEngine {
     private fun readEntryBytes(input: InputStream, size: Long): ByteArray {
         if (size <= 0L || size > 4 * 1024 * 1024L) return ByteArray(0)
         val out = ByteArray(size.toInt())
-        RevTarWire.readExact(input, out, out.size)
+        if (!RevTarWire.readExact(input, out, out.size)) {
+            throw EOFException("ERR_TRUNCATED_ARCHIVE: Truncated TAR metadata entry ($size bytes)")
+        }
         return out
     }
 
@@ -1871,6 +2036,15 @@ object RevArchiveEngine {
 
         override fun close() {
             out.flush()
+        }
+    }
+
+    private class NonClosingInputStream(private val delegate: InputStream) : InputStream() {
+        override fun read(): Int = delegate.read()
+        override fun read(b: ByteArray, off: Int, len: Int): Int = delegate.read(b, off, len)
+        override fun available(): Int = delegate.available()
+        override fun close() {
+            // Intentionally keep delegate open so trailing bytes can be hashed by caller
         }
     }
 

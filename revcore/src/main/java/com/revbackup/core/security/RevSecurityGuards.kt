@@ -150,10 +150,13 @@ object RevSecurityGuards {
 
     fun isSafeSymlinkTarget(targetRoot: File, linkFile: File, linkTarget: String): Boolean {
         if (linkTarget.isBlank() || linkTarget.indexOf('\u0000') >= 0) return false
-        if (linkTarget.startsWith("/")) return false
-        val parentDir = linkFile.parentFile ?: return false
         val canonicalRoot = runCatching { targetRoot.canonicalPath }.getOrNull() ?: return false
-        val resolved = runCatching { File(parentDir, linkTarget).canonicalPath }.getOrNull() ?: return false
+        val resolved = if (linkTarget.startsWith("/")) {
+            runCatching { File(linkTarget).canonicalPath }.getOrNull() ?: return false
+        } else {
+            val parentDir = linkFile.parentFile ?: return false
+            runCatching { File(parentDir, linkTarget).canonicalPath }.getOrNull() ?: return false
+        }
         return resolved == canonicalRoot || resolved.startsWith("$canonicalRoot${File.separator}")
     }
 

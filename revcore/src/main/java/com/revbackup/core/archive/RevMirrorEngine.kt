@@ -7,11 +7,15 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 
+import java.io.IOException
+import java.util.UUID
+
 /**
  * Native Kotlin 1:1 incremental delta mirror engine (rsync/rclone-style).
  *
- * - Compares files by size + mtime + SHA-256 so unchanged files are skipped.
- * - Optionally prunes extraneous files removed from source ([deleteExtraneous] = true).
+ * - Compares files by size + mtime (millisecond precision) so unchanged files are skipped without re-hashing.
+ * - Treats `listFiles() == null` (EACCES) as an error and skips `deleteExtraneous` whenever any walk error occurs.
+ * - Copies files through a temp sibling + fsync + atomic rename so target files are never half-written.
  * - Skips sockets/FIFOs/devices cleanly with warnings and enforces traversal & symlink guards.
  * - Supports [dryRun] = true to compute exact sync stats without touching disk.
  */
@@ -26,7 +30,8 @@ object RevMirrorEngine {
         val skippedSpecial: Int,
         val bytesCopied: Long,
         val dryRun: Boolean,
-        val warnings: List<String> = emptyList()
+        val warnings: List<String> = emptyList(),
+        val walkErrors: Int = 0
     )
 
     private val PROTECTED_VAULT_FILES = setOf(
@@ -55,6 +60,8 @@ object RevMirrorEngine {
         require(sourceDir.exists() && sourceDir.isDirectory) {
             "ERR_NOT_FOUND: Source directory not found: ${sourceDir.absolutePath}"
         }
+        val rootListing = sourceDir.listFiles()
+            ?: throw IOException("ERR_EACCES: Cannot list source directory: ${sourceDir.absolutePath}")
         if (!dryRun) mirrorDir.mkdirs()
 
         val liveRelativePaths = mutableSetOf<String>()
@@ -62,11 +69,18 @@ object RevMirrorEngine {
         var copied = 0
         var skippedUnchanged = 0
         var skippedSpecial = 0
+        var walkErrors = 0
         var bytesCopied = 0L
         val ioBuf = ByteArray(IO_BUFFER_SIZE)
 
-        fun walk(dir: File, relBase: String) {
-            val children = dir.listFiles()?.sortedBy { it.name } ?: return
+        fun walk(dir: File, relBase: String, preloadedChildren: Array<File>? = null) {
+            val rawChildren = preloadedChildren ?: dir.listFiles()
+            if (rawChildren == null) {
+                walkErrors++
+                warnings.add("ERR_EACCES: Cannot list source directory '$relBase' (${dir.absolutePath}); skipping extraneous prune")
+                return
+            }
+            val children = rawChildren.sortedBy { it.name }
             for (child in children) {
                 if (relBase.isEmpty()) {
                     if (isAppData && (child.name == "code_cache" || child.name == "lib")) continue
@@ -125,12 +139,9 @@ object RevMirrorEngine {
                         val dst = RevSecurityGuards.requirePathUnderTarget(mirrorDir, relPath)
                         liveRelativePaths.add(relPath)
                         val sameSize = dst.exists() && dst.isFile && !RevPosixFs.isSymlink(dst) && dst.length() == child.length()
-                        val srcMtimeSec = child.lastModified() / 1000L
-                        val dstMtimeSec = if (sameSize) dst.lastModified() / 1000L else -1L
-                        val unchanged = sameSize && (
-                            (srcMtimeSec > 0L && srcMtimeSec == dstMtimeSec) ||
-                                RevSecurityGuards.computeSha256(child) == RevSecurityGuards.computeSha256(dst)
-                            )
+                        val srcMtimeMs = child.lastModified()
+                        val dstMtimeMs = if (sameSize) dst.lastModified() else -1L
+                        val unchanged = sameSize && srcMtimeMs > 0L && srcMtimeMs == dstMtimeMs
                         if (unchanged) {
                             skippedUnchanged++
                         } else {
@@ -139,17 +150,33 @@ object RevMirrorEngine {
                                 if (RevPosixFs.isSymlink(dst) || dst.isDirectory) {
                                     RevPosixFs.deleteRecursivelyNoFollow(dst)
                                 }
-                                BufferedInputStream(FileInputStream(child), IO_BUFFER_SIZE).use { inp ->
-                                    BufferedOutputStream(FileOutputStream(dst), IO_BUFFER_SIZE).use { out ->
-                                        while (true) {
-                                            val n = inp.read(ioBuf)
-                                            if (n <= 0) break
-                                            out.write(ioBuf, 0, n)
+                                val tmpFile = File(dst.parentFile, ".${dst.name}.${UUID.randomUUID().toString().take(8)}.tmp")
+                                var copiedOk = false
+                                try {
+                                    BufferedInputStream(FileInputStream(child), IO_BUFFER_SIZE).use { inp ->
+                                        FileOutputStream(tmpFile).use { rawOut ->
+                                            BufferedOutputStream(rawOut, IO_BUFFER_SIZE).use { out ->
+                                                while (true) {
+                                                    val n = inp.read(ioBuf)
+                                                    if (n <= 0) break
+                                                    out.write(ioBuf, 0, n)
+                                                }
+                                                out.flush()
+                                                runCatching { rawOut.fd.sync() }
+                                            }
                                         }
                                     }
+                                    RevPosixFs.applyOwnershipAndMode(tmpFile, -1, -1, st.mode, false, st.mtimeSec, null)
+                                    tmpFile.setLastModified(srcMtimeMs)
+                                    RevPosixFs.atomicReplaceFile(tmpFile, dst, fsyncFile = false)
+                                    copiedOk = true
+                                } catch (e: IOException) {
+                                    walkErrors++
+                                    warnings.add("ERR_IO: Failed to mirror '$relPath': ${e.message}")
+                                    continue
+                                } finally {
+                                    if (!copiedOk && tmpFile.exists()) runCatching { tmpFile.delete() }
                                 }
-                                RevPosixFs.applyOwnershipAndMode(dst, -1, -1, st.mode, false, st.mtimeSec, null)
-                                dst.setLastModified(child.lastModified())
                             }
                             copied++
                             bytesCopied += child.length()
@@ -160,10 +187,10 @@ object RevMirrorEngine {
             }
         }
 
-        walk(sourceDir, "")
+        walk(sourceDir, "", preloadedChildren = rootListing)
 
         var deleted = 0
-        if (deleteExtraneous && mirrorDir.exists()) {
+        if (deleteExtraneous && walkErrors == 0 && mirrorDir.exists()) {
             fun pruneMirror(dir: File, relBase: String) {
                 val children = dir.listFiles() ?: return
                 for (child in children) {
@@ -192,7 +219,8 @@ object RevMirrorEngine {
             skippedSpecial = skippedSpecial,
             bytesCopied = bytesCopied,
             dryRun = dryRun,
-            warnings = warnings
+            warnings = warnings,
+            walkErrors = walkErrors
         )
     }
 }

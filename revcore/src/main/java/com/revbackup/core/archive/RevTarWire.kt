@@ -1,6 +1,7 @@
 package com.revbackup.core.archive
 
 import java.io.ByteArrayOutputStream
+import java.io.EOFException
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
@@ -95,11 +96,15 @@ internal object RevTarWire {
                 lineBuf.write(b)
             }
         }
-        val count = readLine()?.trim()?.toIntOrNull()?.coerceIn(0, 1_000_000) ?: 0
+        val countLine = readLine() ?: throw EOFException("ERR_TRUNCATED_ARCHIVE: Truncated PAX 1.0 sparse header")
+        val count = countLine.trim().toIntOrNull()?.coerceIn(0, 1_000_000)
+            ?: throw EOFException("ERR_CORRUPT_ARCHIVE: Invalid PAX 1.0 sparse extent count")
         val extents = ArrayList<SparseExtent>(count)
         repeat(count) {
-            val off = readLine()?.trim()?.toLongOrNull() ?: 0L
-            val len = readLine()?.trim()?.toLongOrNull() ?: 0L
+            val offStr = readLine() ?: throw EOFException("ERR_TRUNCATED_ARCHIVE: Truncated PAX 1.0 sparse offset")
+            val lenStr = readLine() ?: throw EOFException("ERR_TRUNCATED_ARCHIVE: Truncated PAX 1.0 sparse length")
+            val off = offStr.trim().toLongOrNull() ?: 0L
+            val len = lenStr.trim().toLongOrNull() ?: 0L
             if (off >= 0L && len >= 0L) extents.add(SparseExtent(off, len))
         }
         val rem = (consumed % TAR_BLOCK).toInt()
@@ -287,6 +292,25 @@ internal object RevTarWire {
         return header
     }
 
+    fun verifyUstarHeaderChecksum(buf: ByteArray): Boolean {
+        if (buf.size < TAR_BLOCK) return false
+        val storedRaw = readCString(buf, 148, 8).trim()
+        if (storedRaw.isEmpty()) return false
+        val stored = storedRaw.toLongOrNull(8) ?: return false
+        var unsignedSum = 0L
+        var signedSum = 0L
+        for (i in 0 until TAR_BLOCK) {
+            if (i in 148 until 156) {
+                unsignedSum += 32L
+                signedSum += 32L
+            } else {
+                unsignedSum += (buf[i].toInt() and 0xFF).toLong()
+                signedSum += buf[i].toLong()
+            }
+        }
+        return stored == unsignedSum || stored == signedSum
+    }
+
     fun parseUstarHeader(buf: ByteArray): TarHeader {
         val rawName = readCString(buf, 0, 100)
         val prefix = readCString(buf, 345, 155)
@@ -305,11 +329,19 @@ internal object RevTarWire {
 
     fun isZeroBlock(buf: ByteArray): Boolean = buf.all { it == 0.toByte() }
 
+    /**
+     * Reads exactly [length] bytes into [buf].
+     * Returns `false` ONLY on a clean EOF before any byte is read (`off == 0`).
+     * Throws [EOFException] if EOF occurs mid-block (`0 < off < length`).
+     */
     fun readExact(input: InputStream, buf: ByteArray, length: Int = buf.size): Boolean {
         var off = 0
         while (off < length) {
             val n = input.read(buf, off, length - off)
-            if (n < 0) return false
+            if (n < 0) {
+                if (off == 0) return false
+                throw EOFException("ERR_TRUNCATED_ARCHIVE: Truncated TAR block ($off/$length bytes)")
+            }
             off += n
         }
         return true
@@ -320,7 +352,9 @@ internal object RevTarWire {
         while (remaining > 0L) {
             val want = minOf(remaining, scratch.size.toLong()).toInt()
             val n = input.read(scratch, 0, want)
-            if (n <= 0) break
+            if (n <= 0) {
+                throw EOFException("ERR_TRUNCATED_ARCHIVE: Unexpected EOF while skipping $bytes bytes ($remaining remaining)")
+            }
             remaining -= n
         }
     }

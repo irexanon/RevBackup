@@ -4,12 +4,16 @@ import android.os.Build
 import android.system.Os
 import android.system.OsConstants
 import java.io.File
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Paths
-import java.nio.ByteBuffer
+import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.PosixFilePermission
 import java.nio.file.attribute.UserDefinedFileAttributeView
+import java.util.concurrent.TimeUnit
 
 /**
  * Direct POSIX & SELinux metadata bridge using Android's bionic-backed android.system.Os.
@@ -186,7 +190,14 @@ object RevPosixFs {
         }
         if (!isSymlink) {
             if (mode > 0) {
-                runCatching { Os.chmod(file.absolutePath, mode and 0x0FFF) }
+                val masked = mode and 0x0FFF
+                val osChmodOk = runCatching {
+                    Os.chmod(file.absolutePath, masked)
+                    true
+                }.getOrDefault(false)
+                if (!osChmodOk) {
+                    applyHostPosixMode(file, masked)
+                }
             }
             if (mtimeSec > 0L) {
                 runCatching { file.setLastModified(mtimeSec * 1000L) }
@@ -198,6 +209,64 @@ object RevPosixFs {
                 applyXattrs(file, xattrs)
             }
         }
+    }
+
+    private fun applyHostPosixMode(file: File, mode: Int) {
+        val nioOk = runCatching {
+            val perms = HashSet<PosixFilePermission>()
+            if ((mode and 0x100) != 0) perms.add(PosixFilePermission.OWNER_READ)
+            if ((mode and 0x080) != 0) perms.add(PosixFilePermission.OWNER_WRITE)
+            if ((mode and 0x040) != 0) perms.add(PosixFilePermission.OWNER_EXECUTE)
+            if ((mode and 0x020) != 0) perms.add(PosixFilePermission.GROUP_READ)
+            if ((mode and 0x010) != 0) perms.add(PosixFilePermission.GROUP_WRITE)
+            if ((mode and 0x008) != 0) perms.add(PosixFilePermission.GROUP_EXECUTE)
+            if ((mode and 0x004) != 0) perms.add(PosixFilePermission.OTHERS_READ)
+            if ((mode and 0x002) != 0) perms.add(PosixFilePermission.OTHERS_WRITE)
+            if ((mode and 0x001) != 0) perms.add(PosixFilePermission.OTHERS_EXECUTE)
+            Files.setPosixFilePermissions(file.toPath(), perms)
+            true
+        }.getOrDefault(false)
+        if (!nioOk) {
+            runCatching {
+                file.setReadable((mode and 0x100) != 0, (mode and 0x024) == 0)
+                file.setWritable((mode and 0x080) != 0, (mode and 0x012) == 0)
+                file.setExecutable((mode and 0x040) != 0, (mode and 0x009) == 0)
+            }
+        }
+    }
+
+    /**
+     * Reads `security.selinux` extended attribute for [file], or null if unavailable.
+     */
+    fun readSelinuxContext(file: File): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || isSymlink(file)) return null
+        return runCatching {
+            val raw = Os.getxattr(file.absolutePath, "security.selinux")
+            String(raw, Charsets.UTF_8).trimEnd('\u0000', '\n', '\r')
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * Extracts the MLS/MCS level+categories field (4th colon-separated component onwards, e.g. `s0:c123,c256`)
+     * from an SELinux context string (`user:role:type:level`), or null if malformed.
+     */
+    fun extractSelinuxLevel(context: String?): String? {
+        if (context.isNullOrBlank()) return null
+        val parts = context.trim().split(':', limit = 4)
+        if (parts.size < 4) return null
+        return parts[3].trim().takeIf { it.isNotEmpty() }
+    }
+
+    /**
+     * Returns true ONLY when [archivedCtx] has the exact same MLS/MCS categories as the target app's
+     * current directory context [currentTargetDirCtx]. After an app reinstall, Android assigns a new
+     * UID and MCS category pair (e.g. `c12,c256` -> `c44,c256`); blindly restoring the old context
+     * would prevent the reinstalled app from reading its own files.
+     */
+    fun isSelinuxMcsCompatible(archivedCtx: String?, currentTargetDirCtx: String?): Boolean {
+        val archivedLevel = extractSelinuxLevel(archivedCtx) ?: return false
+        val currentLevel = extractSelinuxLevel(currentTargetDirCtx) ?: return false
+        return archivedLevel == currentLevel
     }
 
     /**
@@ -296,23 +365,84 @@ object RevPosixFs {
     }
 
     /**
-     * Recursively applies [uid]/[gid] ownership (with optional [cacheGid] for cache/code_cache subtrees)
-     * without following symlinks.
+     * Recursively applies [uid]/[gid] ownership (with optional [cacheGid] ONLY for top-level
+     * `cache` and `code_cache` subtrees under [rootDir]) without following symlinks.
      */
     fun chownRecursive(rootDir: File, uid: Int, gid: Int, cacheGid: Int = -1) {
         if (uid <= 0 || gid <= 0 || !isReadableLinkOrFile(rootDir)) return
-        fun walk(f: File, inCache: Boolean) {
+        fun walk(f: File, inCache: Boolean, depth: Int) {
             val st = stat(f)
             val effGid = if (inCache && cacheGid > 0) cacheGid else gid
             runCatching { Os.lchown(f.absolutePath, uid, effGid) }
             if (st.kind == PosixFileKind.DIRECTORY) {
                 f.listFiles()?.forEach { child ->
-                    val childCache = inCache || child.name == "cache" || child.name == "code_cache"
-                    walk(child, childCache)
+                    val childCache = inCache || (depth == 0 && (child.name == "cache" || child.name == "code_cache"))
+                    walk(child, childCache, depth + 1)
                 }
             }
         }
-        walk(rootDir, false)
+        walk(rootDir, false, 0)
+    }
+
+    /**
+     * Crash-safe atomic replacement: fsyncs [tmpFile] (when [fsyncFile] is true) and atomically
+     * moves it over [targetFile] without deleting [targetFile] beforehand.
+     */
+    fun atomicReplaceFile(tmpFile: File, targetFile: File, fsyncFile: Boolean = true) {
+        targetFile.parentFile?.mkdirs()
+        if (fsyncFile) {
+            runCatching {
+                RandomAccessFile(tmpFile, "rw").use { it.fd.sync() }
+            }
+        }
+        val moved = runCatching {
+            Files.move(
+                tmpFile.toPath(),
+                targetFile.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+                StandardCopyOption.ATOMIC_MOVE
+            )
+            true
+        }.getOrElse {
+            runCatching {
+                Files.move(
+                    tmpFile.toPath(),
+                    targetFile.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING
+                )
+                true
+            }.getOrDefault(false)
+        }
+        if (!moved) {
+            if (!tmpFile.renameTo(targetFile)) {
+                // Cross-filesystem fallback: stage a sibling on the destination filesystem and atomic-rename
+                val sibling = File(targetFile.parentFile, ".${targetFile.name}.swap.${System.nanoTime()}.tmp")
+                try {
+                    tmpFile.copyTo(sibling, overwrite = true)
+                    runCatching { RandomAccessFile(sibling, "rw").use { it.fd.sync() } }
+                    val siblingMoved = runCatching {
+                        Files.move(
+                            sibling.toPath(),
+                            targetFile.toPath(),
+                            StandardCopyOption.REPLACE_EXISTING,
+                            StandardCopyOption.ATOMIC_MOVE
+                        )
+                        true
+                    }.getOrElse {
+                        runCatching {
+                            Files.move(sibling.toPath(), targetFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                            true
+                        }.getOrElse { sibling.renameTo(targetFile) }
+                    }
+                    if (!siblingMoved) {
+                        throw java.io.IOException("ERR_IO: Failed to replace ${targetFile.absolutePath}")
+                    }
+                } finally {
+                    if (sibling.exists()) sibling.delete()
+                    runCatching { tmpFile.delete() }
+                }
+            }
+        }
     }
 
     /**
@@ -333,14 +463,15 @@ object RevPosixFs {
         return runCatching { Files.deleteIfExists(file.toPath()) }.getOrElse { file.delete() }
     }
 
-    fun restoreconRecursive(targetDir: File): Boolean =
-        restoreconBatch(listOf(targetDir))
+    fun restoreconRecursive(targetDir: File, timeoutSec: Long = 60L): Boolean =
+        restoreconBatch(listOf(targetDir), timeoutSec)
 
     /**
      * Runs `restorecon -RF` across multiple target directories in a SINGLE process invocation
-     * rather than spawning a process per directory.
+     * rather than spawning a process per directory. Drains combined stdout/stderr on a dedicated
+     * thread and enforces [timeoutSec] so large trees can never deadlock on a full pipe buffer.
      */
-    fun restoreconBatch(targetDirs: List<File>): Boolean {
+    fun restoreconBatch(targetDirs: List<File>, timeoutSec: Long = 60L): Boolean {
         val validPaths = targetDirs.filter { it.exists() }.map { it.absolutePath }.distinct()
         if (validPaths.isEmpty()) return true
         return runCatching {
@@ -348,7 +479,27 @@ object RevPosixFs {
             val proc = ProcessBuilder(cmd)
                 .redirectErrorStream(true)
                 .start()
-            proc.waitFor() == 0
+            val drainThread = Thread({
+                runCatching {
+                    val buf = ByteArray(8192)
+                    proc.inputStream.use { ins ->
+                        while (ins.read(buf) >= 0) {
+                            // Drain output to prevent pipe deadlock
+                        }
+                    }
+                }
+            }, "rev-restorecon-drain").apply {
+                isDaemon = true
+                start()
+            }
+            val finished = proc.waitFor(timeoutSec.coerceAtLeast(1L), TimeUnit.SECONDS)
+            if (!finished) {
+                proc.destroyForcibly()
+                runCatching { drainThread.join(1000L) }
+                return@runCatching false
+            }
+            runCatching { drainThread.join(1000L) }
+            proc.exitValue() == 0
         }.getOrDefault(false)
     }
 

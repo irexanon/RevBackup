@@ -1,5 +1,6 @@
 package com.revbackup.core.store
 
+import com.revbackup.core.archive.RevPosixFs
 import com.revbackup.core.crypto.RevPasswordKeyring
 import com.revbackup.core.crypto.RevSealedMetadata
 import com.revbackup.core.engine.RevVaultStore
@@ -15,10 +16,12 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.UUID
 
 /**
  * Single authoritative backup store for ALL RevBackup artifacts (Apps, Phone Data, Folders, ADB).
@@ -408,7 +411,13 @@ class UnifiedBackupStore(val vault: RevVaultStore) {
 
     /**
      * Applies [BackupRetentionStrategy] to a scope (e.g. a packageName or folderId).
-     * Locked (`.protectedBackup`) and pinned backups are strictly immutable and never pruned.
+     *
+     * Guarantees:
+     * - Locked (`.protectedBackup`) and pinned backups are strictly immutable and never pruned.
+     * - Incremental folder BASE + dependent INCREMENTAL deltas are treated as one retention unit;
+     *   a BASE or ancestor referenced by any surviving (or locked/pinned) delta is NEVER deleted.
+     * - For APP backups, if retention would leave zero kept backups containing a valid APK part,
+     *   the newest backup that holds an APK is preserved (never delete the sole APK backup).
      */
     suspend fun applyRetention(
         kind: BackupKind,
@@ -419,41 +428,122 @@ class UnifiedBackupStore(val vault: RevVaultStore) {
         val all = listBackups(kind, scopeId, refreshIndex = false)
             .filter { !isPendingBackupDir(File(it.ref)) }
             .sortedByDescending { it.createdAtMs }
+        val protectedByFlag = all.filter { it.locked || it.pinned }
         val candidates = all.filter { !it.locked && !it.pinned }
-        val fullSuccess = candidates.filter { it.runStatus == RunStatus.SUCCESS }
-        val toDelete = when (strategy) {
-            is BackupRetentionStrategy.Single -> {
-                val keptRefs = buildSet {
-                    fullSuccess.firstOrNull()?.let { add(it.ref) }
-                    candidates.firstOrNull()?.let { if (isEmpty()) add(it.ref) }
+
+        // Group backups into retention units so incremental BASE + dependent deltas act as one unit
+        val unitKeyFor: (UnifiedManifest) -> String = { mf ->
+            val fm = mf.folderMeta
+            if (fm != null && fm.engine == "revcore-incremental") {
+                val baseId = fm.baseBackupId.ifBlank {
+                    fm.baseRef.takeIf { it.isNotBlank() }?.let { File(it).name } ?: mf.backupId
                 }
-                candidates.filter { it.ref !in keptRefs }
+                "chain:$baseId"
+            } else {
+                "single:${mf.ref}"
+            }
+        }
+
+        data class RetentionUnit(
+            val key: String,
+            val members: List<UnifiedManifest>,
+            val newestMs: Long,
+            val hasFullSuccess: Boolean
+        )
+
+        val candidateUnits = candidates
+            .groupBy(unitKeyFor)
+            .map { (key, members) ->
+                RetentionUnit(
+                    key = key,
+                    members = members,
+                    newestMs = members.maxOf { it.createdAtMs },
+                    hasFullSuccess = members.any { it.runStatus == RunStatus.SUCCESS }
+                )
+            }
+            .sortedByDescending { it.newestMs }
+
+        val fullSuccessUnits = candidateUnits.filter { it.hasFullSuccess }
+        val keptUnitKeys = when (strategy) {
+            is BackupRetentionStrategy.Single -> buildSet {
+                fullSuccessUnits.firstOrNull()?.let { add(it.key) }
+                candidateUnits.firstOrNull()?.let { if (isEmpty()) add(it.key) }
             }
             is BackupRetentionStrategy.Conditional -> {
                 val keep = strategy.maxNumOfBackups.coerceAtLeast(1)
-                val keptRefs = if (fullSuccess.isNotEmpty()) {
-                    val keptSuccess = fullSuccess.take(keep)
-                    val oldestKeptSuccessMs = keptSuccess.last().createdAtMs
+                if (fullSuccessUnits.isNotEmpty()) {
+                    val keptSuccess = fullSuccessUnits.take(keep)
+                    val oldestKeptSuccessMs = keptSuccess.last().newestMs
                     buildSet {
-                        keptSuccess.forEach { add(it.ref) }
-                        // Also keep any newer partial backup without letting it evict kept full SUCCESS backups
-                        candidates.filter { it.createdAtMs > oldestKeptSuccessMs }.forEach { add(it.ref) }
+                        keptSuccess.forEach { add(it.key) }
+                        // Also keep any newer partial unit without letting it evict kept full SUCCESS units
+                        candidateUnits.filter { it.newestMs > oldestKeptSuccessMs }.forEach { add(it.key) }
                     }
                 } else {
-                    candidates.take(keep).map { it.ref }.toSet()
+                    candidateUnits.take(keep).map { it.key }.toSet()
                 }
-                candidates.filter { it.ref !in keptRefs }
             }
             is BackupRetentionStrategy.Dated -> {
                 val cutoffMs = nowMs - (strategy.maxAgeDays.coerceAtLeast(1) * 86_400_000L)
-                // Always keep the newest backup AND the newest full SUCCESS backup even if older than cutoff
-                val protectedRefs = setOfNotNull(
-                    candidates.firstOrNull()?.ref,
-                    fullSuccess.firstOrNull()?.ref
+                val pinnedUnitKeys = setOfNotNull(
+                    candidateUnits.firstOrNull()?.key,
+                    fullSuccessUnits.firstOrNull()?.key
                 )
-                candidates.filter { it.ref !in protectedRefs && it.createdAtMs in 1 until cutoffMs }
+                candidateUnits
+                    .filter { it.key in pinnedUnitKeys || it.newestMs <= 0L || it.newestMs >= cutoffMs }
+                    .map { it.key }
+                    .toSet()
             }
         }
+
+        val keptRefs = mutableSetOf<String>()
+        protectedByFlag.forEach { keptRefs.add(it.ref) }
+        candidateUnits.filter { it.key in keptUnitKeys }.forEach { unit ->
+            unit.members.forEach { keptRefs.add(it.ref) }
+        }
+
+        // Transitive ancestor closure: never delete a BASE or parent delta referenced by any surviving/protected backup
+        val byBackupId = HashMap<String, UnifiedManifest>()
+        val byRef = HashMap<String, UnifiedManifest>()
+        for (mf in all) {
+            byRef[mf.ref] = mf
+            if (mf.backupId.isNotBlank()) byBackupId[mf.backupId] = mf
+            val dirName = File(mf.ref).name
+            if (dirName.isNotBlank()) byBackupId.putIfAbsent(dirName, mf)
+        }
+        val queue = ArrayDeque<UnifiedManifest>()
+        all.filter { it.ref in keptRefs }.forEach { queue.addLast(it) }
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            val fm = cur.folderMeta ?: continue
+            val ancestorKeys = listOfNotNull(
+                fm.parentBackupId.takeIf { it.isNotBlank() },
+                fm.baseBackupId.takeIf { it.isNotBlank() },
+                fm.parentRef.takeIf { it.isNotBlank() },
+                fm.baseRef.takeIf { it.isNotBlank() },
+                fm.parentRef.takeIf { it.isNotBlank() }?.let { File(it).name },
+                fm.baseRef.takeIf { it.isNotBlank() }?.let { File(it).name }
+            )
+            for (ancKey in ancestorKeys) {
+                val anc = byRef[ancKey] ?: byBackupId[ancKey]
+                if (anc != null && keptRefs.add(anc.ref)) {
+                    queue.addLast(anc)
+                }
+            }
+        }
+
+        // Swift parity: for APP backups, never delete the sole remaining backup that contains an APK part
+        if (kind == BackupKind.APP) {
+            val keptHasApk = all.any { it.ref in keptRefs && hasApkPart(it) }
+            if (!keptHasApk) {
+                val soleNewestApk = all.firstOrNull { hasApkPart(it) }
+                if (soleNewestApk != null) {
+                    keptRefs.add(soleNewestApk.ref)
+                }
+            }
+        }
+
+        val toDelete = candidates.filter { it.ref !in keptRefs }
         var removed = 0
         toDelete.forEach { mf ->
             if (deleteBackup(mf.ref)) removed++
@@ -463,6 +553,15 @@ class UnifiedBackupStore(val vault: RevVaultStore) {
         }
         removed
     }
+
+    private fun hasApkPart(mf: UnifiedManifest): Boolean =
+        mf.parts.any { part ->
+            part.status == PartStatus.SUCCESS &&
+                part.archiveFile.isNotBlank() &&
+                (part.partId.equals("apk", ignoreCase = true) ||
+                    part.partId.equals("apks", ignoreCase = true) ||
+                    part.partId.equals("splits", ignoreCase = true))
+        }
 
     private fun scanDiskBackups(kind: BackupKind?, scopeId: String?): List<UnifiedManifest> {
         val seenCanonical = HashSet<String>()
@@ -575,12 +674,18 @@ class UnifiedBackupStore(val vault: RevVaultStore) {
 
     private fun writeAtomicText(target: File, text: String) {
         target.parentFile?.mkdirs()
-        val tmp = File(target.parentFile, ".${target.name}.tmp")
-        tmp.writeText(text)
-        if (target.exists()) target.delete()
-        if (!tmp.renameTo(target)) {
-            tmp.copyTo(target, overwrite = true)
-            tmp.delete()
+        val tmp = File(target.parentFile, ".${target.name}.${UUID.randomUUID().toString().take(8)}.tmp")
+        var ok = false
+        try {
+            FileOutputStream(tmp).use { fos ->
+                fos.write(text.toByteArray(Charsets.UTF_8))
+                fos.flush()
+                runCatching { fos.fd.sync() }
+            }
+            RevPosixFs.atomicReplaceFile(tmp, target, fsyncFile = false)
+            ok = true
+        } finally {
+            if (!ok && tmp.exists()) runCatching { tmp.delete() }
         }
     }
 

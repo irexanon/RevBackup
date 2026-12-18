@@ -12,15 +12,20 @@ import com.revbackup.core.store.UnifiedFolderMeta
 import com.revbackup.core.store.UnifiedManifest
 import com.revbackup.core.store.UnifiedManifestCodec
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.UUID
 
 /**
  * Incremental Base + Delta chain engine for local folders.
- * Emits unified v3 `manifest.json` and `file_index.json`, validates parent chains before restore,
- * and integrates directly with [UnifiedBackupStore].
+ * Emits unified v3 `manifest.json` and `file_index.json`, resolves parent/base chains by sibling
+ * backup ID (surviving backup store relocation), uses millisecond mtime precision + SHA-256,
+ * parses JSON with a real RFC-8259 recursive-descent parser, verifies archive SHA-256 during
+ * chain restore, and propagates `deleted_paths` deletion failures.
  */
 object RevFolderIncrementalEngine {
     private const val INDEX_FILE = "file_index.json"
@@ -30,7 +35,8 @@ object RevFolderIncrementalEngine {
         val relPath: String,
         val size: Long,
         val mtimeSec: Long,
-        val sha256: String
+        val sha256: String,
+        val mtimeMs: Long = 0L
     )
 
     data class IncrementalCreateResult(
@@ -64,6 +70,7 @@ object RevFolderIncrementalEngine {
         val baseRef: String = "",
         val parentRef: String = "",
         val archiveFile: String = "",
+        val archiveSha256: String = "",
         val deletedPaths: List<String> = emptyList()
     ) {
         val isBaseSnapshot: Boolean
@@ -173,10 +180,16 @@ object RevFolderIncrementalEngine {
         val startMs = System.currentTimeMillis()
         val latest = if (forceBase) null else (latestOverride ?: findLatestForSource(searchRoot, sourceDir.absolutePath))
         val prevIndex = latest?.let { readIndex(File(it, INDEX_FILE)) } ?: emptyMap()
-        val prevManifest = latest?.let { readManifest(File(it, MANIFEST_FILE)) }
-        val prevBaseRef = prevManifest?.baseRef?.ifBlank { latest.absolutePath } ?: latest?.absolutePath.orEmpty()
-        val prevBaseId = prevManifest?.baseBackupId?.ifBlank { File(prevBaseRef).name } ?: File(prevBaseRef).name
-        val prevValidation = if (latest != null) validateChain(latest) else null
+        val prevManifest = latest?.let { readManifest(File(it, MANIFEST_FILE), passphrase) }
+        val prevBaseId = prevManifest?.baseBackupId?.takeIf { it.isNotBlank() }
+            ?: prevManifest?.baseRef?.takeIf { it.isNotBlank() }?.let { File(it).name }
+            ?: latest?.name.orEmpty()
+        val resolvedBaseDir: File? = resolveRelativeOrFallbackDir(
+            parentDir = outDir.parentFile ?: latest?.parentFile ?: searchRoot,
+            backupId = prevBaseId,
+            legacyAbsRef = prevManifest?.baseRef.orEmpty().ifBlank { latest?.absolutePath.orEmpty() }
+        )
+        val prevValidation = if (latest != null) validateChain(latest, passphrase) else null
 
         val currentFiles = mutableMapOf<String, TrackedFile>()
         val changedRelPaths = mutableSetOf<String>()
@@ -199,7 +212,7 @@ object RevFolderIncrementalEngine {
                             .digest(target.toByteArray(Charsets.UTF_8))
                             .joinToString("") { "%02x".format(it) }
                         val prev = prevIndex[relPath]
-                        currentFiles[relPath] = TrackedFile(relPath, 0L, st.mtimeSec, linkSig)
+                        currentFiles[relPath] = TrackedFile(relPath, 0L, st.mtimeSec, linkSig, child.lastModified())
                         if (prev == null || prev.sha256 != linkSig) {
                             changedRelPaths.add(relPath)
                         }
@@ -215,7 +228,7 @@ object RevFolderIncrementalEngine {
                                 }
                             if (includeDir) {
                                 val prev = prevIndex[relPath]
-                                currentFiles[relPath] = TrackedFile(relPath, 0L, st.mtimeSec, "dir")
+                                currentFiles[relPath] = TrackedFile(relPath, 0L, st.mtimeSec, "dir", child.lastModified())
                                 if (prev == null || prev.sha256 != "dir") {
                                     changedRelPaths.add(relPath)
                                 }
@@ -225,14 +238,23 @@ object RevFolderIncrementalEngine {
                     else -> {
                         if (includeGlobs.isNotEmpty() && includeGlobs.none { RevSecurityGuards.matchesGlob(relPath, it) }) continue
                         val prev = prevIndex[relPath]
-                        val sha = if (prev != null && prev.size == st.size && prev.mtimeSec == st.mtimeSec &&
-                            !prev.sha256.startsWith("symlink:") && prev.sha256 != "dir"
-                        ) {
+                        val fileMtimeMs = child.lastModified()
+                        // Only skip hashing when millisecond mtime is recorded and matches exactly
+                        // (and file is not modified within the same coarse filesystem tick as the previous backup).
+                        val canTrustMtime = prev != null &&
+                            prev.size == st.size &&
+                            prev.mtimeMs > 0L &&
+                            fileMtimeMs > 0L &&
+                            prev.mtimeMs == fileMtimeMs &&
+                            (startMs - fileMtimeMs) > 2000L &&
+                            !prev.sha256.startsWith("symlink:") &&
+                            prev.sha256 != "dir"
+                        val sha = if (canTrustMtime) {
                             prev.sha256
                         } else {
                             RevSecurityGuards.computeSha256(child)
                         }
-                        currentFiles[relPath] = TrackedFile(relPath, st.size, st.mtimeSec, sha)
+                        currentFiles[relPath] = TrackedFile(relPath, st.size, st.mtimeSec, sha, fileMtimeMs)
                         if (prev == null || prev.sha256 != sha) {
                             changedRelPaths.add(relPath)
                         }
@@ -245,15 +267,16 @@ object RevFolderIncrementalEngine {
         val deletedPaths = prevIndex.keys.filter { it !in currentFiles }.sorted()
         val isDelta = !forceBase &&
             prevIndex.isNotEmpty() &&
-            prevBaseRef.isNotBlank() &&
-            File(prevBaseRef).exists() &&
+            resolvedBaseDir != null &&
+            resolvedBaseDir.exists() &&
             (prevValidation?.valid == true)
 
         val nowMs = System.currentTimeMillis()
-        val baseRef = if (isDelta) prevBaseRef else outDir.absolutePath
-        val baseBackupId = if (isDelta) prevBaseId.ifBlank { File(baseRef).name } else outDir.name
-        val parentRef = if (isDelta) latest?.absolutePath.orEmpty() else ""
+        val baseBackupId = if (isDelta) prevBaseId.ifBlank { resolvedBaseDir.name } else outDir.name
         val parentBackupId = if (isDelta) latest?.name.orEmpty() else ""
+        // Store sibling backup IDs in base_ref/parent_ref so relocating the backup store keeps chains intact
+        val baseRef = if (isDelta) resolvedBaseDir.absolutePath else outDir.absolutePath
+        val parentRef = parentBackupId
 
         var archiveFile: File? = null
         val encrypted = passphrase.isNotBlank()
@@ -310,8 +333,8 @@ object RevFolderIncrementalEngine {
                 backupType = if (isDelta) FolderBackupType.INCREMENTAL else FolderBackupType.BASE,
                 parentBackupId = parentBackupId,
                 baseBackupId = baseBackupId,
-                baseRef = baseRef,
-                parentRef = parentRef,
+                baseRef = baseBackupId,
+                parentRef = parentBackupId,
                 changedCount = changedRelPaths.size,
                 unchangedSkipped = (currentFiles.size - changedRelPaths.size).coerceAtLeast(0),
                 deletedPaths = deletedPaths,
@@ -357,7 +380,7 @@ object RevFolderIncrementalEngine {
             append("  \"backup_type\": ").append(jsonStr(bType)).append(",\n")
             append("  \"parent_backup_id\": ").append(jsonStr(parentBackupId)).append(",\n")
             append("  \"base_backup_id\": ").append(jsonStr(baseBackupId)).append(",\n")
-            append("  \"base_ref\": ").append(jsonStr(baseRef)).append(",\n")
+            append("  \"base_ref\": ").append(jsonStr(baseBackupId)).append(",\n")
             append("  \"parent_ref\": ").append(jsonStr(parentRef)).append(",\n")
             append("  \"encrypted\": ").append(encrypted).append(",\n")
             append("  \"compression\": \"zstd\",\n")
@@ -372,7 +395,7 @@ object RevFolderIncrementalEngine {
             append("  \"items_meta\": [").append(partJson).append("]\n")
             append("}\n")
         }
-        File(outDir, MANIFEST_FILE).writeText(manifestJsonText)
+        writeAtomicText(File(outDir, MANIFEST_FILE), manifestJsonText)
 
         onProgress(100, outDir.name)
         return IncrementalCreateResult(
@@ -390,6 +413,7 @@ object RevFolderIncrementalEngine {
     /**
      * Validates that the incremental backup chain from BASE -> ... -> [leafDir] has no cycles,
      * begins at a BASE backup, and contains every referenced archive file on disk.
+     * Resolves parent backup IDs as siblings FIRST so moving the backup store keeps chains valid.
      */
     fun validateChain(leafDir: File, passphrase: String = ""): ChainValidationResult {
         if (!leafDir.exists() || !leafDir.isDirectory) {
@@ -447,13 +471,11 @@ object RevFolderIncrementalEngine {
                 reachedBase = true
                 break
             }
-            cursor = if (mf.parentRef.isNotBlank()) {
-                File(mf.parentRef)
-            } else if (mf.parentBackupId.isNotBlank() && cursor.parentFile != null) {
-                File(cursor.parentFile, mf.parentBackupId)
-            } else {
-                null
-            }
+            cursor = resolveRelativeOrFallbackDir(
+                parentDir = cursor.parentFile,
+                backupId = mf.parentBackupId,
+                legacyAbsRef = mf.parentRef
+            )
         }
 
         if (!reachedBase) {
@@ -481,7 +503,8 @@ object RevFolderIncrementalEngine {
 
     /**
      * Validates and replays BaseBackup -> ... -> target IncrementalBackup in chronological order,
-     * applying deltas and removing files recorded in `deleted_paths`.
+     * verifying every archive's SHA-256 checksum before unpacking, applying deltas, and removing
+     * files recorded in `deleted_paths` (propagating errors instead of swallowing them).
      */
     fun restoreIncrementalChain(
         ref: String,
@@ -494,10 +517,31 @@ object RevFolderIncrementalEngine {
             "ERR_CHAIN_INVALID: ${validation.message.ifBlank { "Incremental backup chain empty or invalid for $ref" }}"
         }
         val chain = validation.chain
+
+        // Pre-verify every archive's SHA-256 across the chain BEFORE modifying targetDir
+        val stepManifests = chain.map { stepDir ->
+            val mf = readManifest(File(stepDir, MANIFEST_FILE), passphrase)
+                ?: throw IOException("ERR_CHAIN_INVALID: Missing or corrupt manifest in ${stepDir.name}")
+            if (mf.archiveFile.isNotBlank()) {
+                val arcFile = File(stepDir, mf.archiveFile)
+                if (!arcFile.exists()) {
+                    throw IOException("ERR_NOT_FOUND: Missing chain archive ${arcFile.absolutePath}")
+                }
+                if (mf.archiveSha256.isNotBlank()) {
+                    val actualSha = RevSecurityGuards.computeSha256(arcFile)
+                    if (!actualSha.equals(mf.archiveSha256.trim(), ignoreCase = true)) {
+                        throw SecurityException(
+                            "ERR_CHECKSUM_MISMATCH: Chain archive '${arcFile.name}' SHA-256 mismatch (expected ${mf.archiveSha256}, got $actualSha)"
+                        )
+                    }
+                }
+            }
+            stepDir to mf
+        }
+
         targetDir.mkdirs()
         var totalEntries = 0
-        chain.forEachIndexed { idx, stepDir ->
-            val mf = readManifest(File(stepDir, MANIFEST_FILE), passphrase) ?: return@forEachIndexed
+        stepManifests.forEachIndexed { idx, (stepDir, mf) ->
             if (mf.archiveFile.isNotBlank()) {
                 val arcFile = File(stepDir, mf.archiveFile)
                 if (arcFile.exists()) {
@@ -523,9 +567,12 @@ object RevFolderIncrementalEngine {
             }
             mf.deletedPaths.forEach { rel ->
                 if (rel.isNotBlank()) {
-                    runCatching {
-                        val dead = RevSecurityGuards.requirePathUnderTarget(targetDir, rel)
-                        if (dead.exists()) RevPosixFs.deleteRecursivelyNoFollow(dead)
+                    val dead = RevSecurityGuards.requirePathUnderTarget(targetDir, rel)
+                    if (RevPosixFs.isReadableLinkOrFile(dead)) {
+                        val deleted = RevPosixFs.deleteRecursivelyNoFollow(dead)
+                        if (!deleted && RevPosixFs.isReadableLinkOrFile(dead)) {
+                            throw IOException("ERR_DELETE_FAILED: Could not delete '$rel' during incremental restore")
+                        }
                     }
                 }
             }
@@ -535,6 +582,35 @@ object RevFolderIncrementalEngine {
     }
 
     fun resolveChain(leafDir: File): List<File> = validateChain(leafDir).chain
+
+    private fun resolveRelativeOrFallbackDir(
+        parentDir: File?,
+        backupId: String,
+        legacyAbsRef: String
+    ): File? {
+        val cleanId = backupId.trim()
+        if (cleanId.isNotBlank() && parentDir != null && !cleanId.contains('/') && !cleanId.contains('\\')) {
+            val sibling = File(parentDir, cleanId)
+            if (sibling.exists() && sibling.isDirectory) return sibling
+        }
+        val cleanRef = legacyAbsRef.trim()
+        if (cleanRef.isNotBlank()) {
+            // Legacy ref might itself be a relative sibling ID or a moved absolute path whose leaf name is the sibling
+            if (parentDir != null) {
+                val refName = File(cleanRef).name
+                if (refName.isNotBlank()) {
+                    val siblingByRefName = File(parentDir, refName)
+                    if (siblingByRefName.exists() && siblingByRefName.isDirectory) return siblingByRefName
+                }
+            }
+            val direct = File(cleanRef)
+            if (direct.exists() && direct.isDirectory) return direct
+        }
+        // Return expected sibling (non-existent) so validateChain reports a clear missing ancestor error
+        if (cleanId.isNotBlank() && parentDir != null) return File(parentDir, cleanId)
+        if (cleanRef.isNotBlank()) return File(cleanRef)
+        return null
+    }
 
     private fun findLatestForSource(pathBackupsRoot: File, sourcePath: String): File? {
         val normSrc = runCatching { File(sourcePath).canonicalPath }.getOrDefault(sourcePath)
@@ -554,18 +630,22 @@ object RevFolderIncrementalEngine {
     private fun readManifest(file: File, passphrase: String = ""): IncManifest? {
         if (!file.exists()) return null
         val publicText = runCatching { file.readText() }.getOrNull() ?: return null
+        val publicObj = runCatching { parseJsonObject(publicText) }.getOrNull() ?: return null
         val dir = file.parentFile
-        val sealedText = if (dir != null && passphrase.isNotBlank() && File(dir, RevSealedMetadata.SEALED_META_FILE).exists()) {
+        val sealedObj = if (dir != null && passphrase.isNotBlank() && File(dir, RevSealedMetadata.SEALED_META_FILE).exists()) {
             runCatching {
-                String(RevVaultCrypto.decryptBytes(File(dir, RevSealedMetadata.SEALED_META_FILE).readBytes(), passphrase), Charsets.UTF_8)
+                val raw = String(RevVaultCrypto.decryptBytes(File(dir, RevSealedMetadata.SEALED_META_FILE).readBytes(), passphrase), Charsets.UTF_8)
+                parseJsonObject(raw)
             }.getOrNull()
         } else null
+
         fun pickString(key: String): String =
-            sealedText?.let { extractJsonString(it, key) }?.takeIf { it.isNotBlank() }
-                ?: extractJsonString(publicText, key)
+            sealedObj?.jsonString(key)?.takeIf { it.isNotBlank() }
+                ?: publicObj.jsonString(key)
+
         fun pickArray(key: String): List<String> =
-            sealedText?.let { extractJsonStringArray(it, key) }?.takeIf { it.isNotEmpty() }
-                ?: extractJsonStringArray(publicText, key)
+            sealedObj?.jsonStringList(key)?.takeIf { it.isNotEmpty() }
+                ?: publicObj.jsonStringList(key)
 
         val inferredArchive = pickString("archive_file").ifBlank {
             when {
@@ -574,10 +654,16 @@ object RevFolderIncrementalEngine {
                 else -> ""
             }
         }
+        val shaFromRoot = pickString("sha256")
+        val shaFromParts = (sealedObj?.get("parts") as? List<*> ?: publicObj["parts"] as? List<*>)
+            ?.firstOrNull()
+            ?.let { (it as? Map<*, *>)?.get("sha256") as? String }
+            .orEmpty()
+
         return IncManifest(
             sourcePath = pickString("source_path"),
             createdAt = pickString("created_at"),
-            createdAtMs = extractJsonLong(publicText, "created_at_ms"),
+            createdAtMs = publicObj.jsonLong("created_at_ms"),
             engine = pickString("engine"),
             kind = pickString("kind"),
             backupType = pickString("backup_type"),
@@ -587,69 +673,57 @@ object RevFolderIncrementalEngine {
             baseRef = pickString("base_ref"),
             parentRef = pickString("parent_ref"),
             archiveFile = inferredArchive,
+            archiveSha256 = shaFromRoot.ifBlank { shaFromParts },
             deletedPaths = pickArray("deleted_paths")
         )
-    }
-
-    private fun splitJsonObjectsInArray(text: String): List<String> {
-        val objects = ArrayList<String>()
-        var depth = 0
-        var objStart = -1
-        var inString = false
-        var escaped = false
-        for (i in text.indices) {
-            val ch = text[i]
-            if (inString) {
-                if (escaped) {
-                    escaped = false
-                } else if (ch == '\\') {
-                    escaped = true
-                } else if (ch == '"') {
-                    inString = false
-                }
-                continue
-            }
-            when (ch) {
-                '"' -> inString = true
-                '{' -> {
-                    if (depth == 0) objStart = i
-                    depth++
-                }
-                '}' -> {
-                    depth--
-                    if (depth == 0 && objStart >= 0) {
-                        objects.add(text.substring(objStart, i + 1))
-                        objStart = -1
-                    }
-                }
-            }
-        }
-        return objects
     }
 
     private fun readIndex(file: File): Map<String, TrackedFile> {
         if (!file.exists()) return emptyMap()
         val text = runCatching { file.readText() }.getOrNull() ?: return emptyMap()
-        val out = LinkedHashMap<String, TrackedFile>()
-        for (block in splitJsonObjectsInArray(text)) {
-            val p = extractJsonString(block, "path")
-            if (p.isNotBlank()) {
-                out[p] = TrackedFile(
-                    relPath = p,
-                    size = extractJsonLong(block, "size"),
-                    mtimeSec = extractJsonLong(block, "mtime"),
-                    sha256 = extractJsonString(block, "sha256")
-                )
-            }
+        val arr = runCatching { parseJsonArray(text) }.getOrNull() ?: return emptyMap()
+        val out = LinkedHashMap<String, TrackedFile>(arr.size)
+        for (item in arr) {
+            val obj = item as? Map<*, *> ?: continue
+            val p = obj["path"] as? String ?: continue
+            if (p.isBlank()) continue
+            val size = (obj["size"] as? Number)?.toLong() ?: 0L
+            val mtimeSec = (obj["mtime"] as? Number)?.toLong() ?: 0L
+            val mtimeMs = (obj["mtime_ms"] as? Number)?.toLong() ?: 0L
+            val sha = obj["sha256"] as? String ?: ""
+            out[p] = TrackedFile(
+                relPath = p,
+                size = size,
+                mtimeSec = mtimeSec,
+                sha256 = sha,
+                mtimeMs = mtimeMs
+            )
         }
         return out
     }
 
     private fun writeIndex(file: File, items: List<TrackedFile>) {
         val body = items.joinToString(",\n") { t ->
-            """  {"path":${jsonStr(t.relPath)},"size":${t.size},"mtime":${t.mtimeSec},"sha256":${jsonStr(t.sha256)}}"""
+            """  {"path":${jsonStr(t.relPath)},"size":${t.size},"mtime":${t.mtimeSec},"mtime_ms":${t.mtimeMs},"sha256":${jsonStr(t.sha256)}}"""
         }
-        file.writeText("[\n$body\n]\n")
+        writeAtomicText(file, "[\n$body\n]\n")
+    }
+
+    private fun writeAtomicText(target: File, text: String) {
+        target.parentFile?.mkdirs()
+        val tmp = File(target.parentFile, ".${target.name}.${UUID.randomUUID().toString().take(8)}.tmp")
+        var ok = false
+        try {
+            FileOutputStream(tmp).use { fos ->
+                fos.write(text.toByteArray(Charsets.UTF_8))
+                fos.flush()
+                runCatching { fos.fd.sync() }
+            }
+            RevPosixFs.atomicReplaceFile(tmp, target, fsyncFile = false)
+            ok = true
+        } finally {
+            if (!ok && tmp.exists()) runCatching { tmp.delete() }
+        }
     }
 
     private fun jsonStr(s: String): String = buildString(s.length + 2) {
@@ -658,52 +732,200 @@ object RevFolderIncrementalEngine {
             when (ch) {
                 '\\' -> append("\\\\")
                 '"' -> append("\\\"")
+                '\b' -> append("\\b")
+                '\u000C' -> append("\\f")
                 '\n' -> append("\\n")
                 '\r' -> append("\\r")
                 '\t' -> append("\\t")
-                else -> append(ch)
+                else -> {
+                    if (ch.code < 0x20) {
+                        append("\\u%04x".format(ch.code))
+                    } else {
+                        append(ch)
+                    }
+                }
             }
         }
         append('"')
     }
 
-    private fun unescapeJson(raw: String): String = buildString(raw.length) {
-        var i = 0
-        while (i < raw.length) {
-            val c = raw[i]
-            if (c == '\\' && i + 1 < raw.length) {
-                when (val n = raw[i + 1]) {
-                    '\\' -> append('\\')
-                    '"' -> append('"')
-                    'n' -> append('\n')
-                    'r' -> append('\r')
-                    't' -> append('\t')
-                    '/' -> append('/')
-                    else -> append(n)
-                }
-                i += 2
-            } else {
-                append(c)
-                i++
+    private fun Map<String, Any?>.jsonString(key: String): String =
+        (this[key] as? String).orEmpty()
+
+    private fun Map<String, Any?>.jsonLong(key: String): Long =
+        (this[key] as? Number)?.toLong() ?: 0L
+
+    private fun Map<String, Any?>.jsonStringList(key: String): List<String> =
+        (this[key] as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+
+    @Suppress("UNCHECKED_CAST")
+    private fun parseJsonObject(text: String): Map<String, Any?> =
+        MiniJsonParser(text).parseRoot() as? Map<String, Any?>
+            ?: throw IOException("ERR_JSON: Expected JSON object")
+
+    private fun parseJsonArray(text: String): List<Any?> =
+        MiniJsonParser(text).parseRoot() as? List<*>
+            ?: throw IOException("ERR_JSON: Expected JSON array")
+
+    /**
+     * Strict RFC-8259 recursive-descent JSON parser (zero Android framework dependency so it runs
+     * identically on Android devices and pure JVM unit tests without Regex hacks).
+     */
+    private class MiniJsonParser(private val src: String) {
+        private var pos = 0
+
+        fun parseRoot(): Any? {
+            skipWs()
+            val v = parseValue()
+            skipWs()
+            if (pos != src.length) throw IOException("ERR_JSON: Trailing content at offset $pos")
+            return v
+        }
+
+        private fun parseValue(): Any? {
+            skipWs()
+            if (pos >= src.length) throw IOException("ERR_JSON: Unexpected end of input")
+            return when (src[pos]) {
+                '{' -> parseObject()
+                '[' -> parseArray()
+                '"' -> parseString()
+                't' -> parseLiteral("true", true)
+                'f' -> parseLiteral("false", false)
+                'n' -> parseLiteral("null", null)
+                '-', in '0'..'9' -> parseNumber()
+                else -> throw IOException("ERR_JSON: Unexpected char '${src[pos]}' at offset $pos")
             }
         }
-    }
 
-    private fun extractJsonString(json: String, key: String): String {
-        val rx = Regex(""""${Regex.escape(key)}"\s*:\s*"((?:[^"\\]|\\.)*)"""")
-        val m = rx.find(json) ?: return ""
-        return unescapeJson(m.groupValues[1])
-    }
+        private fun parseObject(): Map<String, Any?> {
+            pos++ // '{'
+            skipWs()
+            val map = LinkedHashMap<String, Any?>()
+            if (pos < src.length && src[pos] == '}') {
+                pos++
+                return map
+            }
+            while (true) {
+                skipWs()
+                if (pos >= src.length || src[pos] != '"') {
+                    throw IOException("ERR_JSON: Expected string key at offset $pos")
+                }
+                val key = parseString()
+                skipWs()
+                if (pos >= src.length || src[pos] != ':') {
+                    throw IOException("ERR_JSON: Expected ':' at offset $pos")
+                }
+                pos++
+                val value = parseValue()
+                map[key] = value
+                skipWs()
+                if (pos >= src.length) throw IOException("ERR_JSON: Unterminated object")
+                when (src[pos]) {
+                    ',' -> pos++
+                    '}' -> {
+                        pos++
+                        return map
+                    }
+                    else -> throw IOException("ERR_JSON: Expected ',' or '}' at offset $pos")
+                }
+            }
+        }
 
-    private fun extractJsonLong(json: String, key: String): Long {
-        val rx = Regex(""""${Regex.escape(key)}"\s*:\s*(-?\d+)""")
-        return rx.find(json)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
-    }
+        private fun parseArray(): List<Any?> {
+            pos++ // '['
+            skipWs()
+            val list = ArrayList<Any?>()
+            if (pos < src.length && src[pos] == ']') {
+                pos++
+                return list
+            }
+            while (true) {
+                list.add(parseValue())
+                skipWs()
+                if (pos >= src.length) throw IOException("ERR_JSON: Unterminated array")
+                when (src[pos]) {
+                    ',' -> pos++
+                    ']' -> {
+                        pos++
+                        return list
+                    }
+                    else -> throw IOException("ERR_JSON: Expected ',' or ']' at offset $pos")
+                }
+            }
+        }
 
-    private fun extractJsonStringArray(json: String, key: String): List<String> {
-        val rx = Regex(""""${Regex.escape(key)}"\s*:\s*\[(.*?)\]""", RegexOption.DOT_MATCHES_ALL)
-        val inner = rx.find(json)?.groupValues?.get(1) ?: return emptyList()
-        val strRx = Regex(""""((?:[^"\\]|\\.)*)"""")
-        return strRx.findAll(inner).map { unescapeJson(it.groupValues[1]) }.toList()
+        private fun parseString(): String {
+            pos++ // opening '"'
+            val sb = StringBuilder()
+            while (pos < src.length) {
+                val ch = src[pos++]
+                when (ch) {
+                    '"' -> return sb.toString()
+                    '\\' -> {
+                        if (pos >= src.length) throw IOException("ERR_JSON: Unterminated escape")
+                        when (val esc = src[pos++]) {
+                            '"', '\\', '/' -> sb.append(esc)
+                            'b' -> sb.append('\b')
+                            'f' -> sb.append('\u000C')
+                            'n' -> sb.append('\n')
+                            'r' -> sb.append('\r')
+                            't' -> sb.append('\t')
+                            'u' -> {
+                                if (pos + 4 > src.length) throw IOException("ERR_JSON: Truncated unicode escape")
+                                val hex = src.substring(pos, pos + 4)
+                                val code = hex.toIntOrNull(16)
+                                    ?: throw IOException("ERR_JSON: Invalid unicode escape '\\u$hex'")
+                                sb.append(code.toChar())
+                                pos += 4
+                            }
+                            else -> throw IOException("ERR_JSON: Invalid escape '\\$esc'")
+                        }
+                    }
+                    else -> sb.append(ch)
+                }
+            }
+            throw IOException("ERR_JSON: Unterminated string")
+        }
+
+        private fun parseNumber(): Number {
+            val start = pos
+            if (src[pos] == '-') pos++
+            while (pos < src.length && src[pos] in '0'..'9') pos++
+            var isFloat = false
+            if (pos < src.length && src[pos] == '.') {
+                isFloat = true
+                pos++
+                while (pos < src.length && src[pos] in '0'..'9') pos++
+            }
+            if (pos < src.length && (src[pos] == 'e' || src[pos] == 'E')) {
+                isFloat = true
+                pos++
+                if (pos < src.length && (src[pos] == '+' || src[pos] == '-')) pos++
+                while (pos < src.length && src[pos] in '0'..'9') pos++
+            }
+            val token = src.substring(start, pos)
+            return if (isFloat) {
+                token.toDoubleOrNull() ?: throw IOException("ERR_JSON: Invalid number '$token'")
+            } else {
+                token.toLongOrNull() ?: token.toDoubleOrNull() ?: throw IOException("ERR_JSON: Invalid number '$token'")
+            }
+        }
+
+        private fun parseLiteral(expected: String, result: Any?): Any? {
+            if (!src.regionMatches(pos, expected, 0, expected.length)) {
+                throw IOException("ERR_JSON: Expected '$expected' at offset $pos")
+            }
+            pos += expected.length
+            return result
+        }
+
+        private fun skipWs() {
+            while (pos < src.length) {
+                when (src[pos]) {
+                    ' ', '\t', '\n', '\r' -> pos++
+                    else -> return
+                }
+            }
+        }
     }
 }

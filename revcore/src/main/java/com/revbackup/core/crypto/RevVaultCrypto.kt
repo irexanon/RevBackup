@@ -1,5 +1,6 @@
 package com.revbackup.core.crypto
 
+import com.revbackup.core.archive.RevPosixFs
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayInputStream
@@ -392,6 +393,141 @@ object RevVaultCrypto {
     }
 
     /**
+     * Derives a 32-byte master key for a given [passphrase] and 16-byte [repoSalt] ONCE using
+     * Argon2id (or PBKDF2 when [argon2idDeriver] is null). Callers must zeroize the returned array
+     * when finished.
+     */
+    fun deriveRepoMasterKey(passphrase: String, repoSalt: ByteArray): ByteArray {
+        require(passphrase.isNotEmpty()) { "ERR_CRYPTO: Passphrase cannot be empty" }
+        require(repoSalt.size == SALT_LEN) { "ERR_CRYPTO: Repo salt must be $SALT_LEN bytes" }
+        val deriver = argon2idDeriver
+        return if (deriver != null) {
+            getOrDeriveArgon2Master(
+                passphrase = passphrase,
+                salt = repoSalt,
+                memoryKiB = DEFAULT_ARGON2_MEMORY_KIB,
+                iterations = DEFAULT_ARGON2_ITERATIONS,
+                parallelism = DEFAULT_ARGON2_PARALLELISM,
+                deriverOverride = deriver
+            )
+        } else {
+            val k = deriveKey(passphrase, repoSalt, DEFAULT_PBKDF2_ITERATIONS)
+            try {
+                k.encoded
+            } finally {
+                k.wipe()
+            }
+        }
+    }
+
+    /**
+     * Encrypts a stream using a pre-derived per-repo [masterKey] and [masterSalt] with a fresh
+     * random per-stream nonce prefix and HKDF-SHA256 subkey (RVB2 FORMAT_VERSION_4) — zero
+     * additional Argon2id invocations per chunk.
+     */
+    fun openEncryptingStreamWithMasterKey(
+        rawOut: OutputStream,
+        masterSalt: ByteArray,
+        masterKey: ByteArray,
+        role: Byte = ROLE_APP_ARCHIVE,
+        chunkSize: Int = DEFAULT_CHUNK_SIZE
+    ): EncryptingOutputStream {
+        require(masterSalt.size == SALT_LEN) { "ERR_CRYPTO: Master salt must be $SALT_LEN bytes" }
+        require(masterKey.size == 32) { "ERR_CRYPTO: Master key must be 32 bytes" }
+        require(chunkSize in MIN_CHUNK_SIZE..(4 * 1024 * 1024)) { "ERR_CRYPTO: Invalid chunk size $chunkSize" }
+        val noncePrefix = ByteArray(NONCE_PREFIX_LEN).also { secureRandom.nextBytes(it) }
+        val dataOut = DataOutputStream(BufferedOutputStream(rawOut, chunkSize))
+        val subKeyBytes = deriveHkdfSubkey(masterKey, noncePrefix, role)
+        val key = ZeroizableAesKey(subKeyBytes)
+        Arrays.fill(subKeyBytes, 0.toByte())
+        dataOut.write(MAGIC_RVB2)
+        dataOut.writeByte(FORMAT_VERSION_4.toInt())
+        dataOut.writeByte(role.toInt())
+        dataOut.writeInt(DEFAULT_ARGON2_MEMORY_KIB)
+        dataOut.writeInt((DEFAULT_ARGON2_PARALLELISM shl 16) or DEFAULT_ARGON2_ITERATIONS)
+        dataOut.writeInt(chunkSize)
+        dataOut.write(masterSalt)
+        dataOut.write(noncePrefix)
+        return ChunkedAeadOutputStream(
+            out = dataOut,
+            key = key,
+            magicBytes = MAGIC_RVB2,
+            version = FORMAT_VERSION_4,
+            role = role,
+            noncePrefix = noncePrefix,
+            chunkSize = chunkSize
+        )
+    }
+
+    /**
+     * Decrypts a stream using a pre-derived per-repo [cachedMasterKey] when the container's salt
+     * matches [cachedMasterSalt] (zero KDF cost), transparently falling back to [passphrase]
+     * derivation for legacy v2/v3 or differently-salted containers.
+     */
+    fun openDecryptingStreamWithMasterKey(
+        inputFile: File,
+        passphrase: String,
+        cachedMasterSalt: ByteArray?,
+        cachedMasterKey: ByteArray?,
+        expectedRole: Byte? = null
+    ): InputStream {
+        if (cachedMasterSalt == null || cachedMasterKey == null) {
+            return openDecryptingStream(inputFile, passphrase, expectedRole)
+        }
+        val bis = BufferedInputStream(FileInputStream(inputFile), DEFAULT_CHUNK_SIZE)
+        bis.mark(64)
+        var handedOff = false
+        try {
+            val dataIn = DataInputStream(bis)
+            val magic = ByteArray(4)
+            dataIn.readFully(magic)
+            if (magic.contentEquals(MAGIC_RVB2)) {
+                val version = dataIn.readByte()
+                if (version == FORMAT_VERSION_4) {
+                    val role = dataIn.readByte()
+                    if (expectedRole != null && role != expectedRole) {
+                        throw IllegalArgumentException("ERR_CRYPTO: Archive role mismatch (expected $expectedRole, got $role)")
+                    }
+                    val memoryKiB = dataIn.readInt()
+                    val costPacked = dataIn.readInt()
+                    val parallelism = (costPacked ushr 16) and 0xFFFF
+                    val iterations = costPacked and 0xFFFF
+                    val chunkSize = dataIn.readInt()
+                    if (memoryKiB !in 8..(512 * 1024) || parallelism !in 1..32 || iterations !in 1..64 ||
+                        chunkSize !in MIN_CHUNK_SIZE..(16 * 1024 * 1024)
+                    ) {
+                        throw IllegalArgumentException("ERR_CRYPTO: Invalid Argon2id or chunk parameters")
+                    }
+                    val salt = ByteArray(SALT_LEN).also { dataIn.readFully(it) }
+                    val noncePrefix = ByteArray(NONCE_PREFIX_LEN).also { dataIn.readFully(it) }
+                    if (salt.contentEquals(cachedMasterSalt)) {
+                        val subKeyBytes = deriveHkdfSubkey(cachedMasterKey, noncePrefix, role)
+                        val key = ZeroizableAesKey(subKeyBytes)
+                        Arrays.fill(subKeyBytes, 0.toByte())
+                        val stream = ChunkedAeadInputStream(
+                            input = dataIn,
+                            key = key,
+                            magicBytes = magic,
+                            version = version,
+                            role = role,
+                            noncePrefix = noncePrefix,
+                            maxChunkPlaintext = chunkSize
+                        )
+                        handedOff = true
+                        return stream
+                    }
+                }
+            }
+            bis.reset()
+            val fallback = openDecryptingStream(bis, passphrase, expectedRole)
+            handedOff = true
+            return fallback
+        } finally {
+            if (!handedOff) runCatching { bis.close() }
+        }
+    }
+
+    /**
      * Opens a streaming decrypting InputStream for RVB2 (v2/v3), legacy VDB2 (v2), or legacy VDB1 containers.
      * Verifies GCM authentication tags chunk-by-chunk; throws [AEADBadTagException] on wrong password or tamper.
      */
@@ -645,11 +781,7 @@ object RevVaultCrypto {
     }
 
     private fun atomicReplace(tmpFile: File, targetFile: File) {
-        if (targetFile.exists()) targetFile.delete()
-        if (!tmpFile.renameTo(targetFile)) {
-            tmpFile.copyTo(targetFile, overwrite = true)
-            tmpFile.delete()
-        }
+        RevPosixFs.atomicReplaceFile(tmpFile, targetFile, fsyncFile = true)
     }
 
     private class ChunkedAeadOutputStream(
