@@ -75,10 +75,19 @@ android {
     unitTests {
       isIncludeAndroidResources = true
       all {
+        val envDir = System.getenv("ROBOLECTRIC_DEPENDENCY_DIR")?.let(::file)
         val m2Dir = file("/home/appuser/.m2/repository/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7")
-        if (m2Dir.exists()) {
+        val offlineDir = listOfNotNull(envDir, m2Dir).firstOrNull { dir ->
+          dir.isDirectory && file("${dir.absolutePath}/android-all-instrumented-16-robolectric-13921718-i7.jar").isFile
+        }
+        if (offlineDir != null) {
           it.systemProperty("robolectric.offline", "true")
-          it.systemProperty("robolectric.dependency.dir", m2Dir.absolutePath)
+          it.systemProperty("robolectric.dependency.dir", offlineDir.absolutePath)
+        } else {
+          it.systemProperty(
+            "robolectric.dependency.repo.url",
+            "https://maven-central.storage-download.googleapis.com/maven2"
+          )
         }
       }
     }

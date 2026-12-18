@@ -48,10 +48,31 @@ jobs:
             echo "$KEYSTORE_BASE64" | base64 --decode > "${{ runner.temp }}/release.jks"
           fi
 
+      - name: Cache Robolectric SDK jars
+        uses: actions/cache@v4
+        with:
+          path: ~/.robolectric-cache
+          key: robolectric-sdk36-16-robolectric-13921718-i7
+
+      - name: Pre-fetch Robolectric SDK 36 jar
+        run: |
+          ROBO_DIR="$HOME/.robolectric-cache"
+          ROBO_JAR="$ROBO_DIR/android-all-instrumented-16-robolectric-13921718-i7.jar"
+          mkdir -p "$ROBO_DIR"
+          if [ ! -s "$ROBO_JAR" ]; then
+            TMP_JAR="${ROBO_JAR}.tmp"
+            PRIMARY="https://maven-central.storage-download.googleapis.com/maven2/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7/android-all-instrumented-16-robolectric-13921718-i7.jar"
+            FALLBACK="https://repo1.maven.org/maven2/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7/android-all-instrumented-16-robolectric-13921718-i7.jar"
+            curl -fSL --retry 5 --retry-delay 3 --retry-all-errors "$PRIMARY" -o "$TMP_JAR" \
+              || curl -fSL --retry 5 --retry-delay 3 --retry-all-errors "$FALLBACK" -o "$TMP_JAR"
+            mv "$TMP_JAR" "$ROBO_JAR"
+          fi
+
       - name: Run Unit Tests
         run: |
           chmod +x ./gradlew
-          ./gradlew :revcore:testDebugUnitTest :app:testDebugUnitTest --no-daemon --no-configuration-cache
+          ROBOLECTRIC_DEPENDENCY_DIR="$HOME/.robolectric-cache" \
+            ./gradlew :revcore:testDebugUnitTest :app:testDebugUnitTest --no-daemon --no-configuration-cache
 
       - name: Build signed Stable (Local-Only) Release APK
         env:
