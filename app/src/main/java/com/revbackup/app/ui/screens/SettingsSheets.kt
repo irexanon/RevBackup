@@ -39,9 +39,11 @@ fun AppBackupSettingsScreen(
     config: AppEngineConfig,
     presets: List<BackupPreset>,
     showSystemApps: Boolean = false,
+    showAlphabetFastScroller: Boolean = false,
     leftSwipeActions: List<AppSwipeAction> = emptyList(),
     rightSwipeActions: List<AppSwipeAction> = emptyList(),
     onSetShowSystemApps: (Boolean) -> Unit = {},
+    onSetShowAlphabetFastScroller: (Boolean) -> Unit = {},
     onOpenSwipeActions: () -> Unit = {},
     onOpenManageLabels: () -> Unit = {},
     onOpenCustomConfigs: () -> Unit = {},
@@ -133,6 +135,14 @@ fun AppBackupSettingsScreen(
                         toggleChecked = showSystemApps,
                         onToggleChange = onSetShowSystemApps,
                         modifier = Modifier.testTag("switch_show_system_apps")
+                    )
+                    ConnectedGroupItem(
+                        title = "Show alphabet fast scroller",
+                        subtitle = "Display A–Z index bar on the side of the Apps list",
+                        position = ConnectedGroupPosition.MIDDLE,
+                        toggleChecked = showAlphabetFastScroller,
+                        onToggleChange = onSetShowAlphabetFastScroller,
+                        modifier = Modifier.testTag("switch_show_alphabet_scroller")
                     )
                     ConnectedGroupItem(
                         title = "Swipe actions",

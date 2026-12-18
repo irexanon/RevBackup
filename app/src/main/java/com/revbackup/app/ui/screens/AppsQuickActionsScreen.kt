@@ -60,10 +60,12 @@ fun AppsQuickActionsScreen(
     missingBackedUpCount: Int,
     onBack: () -> Unit,
     onOpenBackupAllApps: () -> Unit,
-    onRunQuickBackup: (scope: QuickAppsActionScope, destId: String, template: BackupRequest?) -> Unit,
+    onRunQuickBackup: (scope: QuickAppsActionScope, destId: String, template: BackupRequest?) -> Unit = { _, _, _ -> },
+    onOpenQuickBackupSelection: (scope: QuickAppsActionScope, destId: String, asCloudSync: Boolean) -> Unit = { _, _, _ -> },
     onRunQuickRestore: (scope: QuickRestoreScope, fromCloud: Boolean) -> Unit,
     onDeleteMissingBackups: (fromCloud: Boolean) -> Unit,
     onOpenAppsList: () -> Unit,
+    onOpenEnableDisableApps: () -> Unit = onOpenAppsList,
     onOpenCloudSetup: () -> Unit,
     pinnedKeys: Set<String>? = null,
     onTogglePin: ((String) -> Unit)? = null
@@ -77,7 +79,6 @@ fun AppsQuickActionsScreen(
     val activePinnedKeys = pinnedKeys ?: localPinnedKeys
     var menuExpanded by remember { mutableStateOf(false) }
     var confirmDeleteMissingCloud by remember { mutableStateOf<Boolean?>(null) }
-    var pendingQuickBackup by remember { mutableStateOf<Pair<QuickAppsActionScope, String>?>(null) }
 
     fun togglePin(key: String) {
         if (onTogglePin != null) {
@@ -108,7 +109,7 @@ fun AppsQuickActionsScreen(
                         shape = CircleShape,
                         color = cs.surfaceContainerHigh,
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
                             .testTag("quick_actions_back_button")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -134,7 +135,7 @@ fun AppsQuickActionsScreen(
                         onClick = { menuExpanded = true },
                         shape = CircleShape,
                         color = cs.surfaceContainerHigh,
-                        modifier = Modifier.size(44.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
@@ -231,9 +232,9 @@ fun AppsQuickActionsScreen(
                             onTogglePin = { togglePin("backup_pending") },
                             leftLabel = "To device",
                             rightLabel = "To cloud",
-                            onLeftClick = { pendingQuickBackup = QuickAppsActionScope.PENDING to "local" },
+                            onLeftClick = { onOpenQuickBackupSelection(QuickAppsActionScope.PENDING, "local", false) },
                             onRightClick = {
-                                if (remoteDest != null) pendingQuickBackup = QuickAppsActionScope.PENDING to remoteDest.id
+                                if (remoteDest != null) onOpenQuickBackupSelection(QuickAppsActionScope.PENDING, remoteDest.id, false)
                                 else onOpenCloudSetup()
                             },
                             leftTag = "qa_backup_pending_device",
@@ -249,9 +250,9 @@ fun AppsQuickActionsScreen(
                             onTogglePin = { togglePin("backup_updated") },
                             leftLabel = "To device",
                             rightLabel = "To cloud",
-                            onLeftClick = { pendingQuickBackup = QuickAppsActionScope.UPDATED to "local" },
+                            onLeftClick = { onOpenQuickBackupSelection(QuickAppsActionScope.UPDATED, "local", false) },
                             onRightClick = {
-                                if (remoteDest != null) pendingQuickBackup = QuickAppsActionScope.UPDATED to remoteDest.id
+                                if (remoteDest != null) onOpenQuickBackupSelection(QuickAppsActionScope.UPDATED, remoteDest.id, false)
                                 else onOpenCloudSetup()
                             },
                             leftTag = "qa_backup_updated_device",
@@ -267,9 +268,9 @@ fun AppsQuickActionsScreen(
                             onTogglePin = { togglePin("redo_existing") },
                             leftLabel = "To device",
                             rightLabel = "To cloud",
-                            onLeftClick = { pendingQuickBackup = QuickAppsActionScope.REDO_EXISTING to "local" },
+                            onLeftClick = { onOpenQuickBackupSelection(QuickAppsActionScope.REDO_EXISTING, "local", false) },
                             onRightClick = {
-                                if (remoteDest != null) pendingQuickBackup = QuickAppsActionScope.REDO_EXISTING to remoteDest.id
+                                if (remoteDest != null) onOpenQuickBackupSelection(QuickAppsActionScope.REDO_EXISTING, remoteDest.id, false)
                                 else onOpenCloudSetup()
                             }
                         )
@@ -284,7 +285,7 @@ fun AppsQuickActionsScreen(
                                 highlighted = false,
                                 onTogglePin = { togglePin("sync_cloud") },
                                 onClick = {
-                                    if (remoteDest != null) pendingQuickBackup = QuickAppsActionScope.REDO_EXISTING to remoteDest.id
+                                    if (remoteDest != null) onOpenQuickBackupSelection(QuickAppsActionScope.REDO_EXISTING, remoteDest.id, true)
                                     else onOpenCloudSetup()
                                 },
                                 modifier = Modifier.testTag("qa_sync_cloud")
@@ -429,10 +430,12 @@ fun AppsQuickActionsScreen(
                         )
 
                         Surface(
-                            onClick = onOpenAppsList,
+                            onClick = onOpenEnableDisableApps,
                             shape = connectedGroupShape(ConnectedGroupPosition.BOTTOM),
                             color = cs.surfaceContainer,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("qa_enable_disable_apps")
                         ) {
                             Column(
                                 modifier = Modifier.padding(16.dp),
@@ -493,29 +496,6 @@ fun AppsQuickActionsScreen(
                 }
             }
         }
-    }
-
-    pendingQuickBackup?.let { (scope, targetDestId) ->
-        val approxCount = when (scope) {
-            QuickAppsActionScope.PENDING -> unbackedCount
-            QuickAppsActionScope.UPDATED -> updatedCount
-            QuickAppsActionScope.REDO_EXISTING -> backedUpCount
-            QuickAppsActionScope.ALL_USER -> unbackedCount + backedUpCount
-        }.coerceAtLeast(1)
-        BatchBackupOptionsSheet(
-            count = approxCount,
-            estimatedSizeBytes = 0L,
-            destinations = destinations,
-            isRooted = isRooted,
-            engineConfig = engineConfig,
-            presets = presets,
-            initialDestId = targetDestId,
-            onConfirm = { template ->
-                pendingQuickBackup = null
-                onRunQuickBackup(scope, template.destId.ifBlank { targetDestId }, template)
-            },
-            onDismiss = { pendingQuickBackup = null }
-        )
     }
 
     confirmDeleteMissingCloud?.let { isCloud ->
@@ -704,7 +684,7 @@ private fun QuickActionSplitRowCard(
                     rightContent = rightContent,
                     leftWeight = 1f,
                     rightWeight = 1f,
-                    buttonHeight = 42.dp,
+                    buttonHeight = 48.dp,
                     leftTag = leftTag,
                     rightTag = rightTag
                 )
@@ -716,8 +696,8 @@ private fun QuickActionSplitRowCard(
                     contentColor = leftContent,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(42.dp)
-                        .let { m -> if (leftTag != null) m.testTag(leftTag) else m }
+                        .height(48.dp)
+                        .let { m -> if (leftTag.isNotBlank()) m.testTag(leftTag) else m }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Text(
@@ -760,7 +740,7 @@ private fun PinToggleButton(
 }
 
 @Composable
-private fun RootHashBadge(label: String = "#") {
+internal fun RootHashBadge(label: String = "#") {
     val cs = MaterialTheme.colorScheme
     Surface(
         shape = CircleShape,

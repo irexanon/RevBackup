@@ -49,10 +49,47 @@ enum class AppFilter(val label: String) {
     EXCLUDED("Excluded")
 }
 
-enum class AppsScreenMode {
-    LOCAL_APPS,
-    BACKUP_ALL_APPS,
-    RESTORE_ALL_APPS
+enum class AppsScreenMode(
+    val headerTitle: String,
+    val isSelectionMode: Boolean,
+    val isDestructiveRedFab: Boolean = false
+) {
+    LOCAL_APPS("LOCAL APPS", isSelectionMode = false),
+    BACKUP_ALL_APPS("BACKUP ALL APPS", isSelectionMode = true),
+    BACKUP_PENDING_APPS("BACKUP PENDING APPS", isSelectionMode = true),
+    BACKUP_UPDATED_APPS("BACKUP UPDATED APPS", isSelectionMode = true),
+    REDO_EXISTING_BACKUPS("REDO EXISTING BACKUPS", isSelectionMode = true),
+    SYNC_DEVICE_TO_CLOUD("SYNC TO CLOUD", isSelectionMode = true),
+    RESTORE_ALL_APPS("RESTORE ALL APPS", isSelectionMode = true),
+    RESTORE_MISSING_APPS("RESTORE MISSING APPS", isSelectionMode = true),
+    RESTORE_NEW_VERSIONS("RESTORE NEW VERSIONS", isSelectionMode = true),
+    DELETE_LOCAL_BACKUP("DELETE LOCAL BACKUP", isSelectionMode = true, isDestructiveRedFab = true),
+    EXPORT_APPS_LIST("EXPORT APPS LIST", isSelectionMode = true),
+    SET_APP_LABELS("SET APP LABELS", isSelectionMode = true),
+    ENABLE_DISABLE_APPS("ENABLE/DISABLE APPS", isSelectionMode = true, isDestructiveRedFab = true),
+    UNINSTALL_USER_APPS("UNINSTALL USER APPS", isSelectionMode = true, isDestructiveRedFab = true);
+
+    val isBackupFamily: Boolean
+        get() = this in setOf(
+            BACKUP_ALL_APPS,
+            BACKUP_PENDING_APPS,
+            BACKUP_UPDATED_APPS,
+            REDO_EXISTING_BACKUPS,
+            SYNC_DEVICE_TO_CLOUD
+        )
+
+    val isRestoreFamily: Boolean
+        get() = this in setOf(
+            RESTORE_ALL_APPS,
+            RESTORE_MISSING_APPS,
+            RESTORE_NEW_VERSIONS
+        )
+}
+
+enum class BatchLabelUpdateMode {
+    SET,
+    ADD,
+    CLEAR
 }
 
 enum class AppSortOrder(val label: String) {
@@ -72,6 +109,8 @@ data class AppsUiState(
     val apps: List<AppEntry> = emptyList(),
     val backups: List<BackupRecord> = emptyList(),
     val selectedPackages: Set<String> = emptySet(),
+    val batchTargetDestId: String = "local",
+    val enteredFromBatchMenu: Boolean = false,
     val inspectedApp: AppEntry? = null,
     val inspectedInstallSource: InstallSourceInfo? = null,
     val inspectedPassStatus: PassphraseStatus = PassphraseStatus(),
@@ -513,10 +552,19 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
                 val updatedInspected = state.inspectedApp?.let { curr ->
                     apps.firstOrNull { it.packageName == curr.packageName } ?: curr
                 }
+                val wasLoading = state.isLoading
+                val autoSelected = if (wasLoading && state.selectedPackages.isEmpty()) {
+                    when (state.screenMode) {
+                        AppsScreenMode.BACKUP_ALL_APPS -> apps.filter { !it.isSystem && it.isInstalled && !it.excluded }.map { it.packageName }.toSet()
+                        AppsScreenMode.RESTORE_ALL_APPS -> apps.filter { it.backupCount > 0 }.map { it.packageName }.toSet()
+                        else -> state.selectedPackages
+                    }
+                } else state.selectedPackages
                 state.copy(
                     isLoading = false,
                     apps = apps,
                     backups = backups,
+                    selectedPackages = autoSelected,
                     inspectedApp = updatedInspected,
                     detectedChangedPackages = if (deepScanDataDirs) changedPkgs else (state.detectedChangedPackages + changedPkgs)
                 )
@@ -544,35 +592,194 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
     }
     fun updateSortOrder(order: AppSortOrder) = _appsState.update { it.copy(sortOrder = order) }
 
-    fun enterAppsMode(mode: AppsScreenMode, openSearch: Boolean = false) {
+    fun enterAppsMode(
+        mode: AppsScreenMode,
+        openSearch: Boolean = false,
+        fromBatchMenu: Boolean = false,
+        targetDestId: String = "local"
+    ) {
+        val defaultFilter = if (uiPreferences.value.showSystemAppsByDefault) AppFilter.ALL else AppFilter.USER
+        val tags = uiPreferences.value.appTags
         _appsState.update { st ->
             when (mode) {
                 AppsScreenMode.LOCAL_APPS -> st.copy(
                     screenMode = AppsScreenMode.LOCAL_APPS,
                     searchBarOpen = openSearch,
                     searchQuery = if (!openSearch) "" else st.searchQuery,
-                    selectedPackages = emptySet()
+                    selectedPackages = emptySet(),
+                    batchTargetDestId = "local",
+                    enteredFromBatchMenu = false
                 )
                 AppsScreenMode.BACKUP_ALL_APPS -> {
-                    val userPkgs = st.apps.filter { !it.isSystem && it.isInstalled && !it.excluded }.map { it.packageName }.toSet()
+                    val userPkgs = st.apps
+                        .filter { (defaultFilter == AppFilter.ALL || !it.isSystem) && it.isInstalled && !it.excluded }
+                        .map { it.packageName }
+                        .toSet()
                     st.copy(
-                        screenMode = AppsScreenMode.BACKUP_ALL_APPS,
-                        filter = AppFilter.USER,
+                        screenMode = mode,
+                        filter = defaultFilter,
                         searchBarOpen = false,
                         searchQuery = "",
-                        selectedPackages = userPkgs
+                        selectedPackages = userPkgs,
+                        batchTargetDestId = targetDestId,
+                        enteredFromBatchMenu = fromBatchMenu
                     )
                 }
-                AppsScreenMode.RESTORE_ALL_APPS -> {
+                AppsScreenMode.BACKUP_PENDING_APPS -> {
+                    val pkgs = st.apps
+                        .filter { !it.isSystem && it.isInstalled && !it.excluded && it.backupCount == 0 }
+                        .map { it.packageName }
+                        .toSet()
                     st.copy(
-                        screenMode = AppsScreenMode.RESTORE_ALL_APPS,
+                        screenMode = mode,
+                        filter = AppFilter.NOT_BACKED_UP,
+                        searchBarOpen = false,
+                        searchQuery = "",
+                        selectedPackages = pkgs,
+                        batchTargetDestId = targetDestId,
+                        enteredFromBatchMenu = fromBatchMenu
+                    )
+                }
+                AppsScreenMode.BACKUP_UPDATED_APPS -> {
+                    val updated = st.updatedSinceBackupPackages
+                    val pkgs = st.apps
+                        .filter { it.isInstalled && !it.excluded && updated.contains(it.packageName) }
+                        .map { it.packageName }
+                        .toSet()
+                    st.copy(
+                        screenMode = mode,
+                        filter = AppFilter.UPDATED,
+                        searchBarOpen = false,
+                        searchQuery = "",
+                        selectedPackages = pkgs,
+                        batchTargetDestId = targetDestId,
+                        enteredFromBatchMenu = fromBatchMenu
+                    )
+                }
+                AppsScreenMode.REDO_EXISTING_BACKUPS,
+                AppsScreenMode.SYNC_DEVICE_TO_CLOUD -> {
+                    val pkgs = st.apps
+                        .filter { it.isInstalled && !it.excluded && it.backupCount > 0 }
+                        .map { it.packageName }
+                        .toSet()
+                    st.copy(
+                        screenMode = mode,
                         filter = AppFilter.BACKED_UP,
                         searchBarOpen = false,
                         searchQuery = "",
-                        selectedPackages = emptySet()
+                        selectedPackages = pkgs,
+                        batchTargetDestId = targetDestId,
+                        enteredFromBatchMenu = fromBatchMenu
                     )
                 }
+                AppsScreenMode.RESTORE_ALL_APPS -> {
+                    val pkgs = st.apps.filter { it.backupCount > 0 }.map { it.packageName }.toSet()
+                    st.copy(
+                        screenMode = mode,
+                        filter = AppFilter.BACKED_UP,
+                        searchBarOpen = false,
+                        searchQuery = "",
+                        selectedPackages = pkgs,
+                        batchTargetDestId = "local",
+                        enteredFromBatchMenu = fromBatchMenu
+                    )
+                }
+                AppsScreenMode.RESTORE_MISSING_APPS -> {
+                    val pkgs = st.apps.filter { !it.isInstalled && it.backupCount > 0 }.map { it.packageName }.toSet()
+                    st.copy(
+                        screenMode = mode,
+                        filter = AppFilter.NOT_INSTALLED,
+                        searchBarOpen = false,
+                        searchQuery = "",
+                        selectedPackages = pkgs,
+                        batchTargetDestId = "local",
+                        enteredFromBatchMenu = fromBatchMenu
+                    )
+                }
+                AppsScreenMode.RESTORE_NEW_VERSIONS -> {
+                    val latestByPkg = st.backups.groupBy { it.packageName }
+                        .mapValues { (_, list) -> list.maxByOrNull { it.createdAt } }
+                    val pkgs = st.apps.filter { app ->
+                        val savedCode = latestByPkg[app.packageName]?.versionCode ?: -1L
+                        app.isInstalled && savedCode > app.versionCode
+                    }.map { it.packageName }.toSet()
+                    st.copy(
+                        screenMode = mode,
+                        filter = AppFilter.BACKED_UP,
+                        searchBarOpen = false,
+                        searchQuery = "",
+                        selectedPackages = pkgs,
+                        batchTargetDestId = "local",
+                        enteredFromBatchMenu = fromBatchMenu
+                    )
+                }
+                AppsScreenMode.DELETE_LOCAL_BACKUP -> st.copy(
+                    screenMode = mode,
+                    filter = AppFilter.BACKED_UP,
+                    searchBarOpen = false,
+                    searchQuery = "",
+                    selectedPackages = emptySet(),
+                    enteredFromBatchMenu = fromBatchMenu
+                )
+                AppsScreenMode.EXPORT_APPS_LIST -> {
+                    val activeFilter = if (fromBatchMenu) st.filter else defaultFilter
+                    val pkgs = st.copy(filter = activeFilter, searchQuery = "")
+                        .filteredAppsWithTags(tags)
+                        .map { it.packageName }
+                        .toSet()
+                    st.copy(
+                        screenMode = mode,
+                        filter = activeFilter,
+                        searchBarOpen = false,
+                        searchQuery = "",
+                        selectedPackages = pkgs,
+                        enteredFromBatchMenu = fromBatchMenu
+                    )
+                }
+                AppsScreenMode.SET_APP_LABELS,
+                AppsScreenMode.ENABLE_DISABLE_APPS -> {
+                    val activeFilter = if (fromBatchMenu) st.filter else defaultFilter
+                    st.copy(
+                        screenMode = mode,
+                        filter = activeFilter,
+                        searchBarOpen = false,
+                        searchQuery = "",
+                        selectedPackages = emptySet(),
+                        enteredFromBatchMenu = fromBatchMenu
+                    )
+                }
+                AppsScreenMode.UNINSTALL_USER_APPS -> st.copy(
+                    screenMode = mode,
+                    filter = AppFilter.USER,
+                    searchBarOpen = false,
+                    searchQuery = "",
+                    selectedPackages = emptySet(),
+                    enteredFromBatchMenu = fromBatchMenu
+                )
             }
+        }
+    }
+
+    fun startQuickSelectionWithPackage(pkg: String) {
+        _appsState.update { st ->
+            st.copy(
+                screenMode = AppsScreenMode.BACKUP_ALL_APPS,
+                selectedPackages = setOf(pkg),
+                enteredFromBatchMenu = true
+            )
+        }
+    }
+
+    fun exitBatchModeToLocalApps() {
+        val defaultFilter = if (uiPreferences.value.showSystemAppsByDefault) AppFilter.ALL else AppFilter.USER
+        _appsState.update { st ->
+            st.copy(
+                screenMode = AppsScreenMode.LOCAL_APPS,
+                filter = defaultFilter,
+                selectedPackages = emptySet(),
+                batchTargetDestId = "local",
+                enteredFromBatchMenu = false
+            )
         }
     }
 
@@ -584,24 +791,32 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun clearSelection() = _appsState.update {
-        it.copy(selectedPackages = emptySet(), screenMode = AppsScreenMode.LOCAL_APPS)
+        it.copy(
+            selectedPackages = emptySet(),
+            screenMode = AppsScreenMode.LOCAL_APPS,
+            batchTargetDestId = "local",
+            enteredFromBatchMenu = false
+        )
     }
 
     fun selectAllFiltered() {
         val tags = uiPreferences.value.appTags
         _appsState.update { st ->
-            st.copy(selectedPackages = st.filteredAppsWithTags(tags).map { it.packageName }.toSet())
+            val visiblePkgs = st.filteredAppsWithTags(tags).map { it.packageName }.toSet()
+            st.copy(selectedPackages = st.selectedPackages + visiblePkgs)
+        }
+    }
+
+    fun deselectAllFiltered() {
+        val tags = uiPreferences.value.appTags
+        _appsState.update { st ->
+            val visiblePkgs = st.filteredAppsWithTags(tags).map { it.packageName }.toSet()
+            st.copy(selectedPackages = st.selectedPackages - visiblePkgs)
         }
     }
 
     fun selectUnbackedUpApps() {
-        _appsState.update { st ->
-            val unbacked = st.apps
-                .filter { !it.isSystem && it.isInstalled && !it.excluded && it.backupCount == 0 }
-                .map { it.packageName }
-                .toSet()
-            st.copy(filter = AppFilter.NOT_BACKED_UP, selectedPackages = unbacked)
-        }
+        enterAppsMode(AppsScreenMode.BACKUP_PENDING_APPS, fromBatchMenu = true)
     }
 
     fun startQuickBackupUserApps(onlyMissing: Boolean = false) {
@@ -692,29 +907,30 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         _showOpProgressOverlay.value = true
     }
 
+    fun prepareQuickBackupApps(
+        scope: QuickAppsActionScope,
+        destId: String = "local",
+        asCloudSync: Boolean = false
+    ): Int {
+        val mode = when {
+            asCloudSync -> AppsScreenMode.SYNC_DEVICE_TO_CLOUD
+            scope == QuickAppsActionScope.ALL_USER -> AppsScreenMode.BACKUP_ALL_APPS
+            scope == QuickAppsActionScope.PENDING -> AppsScreenMode.BACKUP_PENDING_APPS
+            scope == QuickAppsActionScope.UPDATED -> AppsScreenMode.BACKUP_UPDATED_APPS
+            else -> AppsScreenMode.REDO_EXISTING_BACKUPS
+        }
+        enterAppsMode(mode = mode, fromBatchMenu = false, targetDestId = destId)
+        return _appsState.value.selectedPackages.size
+    }
+
     fun prepareQuickRestoreApps(scope: QuickRestoreScope): Int {
-        val st = _appsState.value
-        val latestByPkg = st.backups.groupBy { it.packageName }.mapValues { (_, list) -> list.maxByOrNull { it.createdAt } }
-        val targetPkgs = when (scope) {
-            QuickRestoreScope.ALL_BACKED_UP -> latestByPkg.keys
-            QuickRestoreScope.MISSING -> st.apps.filter { !it.isInstalled && it.backupCount > 0 }.map { it.packageName }.toSet()
-            QuickRestoreScope.NEW_VERSIONS -> st.apps.filter { app ->
-                val savedCode = latestByPkg[app.packageName]?.versionCode ?: -1L
-                app.isInstalled && savedCode > app.versionCode
-            }.map { it.packageName }.toSet()
+        val mode = when (scope) {
+            QuickRestoreScope.ALL_BACKED_UP -> AppsScreenMode.RESTORE_ALL_APPS
+            QuickRestoreScope.MISSING -> AppsScreenMode.RESTORE_MISSING_APPS
+            QuickRestoreScope.NEW_VERSIONS -> AppsScreenMode.RESTORE_NEW_VERSIONS
         }
-        if (targetPkgs.isEmpty()) return 0
-        val targetFilter = if (scope == QuickRestoreScope.MISSING) AppFilter.NOT_INSTALLED else AppFilter.BACKED_UP
-        _appsState.update {
-            it.copy(
-                screenMode = AppsScreenMode.RESTORE_ALL_APPS,
-                filter = targetFilter,
-                searchBarOpen = false,
-                searchQuery = "",
-                selectedPackages = targetPkgs
-            )
-        }
-        return targetPkgs.size
+        enterAppsMode(mode = mode, fromBatchMenu = false)
+        return _appsState.value.selectedPackages.size
     }
 
     fun deleteMissingAppBackups() {
@@ -853,6 +1069,32 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         }
         clearSelection()
         _showOpProgressOverlay.value = true
+    }
+
+    fun startSwiftBatchRestore(selectedParts: Set<BackupItemType>) {
+        val cfg = _automateState.value.config
+        val rooted = overview.value.isRooted
+        val expanded = buildSet {
+            addAll(selectedParts)
+            if (rooted && selectedParts.contains(BackupItemType.DATA)) {
+                add(BackupItemType.DATA_DE)
+                if (!cfg.runtimePermissionsRestoreMode.equals("none", ignoreCase = true)) {
+                    add(BackupItemType.PERMISSIONS)
+                }
+            }
+        }
+        startBatchRestoreForSelected(
+            passphrase = "",
+            spoofInstaller = cfg.forcePlayStoreInstaller || cfg.spoofInstallerDefault,
+            includeSsaid = false,
+            ssaidPackages = emptyList(),
+            includeNetpolicy = rooted && cfg.restoreSpecialDataDefault,
+            dataOnly = !expanded.contains(BackupItemType.APK) && expanded.any { it != BackupItemType.APK },
+            customItems = expanded,
+            allowDowngrade = cfg.allowBatchApkDowngrades,
+            inPlaceDowngrade = rooted && cfg.inPlaceApkDowngrades,
+            includeMagiskDenyList = rooted && cfg.includeMagiskDenyList
+        )
     }
 
     fun toggleExcludeApp(pkg: String) {
@@ -2469,6 +2711,12 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun setShowAlphabetFastScroller(enabled: Boolean) {
+        safeLaunch {
+            prefsRepo.setShowAlphabetFastScroller(enabled)
+        }
+    }
+
     fun saveCustomLabel(label: CustomAppLabel, previousName: String? = null) {
         safeLaunch {
             prefsRepo.upsertCustomLabel(label, previousName)
@@ -2907,35 +3155,221 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun deleteSelectedAppBackups() {
+    fun deleteSelectedAppBackups(keepLatest: Boolean = false) {
         val selectedPkgs = _appsState.value.selectedPackages
         if (selectedPkgs.isEmpty()) return
         safeLaunch {
-            val targets = _appsState.value.backups.filter { it.packageName in selectedPkgs && !it.pinned && !it.locked }
+            val byPkg = _appsState.value.backups
+                .filter { it.packageName in selectedPkgs }
+                .groupBy { it.packageName }
+            val targets = byPkg.values.flatMap { list ->
+                val sorted = list.sortedByDescending { it.createdAt }
+                val candidates = if (keepLatest) sorted.drop(1) else sorted
+                candidates.filter { !it.pinned && !it.locked }
+            }
+            if (targets.isEmpty()) {
+                val msg = if (keepLatest) {
+                    "No older backups to delete (latest backups kept for ${selectedPkgs.size} app(s))"
+                } else {
+                    "No unlocked backups found for selected app(s)"
+                }
+                clearSelection()
+                engine.emitMessage(msg)
+                return@safeLaunch
+            }
             var deleted = 0
             targets.forEach { rec ->
                 if (engine.vault.deleteBackup(rec.ref).getOrDefault(false)) deleted++
             }
             clearSelection()
             refreshApps()
-            engine.emitMessage("Deleted $deleted backup(s) for ${selectedPkgs.size} selected app(s)")
+            engine.emitMessage(
+                if (keepLatest) "Deleted $deleted older backup(s) across ${selectedPkgs.size} app(s) (kept latest)"
+                else "Deleted $deleted backup(s) for ${selectedPkgs.size} app(s)"
+            )
+        }
+    }
+
+    fun batchUpdateSelectedAppLabels(mode: BatchLabelUpdateMode, labels: List<String>) {
+        val selectedPkgs = _appsState.value.selectedPackages
+        if (selectedPkgs.isEmpty()) return
+        val cleaned = labels.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        safeLaunch {
+            val curr = uiPreferences.value.appTags.toMutableMap()
+            when (mode) {
+                BatchLabelUpdateMode.SET -> {
+                    selectedPkgs.forEach { pkg ->
+                        if (cleaned.isEmpty()) curr.remove(pkg) else curr[pkg] = cleaned
+                    }
+                }
+                BatchLabelUpdateMode.ADD -> {
+                    selectedPkgs.forEach { pkg ->
+                        val existing = curr[pkg].orEmpty()
+                        val merged = (existing + cleaned).distinctBy { it.lowercase() }
+                        if (merged.isNotEmpty()) curr[pkg] = merged
+                    }
+                }
+                BatchLabelUpdateMode.CLEAR -> {
+                    selectedPkgs.forEach { pkg -> curr.remove(pkg) }
+                }
+            }
+            prefsRepo.saveAppTags(curr)
+            val count = selectedPkgs.size
+            clearSelection()
+            val msg = when (mode) {
+                BatchLabelUpdateMode.CLEAR -> "Cleared labels from $count app(s)"
+                BatchLabelUpdateMode.SET -> "Set labels on $count app(s)"
+                BatchLabelUpdateMode.ADD -> "Added labels to $count app(s)"
+            }
+            engine.emitMessage(msg)
+        }
+    }
+
+    fun batchSetSelectedAppsEnabled(enable: Boolean) {
+        val selectedPkgs = _appsState.value.selectedPackages
+        if (selectedPkgs.isEmpty()) return
+        if (!overview.value.isRooted) {
+            engine.emitMessage("Root access is required to batch enable or disable apps")
+            return
+        }
+        val userId = _appsState.value.selectedUserId
+        safeLaunch {
+            val safePkgs = selectedPkgs
+                .map { it.replace(Regex("[^A-Za-z0-9._]"), "") }
+                .filter { it.isNotBlank() }
+            val subCmd = safePkgs.joinToString(" ; ") { pkg ->
+                if (enable) "pm enable --user $userId $pkg" else "pm disable-user --user $userId $pkg"
+            }
+            val res = withContext(Dispatchers.IO) {
+                com.revbackup.core.privilege.RootShell.execRoot(subCmd, timeoutSec = 45)
+            }
+            clearSelection()
+            refreshApps()
+            if (res.ok) {
+                engine.emitMessage("${if (enable) "Enabled" else "Disabled"} ${safePkgs.size} app(s)")
+            } else {
+                engine.emitMessage(res.stderr.ifBlank { "Some apps could not be ${if (enable) "enabled" else "disabled"}" })
+            }
+        }
+    }
+
+    fun batchUninstallSelectedApps() {
+        val selectedPkgs = _appsState.value.selectedPackages
+        if (selectedPkgs.isEmpty()) return
+        val selfPkg = getApplication<Application>().packageName
+        val targets = _appsState.value.apps.filter {
+            it.packageName in selectedPkgs && it.isInstalled && !it.isSystem && it.packageName != selfPkg
+        }
+        if (targets.isEmpty()) {
+            engine.emitMessage("Select at least one installed user app to uninstall")
+            return
+        }
+        if (overview.value.isRooted) {
+            val userId = _appsState.value.selectedUserId
+            safeLaunch {
+                val safePkgs = targets
+                    .map { it.packageName.replace(Regex("[^A-Za-z0-9._]"), "") }
+                    .filter { it.isNotBlank() }
+                val cmd = safePkgs.joinToString(" ; ") { pkg -> "pm uninstall --user $userId $pkg" }
+                val res = withContext(Dispatchers.IO) {
+                    com.revbackup.core.privilege.RootShell.execRoot(cmd, timeoutSec = 60)
+                }
+                clearSelection()
+                refreshApps()
+                if (res.ok) {
+                    engine.emitMessage("Uninstalled ${safePkgs.size} user app(s)")
+                } else {
+                    engine.emitMessage(res.stderr.ifBlank { "Completed uninstall with warnings" })
+                }
+            }
+        } else {
+            val ctx = getApplication<Application>().applicationContext
+            targets.forEach { app ->
+                runCatching {
+                    val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:${app.packageName}"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    ctx.startActivity(intent)
+                }
+            }
+            clearSelection()
+        }
+    }
+
+    fun exportSelectedAppsList(format: String = "txt") {
+        val selectedPkgs = _appsState.value.selectedPackages
+        val apps = _appsState.value.apps
+            .filter { it.packageName in selectedPkgs }
+            .sortedBy { it.label.lowercase() }
+        if (apps.isEmpty()) {
+            engine.emitMessage("Select at least one app to export")
+            return
+        }
+        val tagsMap = uiPreferences.value.appTags
+        safeLaunch {
+            val ext = format.lowercase().let { if (it in setOf("csv", "json", "txt")) it else "txt" }
+            val outFile = withContext(Dispatchers.IO) {
+                val file = File(
+                    getApplication<Application>().cacheDir,
+                    "revbackup-apps-list-${System.currentTimeMillis()}.$ext"
+                )
+                val body = when (ext) {
+                    "json" -> {
+                        val arr = org.json.JSONArray()
+                        apps.forEach { app ->
+                            arr.put(
+                                org.json.JSONObject()
+                                    .put("label", app.label)
+                                    .put("packageName", app.packageName)
+                                    .put("versionName", app.versionName)
+                                    .put("versionCode", app.versionCode)
+                                    .put("installed", app.isInstalled)
+                                    .put("system", app.isSystem)
+                                    .put("backedUp", app.backupCount > 0)
+                                    .put("labels", org.json.JSONArray(tagsMap[app.packageName].orEmpty()))
+                            )
+                        }
+                        arr.toString(2)
+                    }
+                    "csv" -> buildString {
+                        appendLine("App Name,Package Name,Version,Version Code,Installed,Backed Up,Labels")
+                        apps.forEach { app ->
+                            val lbls = tagsMap[app.packageName].orEmpty().joinToString(";")
+                            fun esc(s: String) = "\"${s.replace("\"", "\"\"")}\""
+                            appendLine(
+                                listOf(
+                                    esc(app.label),
+                                    esc(app.packageName),
+                                    esc(app.versionName),
+                                    app.versionCode.toString(),
+                                    app.isInstalled.toString(),
+                                    (app.backupCount > 0).toString(),
+                                    esc(lbls)
+                                ).joinToString(",")
+                            )
+                        }
+                    }
+                    else -> buildString {
+                        appendLine("RevBackup Apps List (${apps.size} apps)")
+                        appendLine("========================================")
+                        apps.forEachIndexed { i, app ->
+                            val lbls = tagsMap[app.packageName].orEmpty()
+                            val tagSuffix = if (lbls.isNotEmpty()) " [${lbls.joinToString(", ")}]" else ""
+                            appendLine("${i + 1}. ${app.label} (${app.packageName}) v${app.versionName}$tagSuffix")
+                        }
+                    }
+                }
+                file.writeText(body)
+                file
+            }
+            clearSelection()
+            _shareableBackupFile.value = outFile
+            engine.emitMessage("Exported ${apps.size} app(s) as .${ext.uppercase()}")
         }
     }
 
     fun batchApplyTagsToSelected(tagsRaw: String) {
-        val selectedPkgs = _appsState.value.selectedPackages
-        if (selectedPkgs.isEmpty()) return
         val parsed = tagsRaw.split(",").map { it.trim() }.filter { it.isNotBlank() }.distinct()
-        safeLaunch {
-            val curr = uiPreferences.value.appTags.toMutableMap()
-            selectedPkgs.forEach { pkg ->
-                val merged = ((curr[pkg].orEmpty()) + parsed).distinct()
-                if (merged.isNotEmpty()) curr[pkg] = merged
-            }
-            prefsRepo.saveAppTags(curr)
-            clearSelection()
-            engine.emitMessage("Tagged ${selectedPkgs.size} app(s) with ${parsed.joinToString(", ") { "#$it" }}")
-        }
+        batchUpdateSelectedAppLabels(BatchLabelUpdateMode.ADD, parsed)
     }
 
     fun batchToggleExcludeSelected() {

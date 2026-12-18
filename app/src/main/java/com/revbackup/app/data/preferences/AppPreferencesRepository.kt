@@ -61,6 +61,7 @@ data class UiPreferences(
     val onboardingCompleted: Boolean = false,
     val preferredAccessMode: String = "auto", // "auto" | "local" | "root" | "shizuku"
     val showSystemAppsByDefault: Boolean = false,
+    val showAlphabetFastScroller: Boolean = false,
     val customSafTreeUri: String = "",
     val susfsHintDismissed: Boolean = false,
     val backupPresets: List<BackupPreset> = defaultBackupPresets(),
@@ -124,6 +125,7 @@ class AppPreferencesRepository(private val context: Context) {
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
         val PREFERRED_ACCESS_MODE = stringPreferencesKey("preferred_access_mode")
         val SHOW_SYSTEM_APPS = booleanPreferencesKey("show_system_apps")
+        val SHOW_ALPHABET_FAST_SCROLLER = booleanPreferencesKey("show_alphabet_fast_scroller")
         val SAF_TREE_URI = stringPreferencesKey("saf_tree_uri")
         val SUSFS_HINT_DISMISSED = booleanPreferencesKey("susfs_hint_dismissed")
         val BACKUP_PRESETS_JSON = stringPreferencesKey("backup_presets_json")
@@ -176,6 +178,7 @@ class AppPreferencesRepository(private val context: Context) {
             onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
             preferredAccessMode = normalizeAccessMode(prefs[Keys.PREFERRED_ACCESS_MODE]),
             showSystemAppsByDefault = prefs[Keys.SHOW_SYSTEM_APPS] ?: false,
+            showAlphabetFastScroller = prefs[Keys.SHOW_ALPHABET_FAST_SCROLLER] ?: false,
             customSafTreeUri = prefs[Keys.SAF_TREE_URI] ?: "",
             susfsHintDismissed = prefs[Keys.SUSFS_HINT_DISMISSED] ?: false,
             backupPresets = presets,
@@ -315,6 +318,10 @@ class AppPreferencesRepository(private val context: Context) {
 
     suspend fun setShowSystemAppsByDefault(enabled: Boolean) {
         context.revBackupDataStore.edit { it[Keys.SHOW_SYSTEM_APPS] = enabled }
+    }
+
+    suspend fun setShowAlphabetFastScroller(enabled: Boolean) {
+        context.revBackupDataStore.edit { it[Keys.SHOW_ALPHABET_FAST_SCROLLER] = enabled }
     }
 
     suspend fun saveCustomLabels(labels: List<CustomAppLabel>) {

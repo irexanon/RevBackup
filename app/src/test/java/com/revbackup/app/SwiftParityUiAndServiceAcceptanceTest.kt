@@ -145,7 +145,46 @@ class SwiftParityUiAndServiceAcceptanceTest {
         assertTrue(defaultPrefs.messagesEncrypt)
         assertTrue(defaultPrefs.callLogsEncrypt)
         assertTrue(defaultPrefs.foldersEncrypt)
+        assertEquals(false, defaultPrefs.showAlphabetFastScroller)
         assertEquals(listOf(com.revbackup.app.data.preferences.AppSwipeAction.NONE), defaultPrefs.leftSwipeActions)
         assertEquals(listOf(com.revbackup.app.data.preferences.AppSwipeAction.NONE), defaultPrefs.rightSwipeActions)
+    }
+
+    @Test
+    fun c9_alphabetFastScrollerDefaultsToOffAndSwiftBatchModesMatchParity() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val repo = AppPreferencesRepository(ctx)
+        assertEquals(false, com.revbackup.app.data.preferences.UiPreferences().showAlphabetFastScroller)
+
+        repo.setShowAlphabetFastScroller(true)
+        assertEquals(true, repo.preferencesFlow.first().showAlphabetFastScroller)
+        repo.setShowAlphabetFastScroller(false)
+        assertEquals(false, repo.preferencesFlow.first().showAlphabetFastScroller)
+
+        val localMode = com.revbackup.app.ui.viewmodel.AppsScreenMode.LOCAL_APPS
+        assertEquals(false, localMode.isSelectionMode)
+        assertEquals(false, localMode.isDestructiveRedFab)
+
+        val backupMode = com.revbackup.app.ui.viewmodel.AppsScreenMode.BACKUP_ALL_APPS
+        assertTrue(backupMode.isSelectionMode)
+        assertTrue(backupMode.isBackupFamily)
+        assertEquals(false, backupMode.isDestructiveRedFab)
+
+        val restoreMode = com.revbackup.app.ui.viewmodel.AppsScreenMode.RESTORE_ALL_APPS
+        assertTrue(restoreMode.isSelectionMode)
+        assertTrue(restoreMode.isRestoreFamily)
+        assertEquals(false, restoreMode.isDestructiveRedFab)
+
+        val deleteMode = com.revbackup.app.ui.viewmodel.AppsScreenMode.DELETE_LOCAL_BACKUP
+        assertTrue(deleteMode.isSelectionMode)
+        assertTrue(deleteMode.isDestructiveRedFab)
+
+        val enableDisableMode = com.revbackup.app.ui.viewmodel.AppsScreenMode.ENABLE_DISABLE_APPS
+        assertTrue(enableDisableMode.isSelectionMode)
+        assertTrue(enableDisableMode.isDestructiveRedFab)
+
+        val uninstallMode = com.revbackup.app.ui.viewmodel.AppsScreenMode.UNINSTALL_USER_APPS
+        assertTrue(uninstallMode.isSelectionMode)
+        assertTrue(uninstallMode.isDestructiveRedFab)
     }
 }

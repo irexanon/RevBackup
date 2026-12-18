@@ -518,6 +518,7 @@ private fun RevBackupAppShell(
             val mime = when (file.extension.lowercase()) {
                 "apk" -> "application/vnd.android.package-archive"
                 "json" -> "application/json"
+                "csv" -> "text/csv"
                 "txt" -> "text/plain"
                 else -> "application/zip"
             }
@@ -852,7 +853,25 @@ private fun RevBackupAppShell(
                                         }
                                     )
                                 )
-                            }
+                            },
+                            showAlphabetFastScroller = uiPrefs.showAlphabetFastScroller,
+                            hasCloudConnected = cloudState.destinations.any { it.id != "local" } || cloudState.telegram.loggedIn,
+                            onOpenCloudSetup = {
+                                clearSubs()
+                                currentTab = 1
+                            },
+                            onEnterBatchMode = { mode ->
+                                vm.enterAppsMode(mode, fromBatchMenu = true)
+                            },
+                            onQuickSelectPackage = vm::startQuickSelectionWithPackage,
+                            onExitBatchModeToLocal = vm::exitBatchModeToLocalApps,
+                            onDeselectAll = vm::deselectAllFiltered,
+                            onStartSwiftBatchRestore = vm::startSwiftBatchRestore,
+                            onBatchDeleteLocalBackups = vm::deleteSelectedAppBackups,
+                            onBatchUpdateAppLabels = vm::batchUpdateSelectedAppLabels,
+                            onBatchSetAppsEnabled = vm::batchSetSelectedAppsEnabled,
+                            onBatchUninstallApps = vm::batchUninstallSelectedApps,
+                            onExportAppsList = vm::exportSelectedAppsList
                         )
                         ActiveSubScreen.APPS_QUICK_ACTIONS -> AppsQuickActionsScreen(
                             isRooted = overview.isRooted,
@@ -868,6 +887,21 @@ private fun RevBackupAppShell(
                             onOpenBackupAllApps = { handleHomeDestination(HomeDestination.BACKUP_ALL_APPS) },
                             onRunQuickBackup = { scope, destId, template ->
                                 vm.startQuickAppActionBackup(scope, destId, template)
+                            },
+                            onOpenQuickBackupSelection = { scope, destId, asCloudSync ->
+                                val count = vm.prepareQuickBackupApps(scope, destId, asCloudSync)
+                                if (count == 0) {
+                                    val msg = when {
+                                        asCloudSync -> "No local app backups found to sync to cloud."
+                                        scope == QuickAppsActionScope.PENDING -> "All user apps already have backups on this device."
+                                        scope == QuickAppsActionScope.UPDATED -> "No apps have newer installed versions since their last backup."
+                                        scope == QuickAppsActionScope.REDO_EXISTING -> "No existing app backups found to redo."
+                                        else -> "No matching apps found."
+                                    }
+                                    vm.emitMessage(msg)
+                                } else {
+                                    navigate(ActiveSubScreen.APPS)
+                                }
                             },
                             onRunQuickRestore = { scope, fromCloud ->
                                 if (fromCloud && RevFeatureFlags.isCloudEnabled) {
@@ -890,6 +924,10 @@ private fun RevBackupAppShell(
                                 }
                             },
                             onOpenAppsList = { handleHomeDestination(HomeDestination.APPS) },
+                            onOpenEnableDisableApps = {
+                                vm.enterAppsMode(AppsScreenMode.ENABLE_DISABLE_APPS, fromBatchMenu = false)
+                                navigate(ActiveSubScreen.APPS)
+                            },
                             onOpenCloudSetup = {
                                 clearSubs()
                                 currentTab = 1
@@ -1091,9 +1129,11 @@ private fun RevBackupAppShell(
                             config = automateState.config,
                             presets = uiPrefs.backupPresets,
                             showSystemApps = uiPrefs.showSystemAppsByDefault,
+                            showAlphabetFastScroller = uiPrefs.showAlphabetFastScroller,
                             leftSwipeActions = uiPrefs.leftSwipeActions,
                             rightSwipeActions = uiPrefs.rightSwipeActions,
                             onSetShowSystemApps = vm::setShowSystemAppsByDefault,
+                            onSetShowAlphabetFastScroller = vm::setShowAlphabetFastScroller,
                             onOpenSwipeActions = { navigate(ActiveSubScreen.SWIPE_ACTIONS) },
                             onOpenManageLabels = { navigate(ActiveSubScreen.MANAGE_APP_LABELS) },
                             onOpenCustomConfigs = { navigate(ActiveSubScreen.APP_LABEL_CONFIGS) },
