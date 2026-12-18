@@ -37,15 +37,15 @@ enum class AppThemeStyle(
 ) {
     REVWIND(
         displayName = "RevBackup",
-        subtitle = "Swift olive & emerald",
-        previewPrimaryDark = OrigSwiftGreen,
-        previewSecondaryDark = OrigSwiftCloud,
-        previewTertiaryDark = OrigSwiftWallpaper,
-        previewSurfaceDark = OrigSwiftCard,
-        previewPrimaryLight = OrigSwiftLightPrimary,
-        previewSecondaryLight = Color(0xFF0277BD),
-        previewTertiaryLight = Color(0xFFD97706),
-        previewSurfaceLight = OrigSwiftLightCard
+        subtitle = "Obsidian & azure",
+        previewPrimaryDark = RevDarkPrimary,
+        previewSecondaryDark = RevDarkSecondary,
+        previewTertiaryDark = RevDarkTertiary,
+        previewSurfaceDark = RevDarkSurfaceContainer,
+        previewPrimaryLight = RevLightPrimary,
+        previewSecondaryLight = RevLightSecondary,
+        previewTertiaryLight = RevLightTertiary,
+        previewSurfaceLight = RevLightSurfaceContainer
     ),
     CRIMSON(
         displayName = "Crimson",
@@ -85,8 +85,77 @@ enum class AppThemeStyle(
     );
 
     val usesSwiftDesign: Boolean
-        get() = this == SWIFT || this == REVWIND
+        get() = this == SWIFT
 }
+
+// --- 1. Revwind / RevBackup Default (Obsidian, Sky Azure & Teal) ---
+private val RevwindDarkColorScheme = darkColorScheme(
+    primary = RevDarkPrimary,
+    onPrimary = RevDarkOnPrimary,
+    primaryContainer = RevDarkPrimaryContainer,
+    onPrimaryContainer = RevDarkOnPrimaryContainer,
+    secondary = RevDarkSecondary,
+    onSecondary = RevDarkOnSecondary,
+    secondaryContainer = RevDarkSecondaryContainer,
+    onSecondaryContainer = RevDarkOnSecondaryContainer,
+    tertiary = RevDarkTertiary,
+    onTertiary = RevDarkOnTertiary,
+    tertiaryContainer = RevDarkTertiaryContainer,
+    onTertiaryContainer = RevDarkOnTertiaryContainer,
+    background = RevDarkBackground,
+    onBackground = RevDarkOnSurface,
+    surface = RevDarkSurface,
+    onSurface = RevDarkOnSurface,
+    surfaceDim = RevDarkSurfaceDim,
+    surfaceBright = RevDarkSurfaceBright,
+    surfaceVariant = RevDarkSurfaceVariant,
+    onSurfaceVariant = RevDarkOnSurfaceVariant,
+    surfaceContainerLowest = RevDarkSurfaceLowest,
+    surfaceContainerLow = RevDarkSurfaceLow,
+    surfaceContainer = RevDarkSurfaceContainer,
+    surfaceContainerHigh = RevDarkSurfaceHigh,
+    surfaceContainerHighest = RevDarkSurfaceHighest,
+    outline = RevDarkOutline,
+    outlineVariant = RevDarkOutlineVariant,
+    error = RevDarkError,
+    onError = RevDarkOnError,
+    errorContainer = RevDarkErrorContainer,
+    onErrorContainer = RevDarkOnErrorContainer
+)
+
+private val RevwindLightColorScheme = lightColorScheme(
+    primary = RevLightPrimary,
+    onPrimary = RevLightOnPrimary,
+    primaryContainer = RevLightPrimaryContainer,
+    onPrimaryContainer = RevLightOnPrimaryContainer,
+    secondary = RevLightSecondary,
+    onSecondary = RevLightOnSecondary,
+    secondaryContainer = RevLightSecondaryContainer,
+    onSecondaryContainer = RevLightOnSecondaryContainer,
+    tertiary = RevLightTertiary,
+    onTertiary = RevLightOnTertiary,
+    tertiaryContainer = RevLightTertiaryContainer,
+    onTertiaryContainer = RevLightOnTertiaryContainer,
+    background = RevLightBackground,
+    onBackground = RevLightOnSurface,
+    surface = RevLightSurface,
+    onSurface = RevLightOnSurface,
+    surfaceDim = RevLightSurfaceDim,
+    surfaceBright = RevLightSurfaceBright,
+    surfaceVariant = RevLightSurfaceVariant,
+    onSurfaceVariant = RevLightOnSurfaceVariant,
+    surfaceContainerLowest = RevLightSurfaceLowest,
+    surfaceContainerLow = RevLightSurfaceLow,
+    surfaceContainer = RevLightSurfaceContainer,
+    surfaceContainerHigh = RevLightSurfaceHigh,
+    surfaceContainerHighest = RevLightSurfaceHighest,
+    outline = RevLightOutline,
+    outlineVariant = RevLightOutlineVariant,
+    error = SwiftLightError,
+    onError = Color.White,
+    errorContainer = SwiftLightErrorContainer,
+    onErrorContainer = SwiftLightOnErrorContainer
+)
 
 // --- 2. Crimson (Coral Crimson lead on Obsidian) ---
 private val CrimsonDarkColorScheme = darkColorScheme(
@@ -157,7 +226,7 @@ private val CrimsonLightColorScheme = lightColorScheme(
     onErrorContainer = SwiftLightOnErrorContainer
 )
 
-// --- 3. Swift / RevBackup Default (100% Matched Swift Backup Olive-Charcoal + Emerald Green) ---
+// --- 3. Swift (100% Matched Swift Backup Olive-Charcoal + Emerald Green) ---
 private val SwiftOrigDarkColorScheme = darkColorScheme(
     primary = OrigSwiftGreen,
     onPrimary = OrigSwiftOnGreen,
@@ -296,7 +365,73 @@ private fun extendedColorsFor(
     useDark: Boolean,
     amoledBlack: Boolean = false
 ): VaultExtendedColors = when (style) {
-    AppThemeStyle.REVWIND, AppThemeStyle.SWIFT -> if (useDark) {
+    AppThemeStyle.REVWIND -> if (useDark) {
+        VaultExtendedColors(
+            verified = RevDarkSuccess,
+            onVerified = RevDarkOnSuccess,
+            verifiedContainer = RevDarkSuccessContainer,
+            onVerifiedContainer = RevDarkOnSuccessContainer,
+            warning = RevDarkWarning,
+            warningContainer = RevDarkWarningContainer,
+            onWarningContainer = RevDarkOnWarningContainer,
+            danger = RevDarkError,
+            onDanger = RevDarkOnError,
+            dangerContainer = RevDarkErrorContainer,
+            onDangerContainer = RevDarkOnErrorContainer,
+            cloudAccent = RevDarkSecondary,
+            cloudContainer = RevDarkSecondaryContainer,
+            onCloudContainer = RevDarkOnSecondaryContainer,
+            rootAccent = RevDarkWarning,
+            cardSelected = RevDarkPrimaryContainer,
+            actionPillContainer = RevDarkPrimaryContainer,
+            progressTrack = RevDarkOutlineVariant,
+            scallopAccent = RevDarkSuccess,
+            cardBorder = RevDarkOutlineVariant,
+            subtleDivider = RevDarkOutlineVariant,
+            tintApps = RevDarkPrimary,
+            tintMessages = RevDarkSuccess,
+            tintContacts = RevDarkTertiary,
+            tintPaths = RevDarkWarning,
+            tintWallpaper = RevDarkSecondary,
+            tintWifi = RevDarkSecondary,
+            tintCloud = RevDarkSecondary,
+            tintAdb = RevDarkWarning
+        )
+    } else {
+        VaultExtendedColors(
+            verified = SwiftLightSuccess,
+            onVerified = Color.White,
+            verifiedContainer = SwiftLightSuccessContainer,
+            onVerifiedContainer = SwiftLightOnSuccessContainer,
+            warning = SwiftLightWarning,
+            warningContainer = SwiftLightWarningContainer,
+            onWarningContainer = SwiftLightOnWarningContainer,
+            danger = SwiftLightError,
+            onDanger = Color.White,
+            dangerContainer = SwiftLightErrorContainer,
+            onDangerContainer = SwiftLightOnErrorContainer,
+            cloudAccent = RevLightSecondary,
+            cloudContainer = RevLightSecondaryContainer,
+            onCloudContainer = RevLightOnSecondaryContainer,
+            rootAccent = SwiftLightWarning,
+            cardSelected = RevLightPrimaryContainer,
+            actionPillContainer = RevLightPrimaryContainer,
+            progressTrack = RevLightOutlineVariant,
+            scallopAccent = SwiftLightSuccess,
+            cardBorder = RevLightOutlineVariant,
+            subtleDivider = RevLightOutlineVariant,
+            tintApps = RevLightPrimary,
+            tintMessages = SwiftLightSuccess,
+            tintContacts = Color(0xFFEA580C),
+            tintPaths = Color(0xFFDC2626),
+            tintWallpaper = Color(0xFFD97706),
+            tintWifi = Color(0xFF7C3AED),
+            tintCloud = Color(0xFF0284C7),
+            tintAdb = Color(0xFF0D9488)
+        )
+    }
+
+    AppThemeStyle.SWIFT -> if (useDark) {
         val pillContainer = if (amoledBlack) OrigSwiftActionPillAmoled else OrigSwiftActionPillDark
         val dividerColor = if (amoledBlack) OrigSwiftAmoledDivider else OrigSwiftDivider
         VaultExtendedColors(
@@ -499,13 +634,14 @@ private fun extendedColorsFor(
 }
 
 private fun colorSchemeFor(style: AppThemeStyle, useDark: Boolean): ColorScheme = when (style) {
-    AppThemeStyle.REVWIND, AppThemeStyle.SWIFT -> if (useDark) SwiftOrigDarkColorScheme else SwiftOrigLightColorScheme
+    AppThemeStyle.REVWIND -> if (useDark) RevwindDarkColorScheme else RevwindLightColorScheme
     AppThemeStyle.CRIMSON -> if (useDark) CrimsonDarkColorScheme else CrimsonLightColorScheme
+    AppThemeStyle.SWIFT -> if (useDark) SwiftOrigDarkColorScheme else SwiftOrigLightColorScheme
     AppThemeStyle.NOIR -> if (useDark) NoirDarkColorScheme else NoirLightColorScheme
 }
 
 /** Material 3 shape scale. */
-val LocalThemeStyle = staticCompositionLocalOf { AppThemeStyle.SWIFT }
+val LocalThemeStyle = staticCompositionLocalOf { AppThemeStyle.REVWIND }
 val LocalDynamicColor = staticCompositionLocalOf { false }
 
 val RevShapes = Shapes(
@@ -513,13 +649,13 @@ val RevShapes = Shapes(
     small = RoundedCornerShape(8.dp),
     medium = RoundedCornerShape(12.dp),
     large = RoundedCornerShape(16.dp),
-    extraLarge = RoundedCornerShape(20.dp)
+    extraLarge = RoundedCornerShape(24.dp)
 )
 
 @Composable
 fun RevBackupTheme(
     themePreference: ThemePreference = ThemePreference.DARK,
-    themeStyle: AppThemeStyle = AppThemeStyle.SWIFT,
+    themeStyle: AppThemeStyle = AppThemeStyle.REVWIND,
     dynamicColor: Boolean = false,
     amoledBlack: Boolean = false,
     reduceMotion: Boolean = false,
@@ -541,27 +677,41 @@ fun RevBackupTheme(
         else -> colorSchemeFor(themeStyle, useDark)
     }
 
+    val isSwiftPalette = themeStyle.usesSwiftDesign && !dynamicColor
     val colorScheme = if (useDark && amoledBlack) {
-        baseScheme.copy(
-            background = Color.Black,
-            surface = Color.Black,
-            surfaceDim = Color.Black,
-            surfaceContainerLowest = Color(0xFF0A0A0A),
-            surfaceContainerLow = Color(0xFF0E0E0E),
-            surfaceContainer = Color(0xFF121212),
-            surfaceContainerHigh = Color(0xFF1A1A1A),
-            surfaceContainerHighest = Color(0xFF222222),
-            surfaceVariant = Color(0xFF1A1A1A),
-            outlineVariant = if (themeStyle.usesSwiftDesign && !dynamicColor) OrigSwiftAmoledDivider else Color(0xFF242424),
-            primaryContainer = if (themeStyle.usesSwiftDesign && !dynamicColor) OrigSwiftActionPillAmoled else baseScheme.primaryContainer
-        )
+        if (isSwiftPalette) {
+            baseScheme.copy(
+                background = Color.Black,
+                surface = Color.Black,
+                surfaceDim = Color.Black,
+                surfaceContainerLowest = Color(0xFF0A0A0A),
+                surfaceContainerLow = Color(0xFF0E0E0E),
+                surfaceContainer = Color(0xFF121212),
+                surfaceContainerHigh = Color(0xFF1A1A1A),
+                surfaceContainerHighest = Color(0xFF222222),
+                surfaceVariant = Color(0xFF1A1A1A),
+                outlineVariant = OrigSwiftAmoledDivider,
+                primaryContainer = OrigSwiftActionPillAmoled
+            )
+        } else {
+            baseScheme.copy(
+                background = Color.Black,
+                surface = Color.Black,
+                surfaceDim = Color.Black,
+                surfaceContainerLowest = Color.Black,
+                surfaceContainerLow = Color(0xFF0A0C10),
+                surfaceContainer = Color(0xFF101319),
+                surfaceContainerHigh = Color(0xFF161A22),
+                surfaceContainerHighest = Color(0xFF1E232E)
+            )
+        }
     } else {
         baseScheme
     }
 
     val extendedColors = extendedColorsFor(themeStyle, useDark, useDark && amoledBlack)
-
     val motionBudget = if (reduceMotion) MotionBudget.Paused else MotionBudget.Full
+    val useSwiftTypo = themeStyle.usesSwiftDesign && !dynamicColor
 
     CompositionLocalProvider(
         LocalVaultColors provides extendedColors,
@@ -572,7 +722,7 @@ fun RevBackupTheme(
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = SwiftTypography,
+            typography = if (useSwiftTypo) SwiftTypography else Typography,
             shapes = RevShapes,
             content = content
         )

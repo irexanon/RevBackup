@@ -338,8 +338,8 @@ fun FullWidthBottomNavBar(
                         Text(
                             text = tab.label,
                             style = MaterialTheme.typography.labelMedium.copy(
-                                fontSize = 13.5.sp,
-                                lineHeight = 16.sp,
+                                fontSize = 12.5.sp,
+                                lineHeight = 15.sp,
                                 letterSpacing = 0.05.sp,
                                 fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
                                 platformStyle = PlatformTextStyle(includeFontPadding = false)
@@ -810,9 +810,12 @@ fun SectionHeader(
             Column {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = FontWeight.SemiBold
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = 12.sp,
+                        letterSpacing = 0.4.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 if (!subtitle.isNullOrBlank()) {
                     Text(

@@ -237,7 +237,7 @@ fun HomeScreen(
 
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             Text(
                                 text = buildAnnotatedString {
@@ -255,31 +255,31 @@ fun HomeScreen(
                                     ) { append("BACKUP") }
                                 },
                                 style = MaterialTheme.typography.titleLarge.copy(
-                                    fontSize = 18.5.sp,
-                                    lineHeight = 21.sp,
-                                    letterSpacing = 0.5.sp,
+                                    fontSize = 17.sp,
+                                    lineHeight = 20.sp,
+                                    letterSpacing = 0.35.sp,
                                     platformStyle = PlatformTextStyle(includeFontPadding = false)
                                 ),
                                 maxLines = 1
                             )
                             Surface(
-                                shape = RoundedCornerShape(4.dp),
+                                shape = RoundedCornerShape(3.5.dp),
                                 color = cs.primary,
-                                modifier = Modifier.height(16.dp)
+                                modifier = Modifier.height(15.dp)
                             ) {
                                 Box(
                                     contentAlignment = Alignment.Center,
-                                    modifier = Modifier.padding(horizontal = 8.dp)
+                                    modifier = Modifier.padding(horizontal = 6.dp)
                                 ) {
                                     Text(
                                         text = badgeLabel,
                                         color = cs.onPrimary,
                                         style = TextStyle(
                                             fontFamily = MaterialTheme.typography.labelSmall.fontFamily,
-                                            fontSize = 9.5.sp,
-                                            lineHeight = 10.sp,
+                                            fontSize = 8.5.sp,
+                                            lineHeight = 9.5.sp,
                                             fontWeight = FontWeight.Bold,
-                                            letterSpacing = 1.6.sp,
+                                            letterSpacing = 1.9.sp,
                                             platformStyle = PlatformTextStyle(includeFontPadding = false)
                                         ),
                                         maxLines = 1
@@ -562,9 +562,9 @@ fun HomeScreen(
                         Text(
                             text = "OVERVIEW",
                             style = MaterialTheme.typography.labelMedium.copy(
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Normal,
-                                letterSpacing = 1.1.sp
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                letterSpacing = 0.72.sp
                             ),
                             color = cs.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 8.dp)
@@ -597,9 +597,9 @@ fun HomeScreen(
                                             Text(
                                                 text = "INTERNAL STORAGE",
                                                 style = MaterialTheme.typography.labelMedium.copy(
-                                                    fontSize = 12.5.sp,
-                                                    fontWeight = FontWeight.Normal,
-                                                    letterSpacing = 0.9.sp
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    letterSpacing = 0.72.sp
                                                 ),
                                                 color = cs.onSurfaceVariant
                                             )
@@ -608,7 +608,7 @@ fun HomeScreen(
                                                     withStyle(
                                                         SpanStyle(
                                                             fontWeight = FontWeight.Medium,
-                                                            fontSize = 26.sp,
+                                                            fontSize = 22.sp,
                                                             color = cs.primary
                                                         )
                                                     ) {
@@ -618,14 +618,14 @@ fun HomeScreen(
                                                     withStyle(
                                                         SpanStyle(
                                                             fontWeight = FontWeight.Normal,
-                                                            fontSize = 16.sp,
+                                                            fontSize = 14.sp,
                                                             color = cs.onSurfaceVariant
                                                         )
                                                     ) {
                                                         append("free of ${RevFormatters.formatBytes(storageStats.second)}")
                                                     }
                                                 },
-                                                style = MaterialTheme.typography.bodyLarge.tabular(),
+                                                style = MaterialTheme.typography.bodyMedium.tabular(),
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
@@ -722,17 +722,17 @@ fun HomeScreen(
                                         Text(
                                             text = "ROOT STATUS",
                                             style = MaterialTheme.typography.labelMedium.copy(
-                                                fontSize = 12.5.sp,
-                                                fontWeight = FontWeight.Normal,
-                                                letterSpacing = 0.9.sp
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                letterSpacing = 0.72.sp
                                             ),
                                             color = cs.onSurfaceVariant
                                         )
                                         Text(
                                             text = rootStatusTitle,
                                             style = MaterialTheme.typography.titleMedium.copy(
-                                                fontSize = 17.sp,
-                                                fontWeight = FontWeight.Normal
+                                                fontSize = 16.sp,
+                                                fontWeight = FontWeight.Medium
                                             ),
                                             color = statusAccent
                                         )
@@ -810,16 +810,16 @@ fun HomeScreen(
                                                         Row(
                                                             modifier = Modifier.padding(
                                                                 start = 6.dp,
-                                                                end = 16.dp,
-                                                                top = 6.dp,
-                                                                bottom = 6.dp
+                                                                end = 15.dp,
+                                                                top = 5.dp,
+                                                                bottom = 5.dp
                                                             ),
                                                             verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                            horizontalArrangement = Arrangement.spacedBy(9.dp)
                                                         ) {
                                                             Box(
                                                                 modifier = Modifier
-                                                                    .size(32.dp)
+                                                                    .size(30.dp)
                                                                     .clip(CircleShape)
                                                                     .background(tile.tint.copy(alpha = 0.28f)),
                                                                 contentAlignment = Alignment.Center
@@ -828,14 +828,14 @@ fun HomeScreen(
                                                                     imageVector = tile.icon,
                                                                     contentDescription = null,
                                                                     tint = tile.tint,
-                                                                    modifier = Modifier.size(18.dp)
+                                                                    modifier = Modifier.size(16.dp)
                                                                 )
                                                             }
                                                             Text(
                                                                 text = tile.title,
                                                                 style = MaterialTheme.typography.labelLarge.copy(
-                                                                    fontSize = 15.5.sp,
-                                                                    fontWeight = FontWeight.Normal
+                                                                    fontSize = 14.sp,
+                                                                    fontWeight = FontWeight.Medium
                                                                 ),
                                                                 color = cs.onSurface,
                                                                 maxLines = 1,
@@ -863,8 +863,9 @@ fun HomeScreen(
                         Text(
                             text = "OVERVIEW",
                             style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 1.3.sp
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                letterSpacing = 0.72.sp
                             ),
                             color = cs.primary,
                             modifier = Modifier.padding(horizontal = 4.dp)
@@ -892,8 +893,9 @@ fun HomeScreen(
                                             Text(
                                                 text = "INTERNAL STORAGE",
                                                 style = MaterialTheme.typography.labelMedium.copy(
+                                                    fontSize = 12.sp,
                                                     fontWeight = FontWeight.Medium,
-                                                    letterSpacing = 0.8.sp
+                                                    letterSpacing = 0.72.sp
                                                 ),
                                                 color = cs.onSecondaryContainer
                                             )
@@ -924,7 +926,7 @@ fun HomeScreen(
                                                         SpanStyle(
                                                             fontFamily = MonoFontFamily,
                                                             fontWeight = FontWeight.Bold,
-                                                            fontSize = 22.sp,
+                                                            fontSize = 20.sp,
                                                             color = cs.onSurface
                                                         )
                                                     ) {
@@ -940,7 +942,7 @@ fun HomeScreen(
                                                         append("free of ${RevFormatters.formatBytes(storageStats.second)}")
                                                     }
                                                 },
-                                                style = MaterialTheme.typography.bodyLarge.tabular(),
+                                                style = MaterialTheme.typography.bodyMedium.tabular(),
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f)
@@ -1147,14 +1149,14 @@ fun HomeScreen(
                             imageVector = Icons.Rounded.Android,
                             contentDescription = null,
                             tint = if (isSwiftTheme) cs.onSurfaceVariant else vault.tintApps,
-                            modifier = Modifier.size(17.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                         Text(
                             text = "APPS QUICK ACTIONS",
                             style = MaterialTheme.typography.labelMedium.copy(
-                                fontSize = if (isSwiftTheme) 13.5.sp else 13.sp,
-                                fontWeight = if (isSwiftTheme) FontWeight.Normal else FontWeight.SemiBold,
-                                letterSpacing = 1.1.sp
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                letterSpacing = 0.72.sp
                             ),
                             color = cs.onSurfaceVariant
                         )
@@ -1415,8 +1417,8 @@ fun HomeScreen(
                                 Text(
                                     text = "More quick actions",
                                     style = MaterialTheme.typography.titleMedium.copy(
-                                        fontSize = 17.sp,
-                                        fontWeight = FontWeight.Normal
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Medium
                                     ),
                                     color = cs.primary
                                 )
@@ -1779,7 +1781,7 @@ private fun SwiftActionPillPair(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(40.dp)
+                        .height(38.dp)
                         .clip(CircleShape)
                         .background(pillBg)
                 ) {
@@ -1787,7 +1789,7 @@ private fun SwiftActionPillPair(
                         text = "From device",
                         color = pillFg,
                         style = MaterialTheme.typography.labelLarge.copy(
-                            fontSize = 15.5.sp,
+                            fontSize = 14.5.sp,
                             fontWeight = FontWeight.Medium
                         ),
                         maxLines = 1
@@ -1816,7 +1818,7 @@ private fun SwiftActionPillPair(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(40.dp)
+                        .height(38.dp)
                         .clip(CircleShape)
                         .background(pillBg)
                 ) {
@@ -1824,7 +1826,7 @@ private fun SwiftActionPillPair(
                         text = "From cloud",
                         color = pillFg,
                         style = MaterialTheme.typography.labelLarge.copy(
-                            fontSize = 15.5.sp,
+                            fontSize = 14.5.sp,
                             fontWeight = FontWeight.Medium
                         ),
                         maxLines = 1
@@ -1855,7 +1857,7 @@ private fun SwiftActionPillPair(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(40.dp)
+                    .height(38.dp)
                     .clip(CircleShape)
                     .background(pillBg)
             ) {
@@ -1863,7 +1865,7 @@ private fun SwiftActionPillPair(
                     text = "From device",
                     color = pillFg,
                     style = MaterialTheme.typography.labelLarge.copy(
-                        fontSize = 15.5.sp,
+                        fontSize = 14.5.sp,
                         fontWeight = FontWeight.Medium
                     ),
                     maxLines = 1
@@ -1899,14 +1901,14 @@ private fun HomeQuickCategorySection(
                 imageVector = sectionIcon,
                 contentDescription = null,
                 tint = accentTint,
-                modifier = Modifier.size(17.dp)
+                modifier = Modifier.size(16.dp)
             )
             Text(
                 text = sectionTitle,
                 style = MaterialTheme.typography.labelMedium.copy(
-                    fontSize = if (swiftStyle) 13.5.sp else 13.sp,
-                    fontWeight = if (swiftStyle) FontWeight.Normal else FontWeight.SemiBold,
-                    letterSpacing = 1.1.sp
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 0.72.sp
                 ),
                 color = cs.onSurfaceVariant
             )

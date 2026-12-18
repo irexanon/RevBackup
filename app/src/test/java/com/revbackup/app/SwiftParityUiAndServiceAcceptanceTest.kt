@@ -118,4 +118,27 @@ class SwiftParityUiAndServiceAcceptanceTest {
         activityController.recreate()
         activityController.pause().stop().destroy()
     }
+
+    @Test
+    fun c8_defaultThemeAndSwiftTypographyScaleArePreserved() = runBlocking {
+        val defaultPrefs = com.revbackup.app.data.preferences.UiPreferences()
+        assertEquals(com.revbackup.app.ui.theme.AppThemeStyle.REVWIND, defaultPrefs.themeStyle)
+        assertTrue(!com.revbackup.app.ui.theme.AppThemeStyle.REVWIND.usesSwiftDesign)
+        assertTrue(com.revbackup.app.ui.theme.AppThemeStyle.SWIFT.usesSwiftDesign)
+        assertTrue(
+            com.revbackup.app.ui.theme.AppThemeStyle.REVWIND.previewPrimaryDark !=
+                com.revbackup.app.ui.theme.AppThemeStyle.SWIFT.previewPrimaryDark
+        )
+
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val repo = AppPreferencesRepository(ctx)
+        repo.setThemeStyle(com.revbackup.app.ui.theme.AppThemeStyle.SWIFT)
+        assertEquals(com.revbackup.app.ui.theme.AppThemeStyle.SWIFT, repo.preferencesFlow.first().themeStyle)
+        repo.setThemeStyle(com.revbackup.app.ui.theme.AppThemeStyle.REVWIND)
+        assertEquals(com.revbackup.app.ui.theme.AppThemeStyle.REVWIND, repo.preferencesFlow.first().themeStyle)
+
+        assertEquals(12f, com.revbackup.app.ui.theme.SwiftTypography.labelMedium.fontSize.value, 0.01f)
+        assertEquals(16f, com.revbackup.app.ui.theme.SwiftTypography.titleMedium.fontSize.value, 0.01f)
+        assertEquals(14f, com.revbackup.app.ui.theme.SwiftTypography.bodyMedium.fontSize.value, 0.01f)
+    }
 }
