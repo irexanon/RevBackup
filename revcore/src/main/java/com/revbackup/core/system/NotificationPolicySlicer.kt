@@ -114,4 +114,47 @@ object NotificationPolicySlicer {
 
         return mergedCandidate.takeIf { isWellFormedPolicyDocument(it) }
     }
+
+    /**
+     * Ported from Swift Backup's `NotificationPolicyProxy.soundForBackup`:
+     * strips app-private `content://` channel sound URIs (keeping only `media` and `settings`
+     * authorities) so restored notification channels never reference unreadable or cross-ROM
+     * content URIs.
+     */
+    fun sanitizeNotificationSounds(xml: String): String {
+        if (xml.isBlank() || !xml.contains("sound=\"content://")) return xml
+        val soundAttrRegex = Regex("""\bsound="(content://([^/"\s]+)[^"]*)"""")
+        return soundAttrRegex.replace(xml) { m ->
+            val authority = m.groupValues[2]
+            if (authority == "media" || authority == "settings") {
+                m.value
+            } else {
+                """sound="content://settings/system/notification_sound""""
+            }
+        }
+    }
+
+    /**
+     * Wraps a single `<package ...>...</package>` slice into a full `<notification-policy version="1">`
+     * payload ready for live `INotificationManager.applyRestore(xmlBytes, userId)`.
+     * Also accepts an already-wrapped `<notification-policy>` document.
+     */
+    fun wrapAsNotificationPolicyPayload(
+        packageBlockXml: String,
+        packageName: String,
+        targetUid: Int = -1
+    ): String? {
+        val trimmed = packageBlockXml.trim()
+        if (trimmed.isEmpty() || !RevSecurityGuards.isValidPackageName(packageName)) return null
+        val sanitized = sanitizeNotificationSounds(trimmed)
+        if (sanitized.contains("<notification-policy")) {
+            val extracted = extractPackageBlock(sanitized, packageName) ?: return null
+            val normalized = rewritePackageUid(extracted, targetUid)
+            if (!isWellFormedPackageBlock(normalized, packageName)) return null
+            return """<?xml version="1.0" encoding="utf-8"?><notification-policy version="1"><ranking>$normalized</ranking></notification-policy>"""
+        }
+        val normalized = rewritePackageUid(sanitized, targetUid)
+        if (!isWellFormedPackageBlock(normalized, packageName)) return null
+        return """<?xml version="1.0" encoding="utf-8"?><notification-policy version="1"><ranking>$normalized</ranking></notification-policy>"""
+    }
 }

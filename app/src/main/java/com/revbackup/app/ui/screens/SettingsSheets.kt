@@ -197,10 +197,12 @@ fun AppBackupSettingsScreen(
                         title = "Encrypt app data backups",
                         subtitle = encryptionSummary,
                         position = ConnectedGroupPosition.TOP,
+                        enabled = false,
+                        showChevron = false,
                         trailing = {
                             RevBackupSwitch(checked = true, onCheckedChange = null, enabled = false)
                         },
-                        onClick = onOpenEncryption,
+                        onClick = null,
                         modifier = Modifier.testTag("apps_settings_encrypt")
                     )
                     ConnectedGroupItem(
@@ -1105,10 +1107,12 @@ fun MessagesBackupSettingsScreen(
                     title = "Encrypt backups",
                     subtitle = encSubtitle,
                     position = ConnectedGroupPosition.MIDDLE,
+                    enabled = false,
+                    showChevron = false,
                     trailing = {
                         RevBackupSwitch(checked = true, onCheckedChange = null, enabled = false)
                     },
-                    onClick = onOpenEncryption
+                    onClick = null
                 )
             }
             item {
@@ -1197,10 +1201,12 @@ fun CallLogsBackupSettingsScreen(
                     title = "Encrypt backups",
                     subtitle = encSubtitle,
                     position = ConnectedGroupPosition.MIDDLE,
+                    enabled = false,
+                    showChevron = false,
                     trailing = {
                         RevBackupSwitch(checked = true, onCheckedChange = null, enabled = false)
                     },
-                    onClick = onOpenEncryption
+                    onClick = null
                 )
             }
             item {
@@ -1328,10 +1334,12 @@ fun FolderBackupSettingsScreen(
                     title = "Encrypt backups",
                     subtitle = encSubtitle,
                     position = ConnectedGroupPosition.TOP,
+                    enabled = false,
+                    showChevron = false,
                     trailing = {
                         RevBackupSwitch(checked = true, onCheckedChange = null, enabled = false)
                     },
-                    onClick = onOpenEncryption
+                    onClick = null
                 )
             }
             item {

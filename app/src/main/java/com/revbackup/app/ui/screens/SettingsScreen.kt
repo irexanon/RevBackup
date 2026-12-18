@@ -615,6 +615,7 @@ fun SettingsScreen(
     if (showColorThemeSheet) {
         ModalBottomSheet(
             onDismissRequest = { showColorThemeSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
         ) {
             Column(

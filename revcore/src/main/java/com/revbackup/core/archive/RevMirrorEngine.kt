@@ -191,12 +191,14 @@ object RevMirrorEngine {
 
         var deleted = 0
         if (deleteExtraneous && walkErrors == 0 && mirrorDir.exists()) {
+            val isPrivateAppTarget = RevPosixFs.isPrivateAppDataRoot(mirrorDir)
             fun pruneMirror(dir: File, relBase: String) {
                 val children = dir.listFiles() ?: return
                 for (child in children) {
                     if (relBase.isEmpty() && child.name in PROTECTED_VAULT_FILES) continue
+                    if (relBase.isEmpty() && isPrivateAppTarget && (child.name == "lib" || child.name == "code_cache")) continue
                     val relPath = if (relBase.isEmpty()) child.name else "$relBase/${child.name}"
-                    val st = RevPosixFs.stat(child)
+                    val st = RevPosixFs.fastStat(child)
                     if (st.kind == RevPosixFs.PosixFileKind.DIRECTORY) {
                         pruneMirror(child, relPath)
                         if (relPath !in liveRelativePaths && (child.listFiles()?.isEmpty() == true)) {

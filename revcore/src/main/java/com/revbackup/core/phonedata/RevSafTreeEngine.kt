@@ -239,35 +239,52 @@ class RevSafTreeEngine(
             var restored = 0
             val srcName = mf.folderMeta?.sourcePath?.ifBlank { mf.title } ?: mf.title
             onProgress(50, "restoring", srcName)
-            ZipInputStream(BufferedInputStream(rawStream)).use { zis ->
-                var entry = zis.nextEntry
-                while (entry != null) {
-                    val safeRel = SecurityValidators.sanitizeArchiveEntry(entry.name)
-                    if (!entry.isDirectory && safeRel != null) {
-                        val parts = safeRel.split('/').filter { it.isNotBlank() }
-                        if (parts.isNotEmpty()) {
-                            val fileName = parts.last()
-                            var parentDocId = rootDocId
-                            for (dirName in parts.dropLast(1)) {
-                                parentDocId = findOrCreateSafChildDir(treeUri, parentDocId, dirName) ?: parentDocId
+            try {
+                rawStream.use { decOrRaw ->
+                    val nonClosing = object : java.io.FilterInputStream(decOrRaw) {
+                        override fun close() { /* Keep outer stream open so final AEAD GCM tag is verified */ }
+                    }
+                    ZipInputStream(BufferedInputStream(nonClosing)).use { zis ->
+                        var entry = zis.nextEntry
+                        while (entry != null) {
+                            val safeRel = SecurityValidators.sanitizeArchiveEntry(entry.name)
+                            if (!entry.isDirectory && safeRel != null) {
+                                val parts = safeRel.split('/').filter { it.isNotBlank() }
+                                if (parts.isNotEmpty()) {
+                                    val fileName = parts.last()
+                                    var parentDocId = rootDocId
+                                    for (dirName in parts.dropLast(1)) {
+                                        parentDocId = findOrCreateSafChildDir(treeUri, parentDocId, dirName) ?: parentDocId
+                                    }
+                                    val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
+                                    val existingFileUri = findSafChildUri(treeUri, parentDocId, fileName)
+                                    val targetFileUri = existingFileUri ?: DocumentsContract.createDocument(
+                                        resolver,
+                                        parentUri,
+                                        "application/octet-stream",
+                                        fileName
+                                    )
+                                    if (targetFileUri != null) {
+                                        resolver.openOutputStream(targetFileUri, "wt")?.use { zis.copyTo(it) }
+                                        restored++
+                                    }
+                                }
                             }
-                            val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
-                            val existingFileUri = findSafChildUri(treeUri, parentDocId, fileName)
-                            val targetFileUri = existingFileUri ?: DocumentsContract.createDocument(
-                                resolver,
-                                parentUri,
-                                "application/octet-stream",
-                                fileName
-                            )
-                            if (targetFileUri != null) {
-                                resolver.openOutputStream(targetFileUri, "wt")?.use { zis.copyTo(it) }
-                                restored++
-                            }
+                            zis.closeEntry()
+                            entry = zis.nextEntry
                         }
                     }
-                    zis.closeEntry()
-                    entry = zis.nextEntry
+                    if (encrypted) {
+                        val drainBuf = ByteArray(16 * 1024)
+                        while (decOrRaw.read(drainBuf) >= 0) { /* verify final AEAD GCM tag */ }
+                    }
                 }
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                if (encrypted && RevPasswordKeyring.isWrongPasswordError(e)) {
+                    error("ERR_WRONG_PASSWORD: Wrong password or corrupted encrypted folder archive")
+                }
+                throw e
             }
             onProgress(100, "restored", "$restored files")
             engine.appendAudit("path-restore", srcName, "ok", "Restored $restored SAF file(s)", "ERR_NONE")

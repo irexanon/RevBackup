@@ -305,8 +305,8 @@ internal class RevSystemCoordinator(
 
     override suspend fun checkModuleUpdate(): RevResult<ModuleUpdateInfo> = RevResult.Ok(
         ModuleUpdateInfo(
-            currentVersion = "RevCore 2.7.16",
-            latestVersion = "RevCore 2.7.16",
+            currentVersion = "RevCore 2.7.17",
+            latestVersion = "RevCore 2.7.17",
             updateAvailable = false,
             notes = "Self-contained RevCore engine bundled directly inside RevBackup — no external root module needed."
         )

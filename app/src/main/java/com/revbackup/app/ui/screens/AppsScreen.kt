@@ -49,6 +49,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.revbackup.app.RevFeatureFlags
 import com.revbackup.app.data.preferences.AppSwipeAction
 import com.revbackup.app.data.preferences.CustomAppLabel
@@ -61,6 +62,8 @@ import com.revbackup.app.ui.viewmodel.AppSortOrder
 import com.revbackup.app.ui.viewmodel.AppsScreenMode
 import com.revbackup.app.ui.viewmodel.AppsUiState
 import com.revbackup.app.ui.viewmodel.BatchLabelUpdateMode
+import com.revbackup.app.ui.viewmodel.FavoritesFilter
+import com.revbackup.app.ui.viewmodel.LabelsFilter
 import com.revbackup.core.model.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -85,6 +88,19 @@ fun AppsScreen(
     onFilterChange: (AppFilter) -> Unit,
     onSortChange: (AppSortOrder) -> Unit,
     onUserSelect: (Int) -> Unit,
+    onApplySortAndFilters: (
+        filter: AppFilter,
+        sortOrder: AppSortOrder,
+        sortAscending: Boolean,
+        favoritesFilter: FavoritesFilter,
+        labelsFilter: LabelsFilter,
+        selectedLabels: Set<String>,
+        selectedUserId: Int
+    ) -> Unit = { filter, sort, _, _, _, _, userId ->
+        onFilterChange(filter)
+        onSortChange(sort)
+        onUserSelect(userId)
+    },
     onRefresh: () -> Unit,
     onToggleSelect: (String) -> Unit,
     onSelectAll: () -> Unit,
@@ -144,8 +160,8 @@ fun AppsScreen(
     var showExportListSheet by remember { mutableStateOf(false) }
 
     var overflowExpanded by remember { mutableStateOf(false) }
-    var sortMenuExpanded by remember { mutableStateOf(false) }
     var showFilterSheet by remember { mutableStateOf(false) }
+    var actionMenuApp by remember { mutableStateOf<AppEntry?>(null) }
     var showModeMenu by remember { mutableStateOf(false) }
     var editingTagsForApp by remember { mutableStateOf<AppEntry?>(null) }
     var pendingSwipeChoice by remember { mutableStateOf<Pair<AppEntry, List<AppSwipeAction>>?>(null) }
@@ -243,14 +259,29 @@ fun AppsScreen(
 
     val inSelectionMode = state.screenMode.isSelectionMode
     val isDestructiveMode = state.screenMode.isDestructiveRedFab
-    val filtered = remember(state.apps, state.backups, state.filter, state.searchQuery, state.sortOrder, appTags) {
+    val filtered = remember(
+        state.apps,
+        state.backups,
+        state.filter,
+        state.searchQuery,
+        state.sortOrder,
+        state.sortAscending,
+        state.favoritesFilter,
+        state.labelsFilter,
+        state.selectedFilterLabels,
+        appTags
+    ) {
         state.filteredAppsWithTags(appTags)
     }
     val shownSelectedCount = remember(filtered, state.selectedPackages) {
         filtered.count { it.packageName in state.selectedPackages }
     }
     val allVisibleSelected = filtered.isNotEmpty() && shownSelectedCount == filtered.size
-    val hasActiveNonDefaultFilter = state.filter != AppFilter.USER || users.size > 1
+    val hasActiveNonDefaultFilter = state.filter != AppFilter.USER ||
+        state.sortOrder != AppSortOrder.NAME ||
+        !state.sortAscending ||
+        state.favoritesFilter != FavoritesFilter.ALL ||
+        state.labelsFilter != LabelsFilter.ALL
     val encryptedPackages = remember(state.backups) {
         state.backups.filter { it.encrypted }.map { it.packageName }.toSet()
     }
@@ -341,7 +372,12 @@ fun AppsScreen(
                                 ) {
                                     Text(
                                         text = headerTitle,
-                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        style = MaterialTheme.typography.titleLarge.copy(
+                                            fontSize = 17.sp,
+                                            lineHeight = 20.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = 0.2.sp
+                                        ),
                                         color = cs.onSurface,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -375,7 +411,10 @@ fun AppsScreen(
                                 }
                                 Text(
                                     text = headerSub,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontSize = 13.5.sp,
+                                        lineHeight = 16.sp
+                                    ),
                                     color = subColor,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -406,42 +445,13 @@ fun AppsScreen(
 
                             CircularIconButton(
                                 icon = Icons.Rounded.FilterList,
-                                contentDescription = "Filter apps",
+                                contentDescription = "Sort and filter apps",
                                 onClick = { showFilterSheet = true },
                                 containerColor = if (hasActiveNonDefaultFilter) cs.primary.copy(alpha = 0.16f) else Color.Transparent,
                                 contentColor = if (hasActiveNonDefaultFilter) cs.primary else cs.onSurface,
                                 size = 38.dp,
                                 modifier = Modifier.testTag("apps_filter_sheet_button")
                             )
-
-                            Box {
-                                CircularIconButton(
-                                    icon = Icons.AutoMirrored.Rounded.Sort,
-                                    contentDescription = "Sort apps",
-                                    onClick = { sortMenuExpanded = true },
-                                    containerColor = if (state.sortOrder != AppSortOrder.NAME) cs.primary.copy(alpha = 0.16f) else Color.Transparent,
-                                    contentColor = if (state.sortOrder != AppSortOrder.NAME) cs.primary else cs.onSurface,
-                                    size = 38.dp,
-                                    modifier = Modifier.testTag("apps_sort_menu_button")
-                                )
-                                DropdownMenu(
-                                    expanded = sortMenuExpanded,
-                                    onDismissRequest = { sortMenuExpanded = false }
-                                ) {
-                                    AppSortOrder.entries.forEach { order ->
-                                        DropdownMenuItem(
-                                            text = { Text(order.label) },
-                                            leadingIcon = if (state.sortOrder == order) {
-                                                { Icon(Icons.Rounded.Check, contentDescription = null) }
-                                            } else null,
-                                            onClick = {
-                                                sortMenuExpanded = false
-                                                onSortChange(order)
-                                            }
-                                        )
-                                    }
-                                }
-                            }
 
                             if (inSelectionMode) {
                                 Checkbox(
@@ -782,7 +792,7 @@ fun AppsScreen(
                                                             if (inSelectionMode) {
                                                                 onToggleSelect(app.packageName)
                                                             } else {
-                                                                onQuickSelectPackage(app.packageName)
+                                                                actionMenuApp = app
                                                             }
                                                         }
                                                     )
@@ -791,7 +801,12 @@ fun AppsScreen(
                                                 Row(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
-                                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                                        .padding(
+                                                            start = 16.dp,
+                                                            end = if (inSelectionMode) 16.dp else 4.dp,
+                                                            top = 13.dp,
+                                                            bottom = 13.dp
+                                                        ),
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                                 ) {
@@ -948,6 +963,20 @@ fun AppsScreen(
                                                                 modifier = Modifier.size(24.dp)
                                                             )
                                                         }
+                                                    } else {
+                                                        IconButton(
+                                                            onClick = { actionMenuApp = app },
+                                                            modifier = Modifier
+                                                                .minimumInteractiveComponentSize()
+                                                                .testTag("app_row_menu_${app.packageName}")
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.MoreVert,
+                                                                contentDescription = "App actions for ${app.label}",
+                                                                tint = cs.onSurfaceVariant,
+                                                                modifier = Modifier.size(20.dp)
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1048,158 +1077,34 @@ fun AppsScreen(
         }
     }
 
-    // Filter Bottom Sheet (Centralized clean filters + label picker + user profile picker)
+    // Swift 1:1 Combined Sort + Filter Bottom Sheet
     if (showFilterSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showFilterSheet = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Filter apps",
-                        style = MaterialTheme.typography.titleLarge
-                    )
-                    TextButton(
-                        onClick = {
-                            onFilterChange(AppFilter.USER)
-                            onSearchChange("")
-                            showFilterSheet = false
-                        }
-                    ) {
-                        Text("Reset")
-                    }
-                }
+        SwiftSortFilterBottomSheet(
+            state = state,
+            allTags = allTags,
+            users = users,
+            onApply = onApplySortAndFilters,
+            onDismiss = { showFilterSheet = false }
+        )
+    }
 
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "App status & type",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    val filterItems = listOf(
-                        AppFilter.USER,
-                        AppFilter.ALL,
-                        AppFilter.BACKED_UP,
-                        AppFilter.NOT_BACKED_UP,
-                        AppFilter.UPDATED,
-                        AppFilter.NOT_INSTALLED,
-                        AppFilter.SYSTEM,
-                        AppFilter.SPLIT,
-                        AppFilter.EXCLUDED
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        filterItems.forEach { f ->
-                            val selected = state.filter == f
-                            val suffix = when (f) {
-                                AppFilter.USER -> if (state.userAppsCount > 0) " (${state.userAppsCount})" else ""
-                                AppFilter.BACKED_UP -> if (state.backedUpAppsCount > 0) " (${state.backedUpAppsCount})" else ""
-                                AppFilter.NOT_BACKED_UP -> if (state.unbackedUserAppsCount > 0) " (${state.unbackedUserAppsCount})" else ""
-                                AppFilter.UPDATED -> if (state.updatedSinceBackupPackages.isNotEmpty()) " (${state.updatedSinceBackupPackages.size})" else ""
-                                AppFilter.NOT_INSTALLED -> if (state.notInstalledBackedUpCount > 0) " (${state.notInstalledBackedUpCount})" else ""
-                                else -> ""
-                            }
-                            FilterChip(
-                                selected = selected,
-                                onClick = {
-                                    onFilterChange(f)
-                                    showFilterSheet = false
-                                },
-                                shape = CircleShape,
-                                leadingIcon = if (selected) {
-                                    { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                                } else null,
-                                label = { Text("${f.label}$suffix") },
-                                modifier = Modifier.testTag("apps_filter_${f.name.lowercase()}")
-                            )
-                        }
-                    }
-                }
-
-                if (allTags.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "Labels",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            allTags.forEach { tag ->
-                                val activeByQuery = state.searchQuery.equals(tag, ignoreCase = true)
-                                FilterChip(
-                                    selected = activeByQuery,
-                                    onClick = {
-                                        if (inSelectionMode) {
-                                            onSelectAppsByTag(tag)
-                                        } else {
-                                            onSearchChange(if (activeByQuery) "" else tag)
-                                            onSearchBarToggle(!activeByQuery)
-                                        }
-                                        showFilterSheet = false
-                                    },
-                                    shape = CircleShape,
-                                    leadingIcon = {
-                                        Icon(
-                                            Icons.AutoMirrored.Rounded.Label,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    },
-                                    label = { Text(tag) }
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (users.size > 1) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "Phone user profile",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            users.forEach { u ->
-                                val selected = u.id == state.selectedUserId
-                                FilterChip(
-                                    selected = selected,
-                                    onClick = {
-                                        onUserSelect(u.id)
-                                        showFilterSheet = false
-                                    },
-                                    shape = CircleShape,
-                                    leadingIcon = if (selected) {
-                                        { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                                    } else null,
-                                    label = { Text("${u.name} (${u.id})") }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    // Swift 1:1 Per-App 3-Dot & Long-Press Action Sheet
+    actionMenuApp?.let { target ->
+        val tagsForTarget = appTags[target.packageName].orEmpty()
+        val isFav = tagsForTarget.any { it.equals("Favorites", ignoreCase = true) }
+        val iconBmp = remember(target.packageName) { getCachedAppIcon(target.packageName) }
+        SwiftAppRowActionSheet(
+            app = target,
+            iconBitmap = iconBmp,
+            isFavorite = isFav,
+            onToggleFavorite = { executeSwipeAction(target, AppSwipeAction.FAVORITE) },
+            onOpenBackupRestore = { onInspectApp(target) },
+            onSetLabels = { editingTagsForApp = target },
+            onToggleBlacklist = { onToggleExclude(target.packageName) },
+            onToggleEnableDisable = { executeSwipeAction(target, AppSwipeAction.ENABLE_DISABLE) },
+            onShareApk = { onShareAppApk(target.packageName) },
+            onDismiss = { actionMenuApp = null }
+        )
     }
 
     // Swift Action-First Batch Menu & Contextual Bottom Sheets

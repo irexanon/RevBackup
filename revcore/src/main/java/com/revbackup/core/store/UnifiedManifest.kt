@@ -570,8 +570,8 @@ object UnifiedManifestCodec {
                     tags = tags,
                     appMeta = UnifiedAppMeta(
                         packageName = pkg,
-                        versionName = json.optString("versionName", ""),
-                        versionCode = json.optLong("versionCode", 0L),
+                        versionName = json.optString("versionName", "").ifBlank { json.optString("version_name", "") },
+                        versionCode = json.optLong("versionCode", 0L).let { if (it > 0L) it else json.optLong("version_code", 0L) },
                         installerPackage = json.optString("installer_package", ""),
                         isSplitApk = json.optBoolean("is_split_apk", false),
                         splitCount = json.optInt("split_count", 0),

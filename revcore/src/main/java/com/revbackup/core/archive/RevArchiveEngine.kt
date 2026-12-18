@@ -1065,6 +1065,7 @@ object RevArchiveEngine {
         cleanRestore: Boolean = false,
         skipExisting: Boolean = false,
         stagingParentDir: File? = null,
+        expectedSha256: String = "",
         isCancelled: () -> Boolean = { false },
         onWarning: (String) -> Unit = {},
         onProgress: (percent: Int, currentItem: String, bytesDone: Long, totalBytes: Long) -> Unit = { _, _, _, _ -> }
@@ -1074,14 +1075,43 @@ object RevArchiveEngine {
         if (isEncrypted && passphrase.isBlank()) {
             throw SecurityException("ERR_CRYPTO: Encrypted archive requires a passphrase")
         }
-        val baseInput: InputStream = if (isEncrypted) {
-            RevVaultCrypto.openDecryptingStream(archiveFile, passphrase)
-        } else {
-            BufferedInputStream(FileInputStream(archiveFile), IO_BUFFER_SIZE)
+        val trimmedExpectedSha = expectedSha256.trim()
+        if (trimmedExpectedSha.isEmpty()) {
+            val baseInput: InputStream = if (isEncrypted) {
+                RevVaultCrypto.openDecryptingStream(archiveFile, passphrase)
+            } else {
+                BufferedInputStream(FileInputStream(archiveFile), IO_BUFFER_SIZE)
+            }
+            return baseInput.use { stream ->
+                unpackStreamToTargets(
+                    rawInputStream = stream,
+                    isAlreadyDecrypted = true,
+                    encryptedFlag = isEncrypted,
+                    totalArchiveBytesHint = archiveFile.length().coerceAtLeast(1L),
+                    archiveNameHint = archiveFile.name,
+                    targets = targets,
+                    passphrase = "",
+                    cleanRestore = cleanRestore,
+                    skipExisting = skipExisting,
+                    stagingParentDir = stagingParentDir ?: archiveFile.parentFile,
+                    isCancelled = isCancelled,
+                    onWarning = onWarning,
+                    onProgress = onProgress
+                )
+            }
         }
-        return baseInput.use { stream ->
-            unpackStreamToTargets(
-                rawInputStream = stream,
+
+        val shaDigest = MessageDigest.getInstance("SHA-256")
+        var computedSha = ""
+        return DigestInputStream(BufferedInputStream(FileInputStream(archiveFile), IO_BUFFER_SIZE), shaDigest).use { digestIn ->
+            val nonClosing = NonClosingInputStream(digestIn)
+            val baseInput: InputStream = if (isEncrypted) {
+                RevVaultCrypto.openDecryptingStream(nonClosing, passphrase)
+            } else {
+                nonClosing
+            }
+            val stats = unpackStreamToTargets(
+                rawInputStream = baseInput,
                 isAlreadyDecrypted = true,
                 encryptedFlag = isEncrypted,
                 totalArchiveBytesHint = archiveFile.length().coerceAtLeast(1L),
@@ -1091,10 +1121,23 @@ object RevArchiveEngine {
                 cleanRestore = cleanRestore,
                 skipExisting = skipExisting,
                 stagingParentDir = stagingParentDir ?: archiveFile.parentFile,
+                preCommitVerify = {
+                    val drainBuf = ByteArray(64 * 1024)
+                    while (digestIn.read(drainBuf) >= 0) {
+                        // Drain trailing skippable index footer bytes so SHA-256 covers 100% of file before commit
+                    }
+                    computedSha = shaDigest.digest().joinToString("") { "%02x".format(it) }
+                    if (!computedSha.equals(trimmedExpectedSha, ignoreCase = true)) {
+                        throw SecurityException(
+                            "ERR_VERIFY: Checksum mismatch for ${archiveFile.name} (expected $trimmedExpectedSha, got $computedSha)"
+                        )
+                    }
+                },
                 isCancelled = isCancelled,
                 onWarning = onWarning,
                 onProgress = onProgress
             )
+            stats.copy(archiveSha256 = computedSha)
         }
     }
 
@@ -1113,6 +1156,7 @@ object RevArchiveEngine {
         cleanRestore: Boolean = false,
         skipExisting: Boolean = false,
         stagingParentDir: File? = null,
+        preCommitVerify: () -> Unit = {},
         isCancelled: () -> Boolean = { false },
         onWarning: (String) -> Unit = {},
         onProgress: (percent: Int, currentItem: String, bytesDone: Long, totalBytes: Long) -> Unit = { _, _, _, _ -> }
@@ -1280,15 +1324,12 @@ object RevArchiveEngine {
                         when {
                             type == '5'.code.toByte() -> {
                                 outFile.mkdirs()
-                                targetMeta[relPath] = StagedEntryMeta(mode = hdr.mode, mtimeSec = hdr.mtime, isSymlink = false)
-                                RevPosixFs.applyOwnershipAndMode(
-                                    file = outFile,
-                                    uid = -1,
-                                    gid = -1,
+                                // Defer chmod/mtime until mergeStagedTree so read-only archived dirs (e.g. 0500)
+                                // never block child extraction in staging and syscalls run once instead of twice.
+                                targetMeta[relPath] = StagedEntryMeta(
+                                    kind = RevPosixFs.PosixFileKind.DIRECTORY,
                                     mode = hdr.mode,
-                                    isSymlink = false,
-                                    mtimeSec = hdr.mtime,
-                                    selinuxContext = null
+                                    mtimeSec = hdr.mtime
                                 )
                                 nonSymlinkCountByTarget[target] = (nonSymlinkCountByTarget[target] ?: 0) + 1
                                 if (entryXattrs.isNotEmpty()) pendingXattrsByFile[finalDestCheck] = entryXattrs
@@ -1304,7 +1345,12 @@ object RevArchiveEngine {
                                     warn("Skipped unsafe symlink '$rawName' -> '$linkName'")
                                     continue
                                 }
-                                targetMeta[relPath] = StagedEntryMeta(mode = hdr.mode, mtimeSec = hdr.mtime, isSymlink = true)
+                                targetMeta[relPath] = StagedEntryMeta(
+                                    kind = RevPosixFs.PosixFileKind.SYMLINK,
+                                    mode = hdr.mode,
+                                    mtimeSec = hdr.mtime,
+                                    symlinkTarget = linkName
+                                )
                                 RevPosixFs.createSymlink(linkName, outFile)
                             }
                             else -> {
@@ -1360,15 +1406,11 @@ object RevArchiveEngine {
                                     }
                                     skipTarPadding(tarStream, entrySize, ioBuf)
                                 }
-                                targetMeta[relPath] = StagedEntryMeta(mode = hdr.mode, mtimeSec = hdr.mtime, isSymlink = false)
-                                RevPosixFs.applyOwnershipAndMode(
-                                    file = outFile,
-                                    uid = -1,
-                                    gid = -1,
+                                // Defer chmod/mtime/lchown to mergeStagedTree after atomic rename (single syscall pass)
+                                targetMeta[relPath] = StagedEntryMeta(
+                                    kind = RevPosixFs.PosixFileKind.REGULAR,
                                     mode = hdr.mode,
-                                    isSymlink = false,
-                                    mtimeSec = hdr.mtime,
-                                    selinuxContext = null
+                                    mtimeSec = hdr.mtime
                                 )
                                 nonSymlinkCountByTarget[target] = (nonSymlinkCountByTarget[target] ?: 0) + 1
                                 if (entryXattrs.isNotEmpty()) pendingXattrsByFile[finalDestCheck] = entryXattrs
@@ -1385,12 +1427,21 @@ object RevArchiveEngine {
                             onProgress(pct, relPath, bytesDone, totalArchiveSize)
                         }
                     }
+                    if (sawEndOfArchive) {
+                        // Drain remaining compressed frame trailer / final AEAD chunk tag before closing
+                        while (tarStream.read(ioBuf) >= 0) {
+                            // consume trailer
+                        }
+                    }
                 }
             }
 
             if (!sawEndOfArchive) {
                 throw EOFException("ERR_TRUNCATED_ARCHIVE: Archive ended before TAR end-of-archive marker")
             }
+
+            // Verify inline SHA-256 (when requested) BEFORE touching targetDir
+            preCommitVerify()
 
             // Archive is fully authenticated and extracted to same-FS staging dirs.
             // Now commit each staged tree into targetDir (swapping cleanly on cleanRestore).
@@ -1420,8 +1471,28 @@ object RevArchiveEngine {
             }
 
             for (target in targets) {
-                if (target.targetUid > 0 && target.targetGid > 0) {
-                    RevPosixFs.chownRecursive(target.targetDir, target.targetUid, target.targetGid, target.cacheGid)
+                if (RevPosixFs.isDirectMediaBackingPath(target.targetDir)) {
+                    // mergeStagedTree already set media_rw (1023) + group-RW mode on every child;
+                    // align targetDir root itself so Android 11+ MediaProvider FUSE never denies access.
+                    val mediaGid = if (target.targetGid in setOf(1023, 1078, 1079)) target.targetGid else 1023
+                    RevPosixFs.applyOwnershipAndMode(
+                        file = target.targetDir,
+                        uid = 1023,
+                        gid = mediaGid,
+                        mode = 0b111_111_101,
+                        isSymlink = false,
+                        mtimeSec = 0L,
+                        selinuxContext = null
+                    )
+                } else if (target.targetUid > 0 && target.targetGid > 0) {
+                    // mergeStagedTree already chowned every restored file, symlink, and directory;
+                    // ensure targetDir root and top-level cache/code_cache (0771, cacheGid) are intact.
+                    RevPosixFs.chownTargetRootAndTopCacheDirs(
+                        target.targetDir,
+                        target.targetUid,
+                        target.targetGid,
+                        target.cacheGid
+                    )
                 } else {
                     RevPosixFs.alignMediaOwnershipRecursive(target.targetDir)
                 }
@@ -1800,9 +1871,10 @@ object RevArchiveEngine {
     }
 
     private data class StagedEntryMeta(
+        val kind: RevPosixFs.PosixFileKind,
         val mode: Int,
         val mtimeSec: Long,
-        val isSymlink: Boolean
+        val symlinkTarget: String? = null
     )
 
     /**
@@ -1819,11 +1891,14 @@ object RevArchiveEngine {
         ioBuf: ByteArray,
         onWarning: (String) -> Unit
     ) {
+        // Never delete installd's `/data/user/<uId>/<pkg>/lib` native JNI symlink during clean restore!
+        val preservedTopLevel = if (RevPosixFs.isPrivateAppDataRoot(targetDir)) setOf("lib") else emptySet()
         val backupParent = targetDir.parentFile?.takeIf { it.exists() && it.canWrite() } ?: stageDir.parentFile
         val prevBackupDir = backupParent?.let { File(it, ".rev_prev_${UUID.randomUUID().toString().take(8)}") }
         val movedOldChildren = mutableListOf<Pair<File, File>>()
         if (prevBackupDir != null && prevBackupDir.mkdirs()) {
             targetDir.listFiles()?.forEach { oldChild ->
+                if (oldChild.name in preservedTopLevel) return@forEach
                 val saved = File(prevBackupDir, oldChild.name)
                 if (oldChild.renameTo(saved)) {
                     movedOldChildren.add(saved to oldChild)
@@ -1832,7 +1907,7 @@ object RevArchiveEngine {
                 }
             }
         } else {
-            RevPosixFs.wipeDirectoryContents(targetDir)
+            RevPosixFs.wipeDirectoryContents(targetDir, preserveTopLevelNames = preservedTopLevel)
         }
         try {
             mergeStagedTree(
@@ -1848,7 +1923,7 @@ object RevArchiveEngine {
         } catch (t: Throwable) {
             if (prevBackupDir != null && prevBackupDir.exists()) {
                 runCatching {
-                    RevPosixFs.wipeDirectoryContents(targetDir)
+                    RevPosixFs.wipeDirectoryContents(targetDir, preserveTopLevelNames = preservedTopLevel)
                     for ((saved, orig) in movedOldChildren) {
                         saved.renameTo(orig)
                     }
@@ -1868,65 +1943,83 @@ object RevArchiveEngine {
         skipExisting: Boolean = false,
         onWarning: (String) -> Unit = {}
     ) {
+        val isDirectMedia = RevPosixFs.isDirectMediaBackingPath(targetDir)
+        val directMediaGid = if (target.targetGid in setOf(1023, 1078, 1079)) target.targetGid else 1023
         val deferredDirs = ArrayList<Triple<File, StagedEntryMeta?, Pair<Int, Int>>>()
         fun copyRecursive(srcDir: File, relBase: String) {
             val children = srcDir.listFiles() ?: return
             for (child in children) {
                 val relPath = if (relBase.isEmpty()) child.name else "$relBase/${child.name}"
                 val dst = RevSecurityGuards.requirePathUnderTarget(targetDir, relPath)
-                val st = RevPosixFs.stat(child)
                 val meta = metaByRelPath[relPath]
-                val effectiveMode = meta?.mode?.takeIf { it > 0 } ?: st.mode
-                val effectiveMtime = meta?.mtimeSec?.takeIf { it > 0L } ?: st.mtimeSec
+                val fallbackStat = if (meta == null) RevPosixFs.fastStat(child) else null
+                val kind = meta?.kind ?: fallbackStat!!.kind
+                val rawMode = meta?.mode?.takeIf { it > 0 } ?: (fallbackStat?.mode ?: 0)
+                val effectiveMtime = meta?.mtimeSec?.takeIf { it > 0L } ?: (fallbackStat?.mtimeSec ?: 0L)
                 val isCache = relPath.startsWith("cache/") || relPath == "cache" ||
                     relPath.startsWith("code_cache/") || relPath == "code_cache"
-                val uid = if (target.targetUid > 0) target.targetUid else -1
+                val uid = when {
+                    isDirectMedia -> 1023 // AID_MEDIA_RW so Android 11+ MediaProvider FUSE has direct lower-FS ownership
+                    target.targetUid > 0 -> target.targetUid
+                    else -> -1
+                }
                 val gid = when {
+                    isDirectMedia -> directMediaGid
                     target.targetGid <= 0 -> -1
                     isCache && target.cacheGid > 0 -> target.cacheGid
                     else -> target.targetGid
                 }
-                when (st.kind) {
+                when (kind) {
                     RevPosixFs.PosixFileKind.DIRECTORY -> {
+                        val dirMode = if (isDirectMedia) {
+                            (if (rawMode > 0) rawMode else 0b111_111_101) or 0b111_111_000
+                        } else {
+                            rawMode
+                        }
                         if (RevPosixFs.isSymlink(dst) || (dst.exists() && !dst.isDirectory)) {
                             if (skipExisting) continue
                             RevPosixFs.deleteRecursivelyNoFollow(dst)
                         }
                         dst.mkdirs()
                         copyRecursive(child, relPath)
-                        deferredDirs.add(Triple(dst, StagedEntryMeta(effectiveMode, effectiveMtime, false), uid to gid))
+                        deferredDirs.add(
+                            Triple(
+                                dst,
+                                StagedEntryMeta(RevPosixFs.PosixFileKind.DIRECTORY, dirMode, effectiveMtime),
+                                uid to gid
+                            )
+                        )
                     }
                     RevPosixFs.PosixFileKind.SYMLINK -> {
                         if (skipExisting && RevPosixFs.isReadableLinkOrFile(dst)) continue
-                        val linkTarget = st.symlinkTarget.orEmpty()
+                        val linkTarget = meta?.symlinkTarget ?: RevPosixFs.stat(child).symlinkTarget.orEmpty()
                         if (!RevSecurityGuards.isSafeSymlinkTarget(targetDir, dst, linkTarget)) {
                             onWarning("Skipped unsafe symlink during merge '$relPath' -> '$linkTarget'")
                             continue
                         }
                         RevPosixFs.deleteRecursivelyNoFollow(dst)
-                        RevPosixFs.createSymlink(linkTarget, dst)
-                        RevPosixFs.applyOwnershipAndMode(dst, uid, gid, effectiveMode, true, effectiveMtime, null)
+                        if (!child.renameTo(dst)) {
+                            RevPosixFs.createSymlink(linkTarget, dst)
+                        }
+                        RevPosixFs.applyOwnershipAndMode(dst, uid, gid, rawMode, true, effectiveMtime, null)
                     }
                     RevPosixFs.PosixFileKind.REGULAR -> {
+                        val fileMode = if (isDirectMedia) {
+                            (if (rawMode > 0) rawMode else 0b110_110_100) or 0b110_110_000
+                        } else {
+                            rawMode
+                        }
                         if (skipExisting && RevPosixFs.isReadableLinkOrFile(dst)) continue
                         dst.parentFile?.mkdirs()
                         if (RevPosixFs.isSymlink(dst) || dst.isDirectory) {
                             RevPosixFs.deleteRecursivelyNoFollow(dst)
                         }
-                        // Try atomic zero-copy rename first when staging directory is on the same filesystem!
-                        val renamed = child.renameTo(dst)
-                        if (!renamed) {
-                            FileInputStream(child).use { input ->
-                                BufferedOutputStream(FileOutputStream(dst), IO_BUFFER_SIZE).use { out ->
-                                    while (true) {
-                                        val n = input.read(ioBuf)
-                                        if (n <= 0) break
-                                        out.write(ioBuf, 0, n)
-                                    }
-                                }
-                            }
+                        // Try atomic zero-copy rename first when staging directory is on the same filesystem;
+                        // fall back to sibling-staged atomicReplaceFile so read-only (0400/0444) target files never EACCES.
+                        if (!child.renameTo(dst)) {
+                            RevPosixFs.atomicReplaceFile(child, dst, fsyncFile = false)
                         }
-                        RevPosixFs.applyOwnershipAndMode(dst, uid, gid, effectiveMode, false, effectiveMtime, null)
+                        RevPosixFs.applyOwnershipAndMode(dst, uid, gid, fileMode, false, effectiveMtime, null)
                     }
                     else -> Unit
                 }

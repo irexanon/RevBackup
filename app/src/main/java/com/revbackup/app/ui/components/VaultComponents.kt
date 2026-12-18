@@ -600,20 +600,29 @@ fun SubScreenTopBar(
     onBack: () -> Unit,
     actions: @Composable RowScope.() -> Unit = {}
 ) {
+    val cs = MaterialTheme.colorScheme
     TopAppBar(
         title = {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.titleLarge,
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontSize = 18.sp,
+                        lineHeight = 22.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = cs.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 if (!subtitle.isNullOrBlank()) {
                     Text(
                         text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 13.sp,
+                            lineHeight = 16.sp
+                        ),
+                        color = cs.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -621,21 +630,34 @@ fun SubScreenTopBar(
             }
         },
         navigationIcon = {
-            IconButton(
-                onClick = onBack,
+            Box(
                 modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("subscreen_back_button")
+                    .padding(start = 6.dp)
+                    .minimumInteractiveComponentSize(),
+                contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "Back"
-                )
+                Surface(
+                    onClick = onBack,
+                    shape = CircleShape,
+                    color = cs.surfaceContainerHigh,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .testTag("subscreen_back_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Back",
+                            tint = cs.onSurface,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
             }
         },
         actions = actions,
         colors = TopAppBarDefaults.topAppBarColors(
-            containerColor = MaterialTheme.colorScheme.background
+            containerColor = cs.background
         )
     )
 }
@@ -657,10 +679,11 @@ fun SwiftTonalPillButton(
             onClick()
         },
         interactionSource = interaction,
-        shape = rememberPressMorphShape(interaction, restRadius = 24.dp, pressedRadius = 14.dp),
+        shape = rememberPressMorphShape(interaction, restRadius = 22.dp, pressedRadius = 14.dp),
         color = containerColor,
         modifier = modifier
-            .height(46.dp)
+            .minimumInteractiveComponentSize()
+            .height(44.dp)
             .pressBounce(interaction, 0.94f)
     ) {
         Row(

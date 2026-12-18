@@ -362,6 +362,50 @@ class RevShizukuService : IRevDaemon.Stub {
         packageName, sourceDataDir, sourceDeDataDir, outArchivePath, excludeCache, includeGlobs, excludeGlobs, passphrase, codecSpec, callback
     )
 
+    override fun restoreAppDataTreeWithChecksum(
+        packageName: String,
+        archivePath: String,
+        expectedSha256: String,
+        targetDataDir: String,
+        targetDeDataDir: String,
+        targetUid: Int,
+        targetGid: Int,
+        cacheGid: Int,
+        restoreSelinux: Boolean,
+        cleanRestore: Boolean,
+        passphrase: String,
+        callback: IRevProgressCallback?
+    ): String = delegate.restoreAppDataTreeWithChecksum(
+        packageName, archivePath, expectedSha256, targetDataDir, targetDeDataDir,
+        targetUid, targetGid, cacheGid, restoreSelinux, cleanRestore, passphrase, callback
+    )
+
+    override fun restoreArtProfilesWithChecksum(
+        packageName: String,
+        userId: Int,
+        targetUid: Int,
+        archivePath: String,
+        expectedSha256: String,
+        passphrase: String
+    ): String = delegate.restoreArtProfilesWithChecksum(
+        packageName, userId, targetUid, archivePath, expectedSha256, passphrase
+    )
+
+    override fun beginBatchVerifierGuard(): Boolean = delegate.beginBatchVerifierGuard()
+
+    override fun endBatchVerifierGuard(): Boolean = delegate.endBatchVerifierGuard()
+
+    override fun applyPermissionsAndAppOpsBatch(
+        packageName: String,
+        userId: Int,
+        grantPerms: Array<out String>?,
+        revokePerms: Array<out String>?,
+        pkgOps: Array<out String>?,
+        uidOps: Array<out String>?
+    ): String = delegate.applyPermissionsAndAppOpsBatch(
+        packageName, userId, grantPerms, revokePerms, pkgOps, uidOps
+    )
+
     @Suppress("unused")
     fun destroy() {}
 }

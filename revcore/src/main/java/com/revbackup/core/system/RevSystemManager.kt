@@ -163,17 +163,28 @@ class RevSystemManager(
         RevDaemonClient.setNotificationPolicy(context, backend, packageName, allowed)
     }
 
-    suspend fun captureNotificationPolicyXml(packageName: String): String? = withContext(Dispatchers.IO) {
-        val sliced = RevDaemonClient.readNotificationPolicyPackage(context, RevDaemonClient.Backend.ROOT, packageName)
+    suspend fun captureNotificationPolicyXml(
+        packageName: String,
+        backend: RevDaemonClient.Backend = RevDaemonClient.Backend.ROOT
+    ): String? = withContext(Dispatchers.IO) {
+        val sliced = RevDaemonClient.readNotificationPolicyPackage(context, backend, packageName)
         if (sliced.isNotBlank()) return@withContext sliced
-        val fullXml = RevDaemonClient.readNotificationPolicyXml(context, RevDaemonClient.Backend.ROOT)
-        extractNotificationPolicyPackageBlock(fullXml, packageName)
+        if (backend == RevDaemonClient.Backend.ROOT) {
+            val fullXml = RevDaemonClient.readNotificationPolicyXml(context, backend)
+            extractNotificationPolicyPackageBlock(fullXml, packageName)
+        } else {
+            null
+        }
     }
 
-    suspend fun restoreNotificationPolicyXml(packageName: String, packageBlockXml: String): Boolean =
+    suspend fun restoreNotificationPolicyXml(
+        packageName: String,
+        packageBlockXml: String,
+        backend: RevDaemonClient.Backend = RevDaemonClient.Backend.ROOT
+    ): Boolean =
         withContext(Dispatchers.IO) {
             if (packageBlockXml.isBlank() || !RevSecurityGuards.isValidPackageName(packageName)) return@withContext false
-            RevDaemonClient.writeNotificationPolicyPackage(context, RevDaemonClient.Backend.ROOT, packageName, packageBlockXml)
+            RevDaemonClient.writeNotificationPolicyPackage(context, backend, packageName, packageBlockXml)
         }
 
     suspend fun captureAppLocales(packageName: String, userId: Int, backend: RevDaemonClient.Backend): String? =
@@ -286,15 +297,19 @@ class RevSystemManager(
      */
     suspend fun grantReadRestrictedMessagesAppOp(backend: RevDaemonClient.Backend): Boolean = withContext(Dispatchers.IO) {
         val pkg = context.packageName
+        val userId = android.os.Process.myUid() / 100_000
+        if (RevDaemonClient.setAppOp(context, backend, pkg, "READ_RESTRICTED_MESSAGES", "allow", userId = userId, uidMode = true) == 0) {
+            return@withContext true
+        }
         if (backend == RevDaemonClient.Backend.ROOT) {
-            val uid = android.os.Process.myUid() / 100_000
+            val qPkg = RootShell.shellSingleQuote(pkg)
             val res = RootShell.execRoot(
-                "cmd appops set --user $uid ${RootShell.shellSingleQuote(pkg)} READ_RESTRICTED_MESSAGES allow 2>/dev/null || appops set ${RootShell.shellSingleQuote(pkg)} READ_RESTRICTED_MESSAGES allow 2>/dev/null",
+                "cmd appops set --user $userId --uid $qPkg READ_RESTRICTED_MESSAGES allow 2>/dev/null || appops set --user $userId --uid $qPkg READ_RESTRICTED_MESSAGES allow 2>/dev/null",
                 timeoutSec = 6
             )
             return@withContext res.ok
         }
-        RevDaemonClient.setAppOp(context, backend, pkg, "READ_RESTRICTED_MESSAGES", "allow") == 0
+        false
     }
 
     // ---- Root Phone Data (Wi-Fi / Bluetooth / RCS / Private DNS / System Settings) ----
@@ -695,15 +710,39 @@ class RevSystemManager(
             return Regex("value=\"([0-9a-fA-F]+)\"").find(tag)?.groupValues?.get(1)
         }
 
-        fun patchSsaidInXml(xml: String, packageName: String, newValue: String): String? {
+        fun patchSsaidInXml(xml: String, packageName: String, newValue: String, appUid: Int = -1): String? {
             if (xml.isBlank() || !RevSecurityGuards.isValidPackageName(packageName)) return null
-            if (!newValue.matches(Regex("^[0-9a-fA-F]{8,64}$"))) return null
+            val cleanHex = newValue.trim()
+            if (!cleanHex.matches(Regex("^[0-9a-fA-F]{8,64}$"))) return null
             val escapedPkg = Regex.escape(packageName)
             val tagRegex = Regex("<setting\\b[^>]*package=\"$escapedPkg\"[^>]*>")
-            val match = tagRegex.find(xml) ?: return null
-            var updatedTag = match.value.replace(Regex("value=\"[^\"]*\""), "value=\"$newValue\"")
-            updatedTag = updatedTag.replace(Regex("defaultValue=\"[^\"]*\""), "defaultValue=\"$newValue\"")
-            return xml.replaceRange(match.range, updatedTag)
+            val match = tagRegex.find(xml)
+            if (match != null) {
+                var updatedTag = match.value.replace(Regex("value=\"[^\"]*\""), "value=\"$cleanHex\"")
+                updatedTag = updatedTag.replace(Regex("defaultValue=\"[^\"]*\""), "defaultValue=\"$cleanHex\"")
+                if (appUid > 0) {
+                    updatedTag = updatedTag.replace(Regex("""\bname="\d+""""), """name="$appUid"""")
+                }
+                return xml.replaceRange(match.range, updatedTag)
+            }
+            // Swift SsaidHelper.addSsaid parity: freshly installed apps have no <setting> entry
+            // until first launch. Insert a well-formed entry with id = maxId + 1 and name = currentUid.
+            if (appUid <= 0) return null
+            val closeIdx = xml.lastIndexOf("</settings>")
+            if (closeIdx <= 0) return null
+            val maxId = Regex("""<setting\b[^>]*\bid="(\d+)"""")
+                .findAll(xml)
+                .mapNotNull { it.groupValues[1].toLongOrNull() }
+                .maxOrNull() ?: 0L
+            val nextId = maxId + 1L
+            val newTag = """  <setting id="$nextId" name="$appUid" value="$cleanHex" package="$packageName" defaultValue="$cleanHex" defaultSysSet="false" tag="null" />"""
+            return buildString(xml.length + newTag.length + 8) {
+                append(xml, 0, closeIdx)
+                if (closeIdx > 0 && xml[closeIdx - 1] != '\n') append('\n')
+                append(newTag)
+                append('\n')
+                append(xml, closeIdx, xml.length)
+            }
         }
 
         fun parseNetpolicyFlags(uid: Int, blacklistRaw: String, whitelistRaw: String): Pair<Boolean, Boolean> {

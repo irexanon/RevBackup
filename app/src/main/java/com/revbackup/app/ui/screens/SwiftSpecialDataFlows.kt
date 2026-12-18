@@ -244,8 +244,6 @@ private fun SwiftBackupLocationSheet(
     val cs = MaterialTheme.colorScheme
     var toDevice by remember { mutableStateOf(true) }
     var toCloud by remember { mutableStateOf(false) }
-    var encrypt by remember { mutableStateOf(false) }
-    var passphrase by remember { mutableStateOf("") }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -262,7 +260,7 @@ private fun SwiftBackupLocationSheet(
         ) {
             Text(
                 text = "Select backup locations",
-                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = cs.onSurface,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth()
@@ -341,31 +339,10 @@ private fun SwiftBackupLocationSheet(
                 }
             }
 
-            if (encrypt) {
-                OutlinedTextField(
-                    value = passphrase,
-                    onValueChange = { passphrase = it },
-                    label = { Text("Optional passphrase") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    TextButton(onClick = { encrypt = true }) {
-                        Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Encrypt backup")
-                    }
-                }
-            }
-
             Button(
                 onClick = {
                     val dest = if (toCloud && hasCloudConnected) "auto" else "local"
-                    onConfirm(dest, if (encrypt) passphrase else "")
+                    onConfirm(dest, "")
                 },
                 enabled = toDevice || (toCloud && hasCloudConnected),
                 shape = CircleShape,
@@ -375,13 +352,13 @@ private fun SwiftBackupLocationSheet(
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(50.dp)
+                    .height(48.dp)
             ) {
-                Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = "BACKUP",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                 )
             }
         }

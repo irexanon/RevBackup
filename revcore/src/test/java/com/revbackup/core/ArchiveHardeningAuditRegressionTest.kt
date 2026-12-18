@@ -464,4 +464,127 @@ class ArchiveHardeningAuditRegressionTest {
             assertArrayEquals(extentPayload, got)
         }
     }
+
+    @Test
+    fun inlineExpectedSha256VerifiesPlainAndEncryptedSinglePassAndProtectsCleanTargetOnMismatch() {
+        val src = tempFolder.newFolder("inline_sha_src")
+        File(src, "nested/config.json").apply {
+            parentFile?.mkdirs()
+            writeText("{\"fast\":true}")
+        }
+        val readOnlyDir = File(src, "readonly_dir").apply {
+            mkdirs()
+            File(this, "secret.txt").writeText("inside-readonly")
+            setWritable(false, false)
+        }
+        try {
+            val plainArchive = File(tempFolder.root, "inline_plain.tar.zst")
+            val plainPacked = RevArchiveEngine.packTreesToArchive(
+                sources = listOf(RevArchiveEngine.TreeSource(src, "")),
+                outArchiveFile = plainArchive
+            )
+
+            val encArchive = File(tempFolder.root, "inline_enc.tar.zst.rvb2")
+            val encPacked = RevArchiveEngine.packTreesToArchive(
+                sources = listOf(RevArchiveEngine.TreeSource(src, "")),
+                outArchiveFile = encArchive,
+                passphrase = "fast-restore-pass"
+            )
+
+            // 1. Wrong expectedSha256 with cleanRestore=true must throw ERR_VERIFY BEFORE touching targetDir
+            val protectedTarget = tempFolder.newFolder("inline_protected_target")
+            val precious = File(protectedTarget, "precious.db").apply { writeText("keep-me-safe") }
+            var mismatchErr: SecurityException? = null
+            try {
+                RevArchiveEngine.unpackArchiveToTargets(
+                    archiveFile = plainArchive,
+                    targets = listOf(RevArchiveEngine.RestoreTarget("", protectedTarget, restoreSelinux = false)),
+                    cleanRestore = true,
+                    expectedSha256 = "f".repeat(64)
+                )
+            } catch (e: SecurityException) {
+                mismatchErr = e
+            }
+            assertTrue("Mismatched expectedSha256 must throw ERR_VERIFY", mismatchErr?.message?.contains("ERR_VERIFY") == true)
+            assertTrue("Existing target file must survive pre-commit SHA mismatch", precious.exists())
+            assertEquals("keep-me-safe", precious.readText())
+            assertFalse("Staged files must not be merged on SHA mismatch", File(protectedTarget, "nested/config.json").exists())
+
+            // 2. Matching expectedSha256 succeeds in single pass for plain .tar.zst (with skippable index footer + read-only dir)
+            val plainTarget = tempFolder.newFolder("inline_plain_target")
+            RevArchiveEngine.unpackArchiveToTargets(
+                archiveFile = plainArchive,
+                targets = listOf(RevArchiveEngine.RestoreTarget("", plainTarget, restoreSelinux = false)),
+                cleanRestore = true,
+                expectedSha256 = plainPacked.archiveSha256
+            )
+            assertEquals("{\"fast\":true}", File(plainTarget, "nested/config.json").readText())
+            assertEquals("inside-readonly", File(plainTarget, "readonly_dir/secret.txt").readText())
+
+            // 3. Matching expectedSha256 succeeds in single pass for encrypted .tar.zst.rvb2
+            val encTarget = tempFolder.newFolder("inline_enc_target")
+            RevArchiveEngine.unpackArchiveToTargets(
+                archiveFile = encArchive,
+                targets = listOf(RevArchiveEngine.RestoreTarget("", encTarget, restoreSelinux = false)),
+                passphrase = "fast-restore-pass",
+                cleanRestore = true,
+                expectedSha256 = encPacked.archiveSha256
+            )
+            assertEquals("{\"fast\":true}", File(encTarget, "nested/config.json").readText())
+            assertEquals("inside-readonly", File(encTarget, "readonly_dir/secret.txt").readText())
+        } finally {
+            readOnlyDir.setWritable(true, false)
+        }
+    }
+
+    @Test
+    fun auditMicroBugs_privateDataLibPreservationCacheGidSnapshotWrongPassAndWrappedAead() {
+        // 1. Private app data root matcher & cacheGid formula
+        assertTrue(RevPosixFs.isPrivateAppDataRoot(File("/data/user/0/com.whatsapp")))
+        assertTrue(RevPosixFs.isPrivateAppDataRoot(File("/data/user_de/10/com.whatsapp")))
+        assertTrue(RevPosixFs.isPrivateAppDataRoot(File("/data/data/com.whatsapp")))
+        assertFalse(RevPosixFs.isPrivateAppDataRoot(File("/data/user/0/com.whatsapp/files")))
+        assertFalse(RevPosixFs.isPrivateAppDataRoot(File("/storage/emulated/0/Android/data/com.whatsapp")))
+        assertTrue(RevPosixFs.isDirectMediaBackingPath(File("/data/media/0/Android/data/com.whatsapp")))
+        assertEquals(20245, RevPosixFs.computeCacheGidForUid(10245))
+
+        // 2. Preserving top-level installd `lib` symlink during wipeDirectoryContents
+        val fakeAppDir = tempFolder.newFolder("fake_app_data")
+        val fakeApkLibDir = tempFolder.newFolder("fake_apk_arm64").apply {
+            File(this, "libnative.so").writeText("ELF")
+        }
+        val libLink = File(fakeAppDir, "lib")
+        assertTrue(RevPosixFs.createSymlink(fakeApkLibDir.absolutePath, libLink))
+        val staleDb = File(fakeAppDir, "databases/old.db").apply {
+            parentFile?.mkdirs()
+            writeText("old")
+        }
+        RevPosixFs.wipeDirectoryContents(fakeAppDir, preserveTopLevelNames = setOf("lib"))
+        assertFalse("Stale data must be wiped", staleDb.exists())
+        assertTrue("installd native lib symlink must survive clean wipe", RevPosixFs.isSymlink(libLink))
+        assertTrue("Underlying native .so inside APK dir must remain untouched", File(fakeApkLibDir, "libnative.so").exists())
+
+        // 3. Nested IOException wrapping AEADBadTagException must be detected as wrong password
+        val wrappedAead = IOException("Decompression failed", javax.crypto.AEADBadTagException("mac check in GCM failed"))
+        assertTrue(com.revbackup.core.crypto.RevPasswordKeyring.isWrongPasswordError(wrappedAead))
+        assertFalse(com.revbackup.core.crypto.RevPasswordKeyring.isWrongPasswordError(IOException("Disk full")))
+
+        // 4. Encrypted snapshot wrong passphrase must emit ERR_WRONG_PASSWORD so keyring fallback triggers
+        val snapSrc = tempFolder.newFolder("snap_wrong_pass_src").apply { File(this, "a.txt").writeText("ok") }
+        val snapRepo = tempFolder.newFolder("snap_wrong_pass_repo")
+        val snap = RevSnapshotEngine.createSnapshot(snapSrc, snapRepo, passphrase = "old-rotated-key")
+        var snapErrMsg = ""
+        try {
+            RevSnapshotEngine.restoreSnapshot(
+                repoDir = snapRepo,
+                snapshotId = snap.snapshotId,
+                targetDir = tempFolder.newFolder("snap_wrong_pass_dst"),
+                passphrase = "new-current-key",
+                cleanRestore = true
+            )
+        } catch (e: SecurityException) {
+            snapErrMsg = e.message.orEmpty()
+        }
+        assertTrue("Snapshot wrong password must carry ERR_WRONG_PASSWORD: got $snapErrMsg", snapErrMsg.contains("ERR_WRONG_PASSWORD"))
+    }
 }

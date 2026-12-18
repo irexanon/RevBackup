@@ -82,7 +82,14 @@ class LocalPackageInstaller(private val env: EngineEnvironment) {
         expectedVersionCode: Long = -1L
     ): Result<String> = withContext(Dispatchers.IO) {
         val res = runCatching {
-            val validApks = apkFiles.filter { it.exists() && it.isFile && it.name.endsWith(".apk", ignoreCase = true) }
+            val validApks = apkFiles
+                .filter { it.exists() && it.isFile && it.name.endsWith(".apk", ignoreCase = true) }
+                .sortedWith(
+                    compareBy<File> {
+                        val n = it.name.lowercase()
+                        if (n == "base.apk" || n == "base-master.apk" || n.startsWith("base_")) 0 else 1
+                    }.thenBy { it.name }
+                )
             if (validApks.isEmpty()) error("ERR_NO_APK: No APK files found inside backup archive")
 
             if (!canInstallPackages()) {

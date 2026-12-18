@@ -371,7 +371,7 @@ object RevPosixFs {
     fun chownRecursive(rootDir: File, uid: Int, gid: Int, cacheGid: Int = -1) {
         if (uid <= 0 || gid <= 0 || !isReadableLinkOrFile(rootDir)) return
         fun walk(f: File, inCache: Boolean, depth: Int) {
-            val st = stat(f)
+            val st = fastStat(f)
             val effGid = if (inCache && cacheGid > 0) cacheGid else gid
             runCatching { Os.lchown(f.absolutePath, uid, effGid) }
             if (st.kind == PosixFileKind.DIRECTORY) {
@@ -382,6 +382,52 @@ object RevPosixFs {
             }
         }
         walk(rootDir, false, 0)
+    }
+
+    fun isPrivateAppDataRoot(dir: File): Boolean {
+        val norm = dir.absolutePath.trimEnd('/')
+        return Regex("^/data/(?:user/\\d+|user_de/\\d+|data)/[^/]+$").matches(norm)
+    }
+
+    fun isDirectMediaBackingPath(dir: File): Boolean {
+        val p = dir.absolutePath
+        return p.startsWith("/data/media/") || p.startsWith("/mnt/expand/")
+    }
+
+    fun computeCacheGidForUid(uid: Int): Int =
+        if (uid >= 10_000 && (uid % 100_000) in 10_000..19_999) uid + 10_000 else -1
+
+    /**
+     * Applies [uid]/[gid] to [rootDir] itself and top-level `cache` / `code_cache` directories
+     * without re-walking every restored child entry that was already chowned during staging merge.
+     * On private app data roots (`/data/user/<uId>/<pkg>`, `/data/user_de/<uId>/<pkg>`), also
+     * recreates missing `cache` / `code_cache` directories with Android `installd`'s `0771` mode
+     * and `cacheGid` ownership when caches were excluded from the backup archive.
+     */
+    fun chownTargetRootAndTopCacheDirs(
+        rootDir: File,
+        uid: Int,
+        gid: Int,
+        cacheGid: Int = -1,
+        recreateMissingCacheDirs: Boolean = isPrivateAppDataRoot(rootDir)
+    ) {
+        if (uid <= 0 || gid <= 0 || !isReadableLinkOrFile(rootDir)) return
+        runCatching { Os.lchown(rootDir.absolutePath, uid, gid) }
+        val resolvedCacheGid = if (cacheGid > 0) cacheGid else computeCacheGidForUid(uid)
+        val effCacheGid = if (resolvedCacheGid > 0) resolvedCacheGid else gid
+        for (cacheName in listOf("cache", "code_cache")) {
+            val sub = File(rootDir, cacheName)
+            var createdNow = false
+            if (!isReadableLinkOrFile(sub) && recreateMissingCacheDirs) {
+                createdNow = sub.mkdirs()
+            }
+            if (isReadableLinkOrFile(sub)) {
+                runCatching { Os.lchown(sub.absolutePath, uid, effCacheGid) }
+                if (createdNow && !isSymlink(sub)) {
+                    runCatching { Os.chmod(sub.absolutePath, 0b111_111_001) } // 0771 (installd default)
+                }
+            }
+        }
     }
 
     /**
@@ -446,17 +492,21 @@ object RevPosixFs {
     }
 
     /**
-     * Deletes all children inside [dir] without deleting [dir] itself (for clean restore).
+     * Deletes all children inside [dir] without deleting [dir] itself (for clean restore),
+     * optionally preserving top-level system entries such as `lib` (installd JNI symlink).
      * Never follows symlinks outside [dir].
      */
-    fun wipeDirectoryContents(dir: File) {
+    fun wipeDirectoryContents(dir: File, preserveTopLevelNames: Set<String> = emptySet()) {
         if (!dir.exists() || !dir.isDirectory) return
-        dir.listFiles()?.forEach { child -> deleteRecursivelyNoFollow(child) }
+        dir.listFiles()?.forEach { child ->
+            if (child.name in preserveTopLevelNames) return@forEach
+            deleteRecursivelyNoFollow(child)
+        }
     }
 
     fun deleteRecursivelyNoFollow(file: File): Boolean {
         if (!isReadableLinkOrFile(file)) return true
-        val st = stat(file)
+        val st = fastStat(file)
         if (st.kind == PosixFileKind.DIRECTORY) {
             file.listFiles()?.forEach { child -> deleteRecursivelyNoFollow(child) }
         }
@@ -593,7 +643,7 @@ object RevPosixFs {
      * `/data/media/...` or `/mnt/expand/...` when written by root (`uid == 0`), so Android 11+
      * FUSE (`MediaProvider`) and the owning app can immediately read/write restored files.
      */
-    fun alignMediaOwnershipRecursive(rootDir: File) {
+    fun alignMediaOwnershipRecursive(rootDir: File, preferredGid: Int = -1) {
         if (!rootDir.exists()) return
         val path = rootDir.absolutePath
         if (!path.startsWith("/data/media/") && !path.startsWith("/mnt/expand/")) return
@@ -610,6 +660,9 @@ object RevPosixFs {
                 }
                 p = p.parentFile
             }
+        }
+        if (preferredGid in setOf(1023, 1078, 1079)) {
+            gid = preferredGid
         }
         val stack = ArrayDeque<File>()
         stack.addLast(rootDir)

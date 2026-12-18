@@ -34,6 +34,8 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
+import java.security.DigestInputStream
 import java.security.DigestOutputStream
 import java.security.MessageDigest
 import java.util.zip.Deflater
@@ -667,6 +669,26 @@ class RevAppBackupEngine(
         )
     }
 
+    private class NonClosingStream(private val delegate: InputStream) : InputStream() {
+        override fun read(): Int = delegate.read()
+        override fun read(b: ByteArray, off: Int, len: Int): Int = delegate.read(b, off, len)
+        override fun available(): Int = delegate.available()
+        override fun close() {
+            // Keep underlying DigestInputStream open so trailing bytes can be drained before SHA-256 check
+        }
+    }
+
+    internal fun resolveShizukuReadableStagingParent(backupsRootDir: File = backupsRoot): File {
+        return context.externalCacheDir?.takeIf {
+            it.exists() || runCatching { it.mkdirs() }.getOrDefault(false)
+        }?.takeIf {
+            RevSecurityGuards.isAllowedReadPath(it.absolutePath)
+        } ?: backupsRootDir.takeIf {
+            (it.exists() || runCatching { it.mkdirs() }.getOrDefault(false)) &&
+                RevSecurityGuards.isAllowedReadPath(it.absolutePath)
+        } ?: context.cacheDir
+    }
+
     suspend fun restoreAppLocalWithOutcomes(
         ref: String,
         passphrase: String,
@@ -680,13 +702,20 @@ class RevAppBackupEngine(
         privilegeProvider: PrivilegeProvider = StandardPrivilegeProvider(),
         skipUnavailablePlanning: Boolean = false,
         targetUserIdOverride: Int = -1,
+        preUnsealedManifestJson: JSONObject? = null,
+        preMatchedPassphrase: String? = null,
+        hasDependentParts: Boolean = false,
         onProgress: (Int, String, String) -> Unit
     ): Result<RevPrivilegedAppEngine.RestoreExecutionOutcome> = withContext(Dispatchers.IO) {
         val res = runCatching {
             val dir = File(ref)
-            val rawMfFile = File(dir, "manifest.json")
-            if (!rawMfFile.exists()) error("ERR_BAD_REF: manifest.json missing")
-            val rawManifest = JSONObject(rawMfFile.readText())
+            val rawManifest = if (preUnsealedManifestJson != null) {
+                preUnsealedManifestJson
+            } else {
+                val rawMfFile = File(dir, "manifest.json")
+                if (!rawMfFile.exists()) error("ERR_BAD_REF: manifest.json missing")
+                JSONObject(rawMfFile.readText())
+            }
             val pkg = rawManifest.optString("package", rawManifest.optString("scope_id", dir.parentFile?.name.orEmpty()))
             val skipReason = RevSecurityGuards.skipReasonForPackage(
                 packageName = pkg,
@@ -699,25 +728,41 @@ class RevAppBackupEngine(
             val candidatePasswords = store.resolveCandidatePasswords(pkg, passphrase)
             val primaryPass = candidatePasswords.firstOrNull().orEmpty()
             val oldPasses = candidatePasswords.drop(1)
-            val unsealRes = RevPasswordKeyring.unsealManifestWithFallback(dir, rawManifest, primaryPass, oldPasses, strict = false)
-            val effectivePass = unsealRes.matchedPassphrase.ifBlank { primaryPass }
-            val unifiedMf = unified.inspectBackup(ref, effectivePass)
-                ?: error("ERR_BAD_REF: Cannot parse manifest")
+            val effectivePass: String
+            val usedFallbackPass: Boolean
+            val unifiedMf: UnifiedManifest
+            if (preUnsealedManifestJson != null) {
+                effectivePass = preMatchedPassphrase?.takeIf { it.isNotBlank() } ?: primaryPass
+                usedFallbackPass = false
+                unifiedMf = UnifiedManifestCodec.fromJson(preUnsealedManifestJson, dir, BackupKind.APP)
+            } else {
+                val unsealRes = RevPasswordKeyring.unsealManifestWithFallback(dir, rawManifest, primaryPass, oldPasses, strict = false)
+                effectivePass = unsealRes.matchedPassphrase.ifBlank { primaryPass }
+                usedFallbackPass = unsealRes.usedFallbackPassword
+                unifiedMf = UnifiedManifestCodec.fromJson(unsealRes.manifest, dir, BackupKind.APP)
+            }
 
             val encrypted = unifiedMf.encrypted
             if (encrypted && candidatePasswords.isEmpty()) {
                 error("ERR_PASSPHRASE_REQUIRED: Enter passphrase to decrypt backup")
             }
+            var workingPass = effectivePass
 
             val cfg = store.readConfig()
             val effectiveUserId = if (targetUserIdOverride >= 0) targetUserIdOverride else unifiedMf.userId
             val effectiveItems = if (selectedItems.isEmpty()) setOf(BackupItemType.APK) else selectedItems
             val wantedKeys = effectiveItems.map { it.apiKey }.toSet()
-            val stageDir = File(context.cacheDir, "vdb_rest_${System.currentTimeMillis()}").apply { mkdirs() }
+            val effectiveHasDependentParts = hasDependentParts || (wantedKeys - "apk").isNotEmpty()
+            val stageParent = if (silentBackend == RevDaemonClient.Backend.SHIZUKU) {
+                resolveShizukuReadableStagingParent(store.backupsRoot)
+            } else {
+                context.cacheDir
+            }
+            val stageDir = File(stageParent, ".vdb_rest_${System.currentTimeMillis()}").apply { mkdirs() }
             val summaryParts = mutableListOf<String>()
             val partOutcomes = mutableListOf<PartOutcome>()
             val timingSpans = linkedMapOf<String, Long>()
-            if (unsealRes.usedFallbackPassword) {
+            if (usedFallbackPass) {
                 summaryParts.add("decrypted via keyring")
             }
 
@@ -725,12 +770,79 @@ class RevAppBackupEngine(
                 // 1. Restore & install APK FIRST (base + split APKs)
                 if ("apk" in wantedKeys) {
                     val apkStart = System.currentTimeMillis()
+                    val installedInTargetUser = if (effectiveUserId != 0 && silentBackend != null) {
+                        RevDaemonClient.queryPackageState(context, silentBackend, pkg, effectiveUserId).optBoolean("installed", false)
+                    } else {
+                        true
+                    }
+                    val installedPi = if (!installedInTargetUser) {
+                        null
+                    } else {
+                        runCatching {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                store.env.packageManager.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0L))
+                            } else {
+                                @Suppress("DEPRECATION")
+                                store.env.packageManager.getPackageInfo(pkg, 0)
+                            }
+                        }.getOrNull()
+                    }
+                    val installedVc = if (installedPi == null) {
+                        -1L
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        installedPi.longVersionCode
+                    } else {
+                        @Suppress("DEPRECATION")
+                        installedPi.versionCode.toLong()
+                    }
+                    val isInstalledSystemApp = installedPi?.applicationInfo?.let { ai ->
+                        (ai.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+                    } ?: false
+                    val backupVc = unifiedMf.appMeta?.versionCode ?: 0L
+                    val isDowngrade = installedVc > 0L && backupVc > 0L && backupVc < installedVc
+
+                    // Swift Backup parity: never downgrade system apps, and when restoring APK + Data onto a newer
+                    // installed version with downgrade disabled, skip APK extraction/install and continue data restore.
+                    if (isDowngrade && isInstalledSystemApp) {
+                        val skipMsg = "Skipped APK installation: system apps must not be downgraded (installed v$installedVc > backup v$backupVc)"
+                        val apkDt = System.currentTimeMillis() - apkStart
+                        timingSpans["apk"] = apkDt
+                        summaryParts.add(0, skipMsg)
+                        partOutcomes.add(
+                            PartOutcome(
+                                partId = "apk",
+                                label = "APK",
+                                status = PartOutcomeStatus.SKIPPED,
+                                durationMs = apkDt,
+                                errorCode = "ERR_SYSTEM_APP_DOWNGRADE",
+                                errorMessage = skipMsg
+                            )
+                        )
+                    } else if (isDowngrade && !allowDowngrade && effectiveHasDependentParts) {
+                        val skipMsg = "APK restore skipped because installed version ($installedVc) is newer than backup ($backupVc)"
+                        val apkDt = System.currentTimeMillis() - apkStart
+                        timingSpans["apk"] = apkDt
+                        summaryParts.add(0, skipMsg)
+                        partOutcomes.add(
+                            PartOutcome(
+                                partId = "apk",
+                                label = "APK",
+                                status = PartOutcomeStatus.SKIPPED,
+                                durationMs = apkDt,
+                                errorCode = "ERR_APK_DOWNGRADE_SKIPPED",
+                                errorMessage = skipMsg
+                            )
+                        )
+                    } else {
                     val apkAttempt = runCatching {
+                        if (isDowngrade && !allowDowngrade) {
+                            error("ERR_APK_DOWNGRADE: Installed version ($installedVc) is newer than backup ($backupVc). Enable APK downgrade in Restore options to proceed.")
+                        }
                         val apkPart = unifiedMf.parts.firstOrNull { it.partId == "apk" }
                         val archiveName = apkPart?.archiveFile?.ifBlank { null }
                             ?: rawManifest.optString("archive_file", "apk.zip")
-                        val expectedSha = apkPart?.sha256?.ifBlank { null }
-                            ?: rawManifest.optString("sha256", "")
+                        val expectedSha = (apkPart?.sha256?.ifBlank { null }
+                            ?: rawManifest.optString("sha256", "")).trim()
                         val archiveFile = File(dir, archiveName)
                         if (!archiveFile.exists()) error("ERR_MISSING_ARCHIVE: $archiveName not found")
 
@@ -738,87 +850,106 @@ class RevAppBackupEngine(
                         checkTargetFreeSpace(stageDir, apkSizeEst, cfg).getOrThrow()
                         checkTargetFreeSpace(Environment.getDataDirectory(), apkSizeEst, cfg).getOrThrow()
 
-                        onProgress(35, "verifying", "sha256")
-                        if (expectedSha.isNotBlank() && sha256OfFile(archiveFile) != expectedSha) {
-                            error("ERR_VERIFY: APK archive SHA-256 mismatch")
-                        }
-
-                        val apkStream = try {
-                            if (encrypted || RevVaultCrypto.isEncryptedContainer(archiveFile)) {
-                                onProgress(45, "decrypting", "aes-256-gcm")
-                                RevPasswordKeyring.openDecryptingStreamWithFallback(archiveFile, effectivePass, oldPasses).stream
-                            } else {
-                                BufferedInputStream(FileInputStream(archiveFile), 256 * 1024)
-                            }
-                        } catch (_: AEADBadTagException) {
-                            error("ERR_WRONG_PASSWORD: Wrong password or corrupted archive")
-                        }
-
-                        onProgress(55, "extracting", "apk")
+                        onProgress(45, "extracting", "apk")
                         val apkStage = File(stageDir, "apks").apply { mkdirs() }
                         val canonicalRoot = apkStage.canonicalPath + File.separator
                         val extractedApks = mutableListOf<File>()
-                        try {
-                            ZipInputStream(apkStream).use { zis ->
-                                val copyBuf = ByteArray(256 * 1024)
-                                var totalExtracted = 0L
-                                var entry = zis.nextEntry
-                                while (entry != null) {
-                                    val name = entry.name
-                                    if (name.startsWith("/") || name.contains("..")) {
-                                        error("ERR_UNSAFE_ARCHIVE: Unsafe entry '$name'")
-                                    }
-                                    val out = File(apkStage, name)
-                                    if (!out.canonicalPath.startsWith(canonicalRoot)) {
-                                        error("ERR_UNSAFE_ARCHIVE: Entry escapes staging root")
-                                    }
-                                    if (!entry.isDirectory) {
-                                        out.parentFile?.mkdirs()
-                                        FileOutputStream(out).use { fos ->
-                                            while (true) {
-                                                val n = zis.read(copyBuf)
-                                                if (n <= 0) break
-                                                totalExtracted += n
-                                                if (totalExtracted > MAX_ZIP_EXTRACT_BYTES) {
-                                                    error("ERR_UNSAFE_ARCHIVE: Zip extraction exceeded safety limit")
-                                                }
-                                                fos.write(copyBuf, 0, n)
+                        val isEncApk = encrypted || RevVaultCrypto.isEncryptedContainer(archiveFile)
+                        val shaDigest = if (expectedSha.isNotEmpty()) MessageDigest.getInstance("SHA-256") else null
+                        val rawBaseStream: InputStream = BufferedInputStream(FileInputStream(archiveFile), 256 * 1024).let { bis ->
+                            if (shaDigest != null) DigestInputStream(bis, shaDigest) else bis
+                        }
+
+                        rawBaseStream.use { rawIn ->
+                            val nonClosingRaw = NonClosingStream(rawIn)
+                            val apkStream = try {
+                                if (isEncApk) {
+                                    val dec = RevPasswordKeyring.openDecryptingStreamOverRawWithFallback(
+                                        fileForProbe = archiveFile,
+                                        rawStream = nonClosingRaw,
+                                        primaryPassphrase = workingPass,
+                                        oldPasswords = oldPasses
+                                    )
+                                    if (dec.matchedPassphrase.isNotBlank()) workingPass = dec.matchedPassphrase
+                                    dec.stream
+                                } else {
+                                    nonClosingRaw
+                                }
+                            } catch (e: Throwable) {
+                                if (RevPasswordKeyring.isWrongPasswordError(e)) {
+                                    error("ERR_WRONG_PASSWORD: Wrong password or corrupted archive")
+                                }
+                                throw e
+                            }
+
+                            try {
+                                apkStream.use { decOrRaw ->
+                                    ZipInputStream(NonClosingStream(decOrRaw)).use { zis ->
+                                        val copyBuf = ByteArray(256 * 1024)
+                                        var totalExtracted = 0L
+                                        var entry = zis.nextEntry
+                                        while (entry != null) {
+                                            val name = entry.name
+                                            if (name.startsWith("/") || name.contains("..")) {
+                                                error("ERR_UNSAFE_ARCHIVE: Unsafe entry '$name'")
                                             }
+                                            val out = File(apkStage, name)
+                                            if (!out.canonicalPath.startsWith(canonicalRoot)) {
+                                                error("ERR_UNSAFE_ARCHIVE: Entry escapes staging root")
+                                            }
+                                            if (!entry.isDirectory) {
+                                                out.parentFile?.mkdirs()
+                                                BufferedOutputStream(FileOutputStream(out), 256 * 1024).use { fos ->
+                                                    while (true) {
+                                                        val n = zis.read(copyBuf)
+                                                        if (n <= 0) break
+                                                        totalExtracted += n
+                                                        if (totalExtracted > MAX_ZIP_EXTRACT_BYTES) {
+                                                            error("ERR_UNSAFE_ARCHIVE: Zip extraction exceeded safety limit")
+                                                        }
+                                                        fos.write(copyBuf, 0, n)
+                                                    }
+                                                }
+                                                if (entry.time > 0L) runCatching { out.setLastModified(entry.time) }
+                                                if (out.name.endsWith(".apk", ignoreCase = true)) extractedApks.add(out)
+                                            }
+                                            zis.closeEntry()
+                                            entry = zis.nextEntry
                                         }
-                                        if (entry.time > 0L) runCatching { out.setLastModified(entry.time) }
-                                        if (out.name.endsWith(".apk", ignoreCase = true)) extractedApks.add(out)
                                     }
-                                    zis.closeEntry()
-                                    entry = zis.nextEntry
+                                    // Drain remaining ZIP central directory bytes through AEAD stream so final GCM tag is always verified
+                                    val aeadDrain = ByteArray(64 * 1024)
+                                    while (decOrRaw.read(aeadDrain) >= 0) {
+                                        // authenticate final chunk
+                                    }
+                                }
+                            } catch (e: Throwable) {
+                                if (RevPasswordKeyring.isWrongPasswordError(e)) {
+                                    error("ERR_WRONG_PASSWORD: Wrong password or corrupted archive")
+                                }
+                                throw e
+                            }
+
+                            if (shaDigest != null) {
+                                val drainBuf = ByteArray(64 * 1024)
+                                while (rawIn.read(drainBuf) >= 0) {
+                                    // Drain remaining ZIP central directory / AEAD final tag bytes for full-file SHA-256
+                                }
+                                val actualSha = shaDigest.digest().joinToString("") { "%02x".format(it) }
+                                if (!actualSha.equals(expectedSha, ignoreCase = true)) {
+                                    error("ERR_VERIFY: APK archive SHA-256 mismatch")
                                 }
                             }
-                        } catch (_: AEADBadTagException) {
-                            error("ERR_WRONG_PASSWORD: Wrong password or corrupted archive")
                         }
                         if (extractedApks.isEmpty()) {
                             error("ERR_NO_APK: No APK files extracted from $archiveName")
                         }
-
-                        val installedInTargetUser = if (effectiveUserId != 0 && silentBackend != null) {
-                            RevDaemonClient.queryPackageState(context, silentBackend, pkg, effectiveUserId).optBoolean("installed", false)
-                        } else {
-                            true
-                        }
-                        val installedVc = if (!installedInTargetUser) {
-                            -1L
-                        } else {
-                            runCatching {
-                                val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    store.env.packageManager.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0L))
-                                } else {
-                                    @Suppress("DEPRECATION")
-                                    store.env.packageManager.getPackageInfo(pkg, 0)
-                                }
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pi.longVersionCode else @Suppress("DEPRECATION") pi.versionCode.toLong()
-                            }.getOrDefault(-1L)
-                        }
-                        val backupVc = unifiedMf.appMeta?.versionCode ?: 0L
-                        val isDowngrade = installedVc > 0L && backupVc > 0L && backupVc < installedVc
+                        extractedApks.sortWith(
+                            compareBy<File> {
+                                val n = it.name.lowercase()
+                                if (n == "base.apk" || n == "base-master.apk" || n.startsWith("base_")) 0 else 1
+                            }.thenBy { it.name }
+                        )
 
                         val effectiveInstaller = when {
                             installerPackage.isNotBlank() -> installerPackage
@@ -840,9 +971,6 @@ class RevAppBackupEngine(
 
                         var downgradeInstallMsg: String? = null
                         if (isDowngrade && silentBackend != null && extractedApks.isNotEmpty()) {
-                            if (!allowDowngrade) {
-                                error("ERR_APK_DOWNGRADE: Installed version ($installedVc) is newer than backup ($backupVc). Enable APK downgrade in Restore options to proceed.")
-                            }
                             val userId = effectiveUserId
                             if (inPlaceDowngrade || silentBackend != RevDaemonClient.Backend.ROOT) {
                                 onProgress(72, "downgrading-inplace", pkg)
@@ -1059,24 +1187,33 @@ class RevAppBackupEngine(
                                 errorMessage = errMsg
                             )
                         )
-                        for (remKey in (wantedKeys - "apk")) {
-                            partOutcomes.add(
-                                PartOutcome(
-                                    partId = remKey,
-                                    label = remKey.uppercase(),
-                                    status = PartOutcomeStatus.SKIPPED,
-                                    errorCode = "ERR_NOT_INSTALLED",
-                                    errorMessage = "App must be installed to restore other data parts"
-                                )
+                        val stillInstalledForData = code.contains("DOWNGRADE") && (wantedKeys - "apk").isNotEmpty() && (
+                            (effectiveUserId == 0 && installer.isPackageInstalled(pkg, -1L)) ||
+                                (silentBackend != null && RevDaemonClient.queryPackageState(context, silentBackend, pkg, effectiveUserId).optBoolean("installed", false))
                             )
+                        if (!stillInstalledForData) {
+                            for (remKey in (wantedKeys - "apk")) {
+                                partOutcomes.add(
+                                    PartOutcome(
+                                        partId = remKey,
+                                        label = remKey.uppercase(),
+                                        status = PartOutcomeStatus.SKIPPED,
+                                        errorCode = "ERR_NOT_INSTALLED",
+                                        errorMessage = "App must be installed to restore other data parts"
+                                    )
+                                )
+                            }
+                            appendAudit("restore", pkg, "error", errMsg, code)
+                            return@runCatching RevPrivilegedAppEngine.RestoreExecutionOutcome(
+                                summary = errMsg,
+                                partResults = partOutcomes,
+                                runStatus = OperationRunStatus.FAILED,
+                                timingSpans = timingSpans
+                            )
+                        } else {
+                            summaryParts.add(0, "APK downgrade failed; continuing data restore on installed app")
                         }
-                        appendAudit("restore", pkg, "error", errMsg, code)
-                        return@runCatching RevPrivilegedAppEngine.RestoreExecutionOutcome(
-                            summary = errMsg,
-                            partResults = partOutcomes,
-                            runStatus = OperationRunStatus.FAILED,
-                            timingSpans = timingSpans
-                        )
+                    }
                     }
                 }
 
@@ -1155,11 +1292,7 @@ class RevAppBackupEngine(
                         if (!arcFile.exists()) error("ERR_MISSING_ARCHIVE: Archive ${part.archiveFile} not found for $type")
                         if (targetPath.isBlank()) error("ERR_INVALID_TARGET: Missing target path for $type")
 
-                        onProgress(88, "verifying", type)
-                        if (part.sha256.isNotBlank() && sha256OfFile(arcFile) != part.sha256) {
-                            error("ERR_VERIFY: Checksum mismatch for $type")
-                        }
-
+                        onProgress(88, "extracting", type)
                         val targetDir = File(targetPath)
                         val estBytes = part.sizeBytes.takeIf { it > 0L } ?: arcFile.length()
                         checkTargetFreeSpace(targetDir, estBytes, cfg).getOrThrow()
@@ -1169,89 +1302,152 @@ class RevAppBackupEngine(
 
                         val baseArcName = part.archiveFile.lowercase().removeSuffix(".rvb2").removeSuffix(".enc")
                         val isTarArchive = baseArcName.contains(".tar")
+                        val expectedPartSha = part.sha256.trim()
                         var restoredFiles = 0
                         if (isTarArchive) {
-                            val passForTar = if (encrypted || RevVaultCrypto.isEncryptedContainer(arcFile)) {
-                                RevPasswordKeyring.resolveWorkingPassphrase(arcFile, candidatePasswords)?.first ?: effectivePass
-                            } else ""
-                            var stats = RevArchiveEngine.unpackArchiveToTargets(
-                                archiveFile = arcFile,
-                                targets = listOf(
-                                    RevArchiveEngine.RestoreTarget(
-                                        archivePrefix = "ce",
-                                        targetDir = targetDir,
-                                        restoreSelinux = false,
-                                        requireExplicitOwnership = false
-                                    )
-                                ),
-                                passphrase = passForTar,
-                                cleanRestore = false
-                            )
-                            if (stats.entriesProcessed == 0) {
-                                stats = RevArchiveEngine.unpackArchiveToTargets(
+                            val isEncTar = encrypted || RevVaultCrypto.isEncryptedContainer(arcFile)
+                            fun unpackTarWithPass(pass: String): RevArchiveEngine.ArchiveStats {
+                                var s = RevArchiveEngine.unpackArchiveToTargets(
                                     archiveFile = arcFile,
                                     targets = listOf(
                                         RevArchiveEngine.RestoreTarget(
-                                            archivePrefix = "",
+                                            archivePrefix = "ce",
                                             targetDir = targetDir,
                                             restoreSelinux = false,
                                             requireExplicitOwnership = false
                                         )
                                     ),
-                                    passphrase = passForTar,
-                                    cleanRestore = false
+                                    passphrase = pass,
+                                    cleanRestore = false,
+                                    expectedSha256 = expectedPartSha
                                 )
+                                if (s.entriesProcessed == 0) {
+                                    s = RevArchiveEngine.unpackArchiveToTargets(
+                                        archiveFile = arcFile,
+                                        targets = listOf(
+                                            RevArchiveEngine.RestoreTarget(
+                                                archivePrefix = "",
+                                                targetDir = targetDir,
+                                                restoreSelinux = false,
+                                                requireExplicitOwnership = false
+                                            )
+                                        ),
+                                        passphrase = pass,
+                                        cleanRestore = false,
+                                        expectedSha256 = expectedPartSha
+                                    )
+                                }
+                                return s
+                            }
+                            val stats = if (!isEncTar) {
+                                unpackTarWithPass("")
+                            } else {
+                                try {
+                                    unpackTarWithPass(workingPass)
+                                } catch (e: Throwable) {
+                                    if (RevPasswordKeyring.isWrongPasswordError(e) && oldPasses.isNotEmpty()) {
+                                        val fallbackPass = RevPasswordKeyring.resolveWorkingPassphrase(arcFile, oldPasses)?.first
+                                            ?: throw e
+                                        workingPass = fallbackPass
+                                        unpackTarWithPass(fallbackPass)
+                                    } else {
+                                        throw e
+                                    }
+                                }
                             }
                             restoredFiles = stats.entriesProcessed
                         } else {
-                            val partStream = try {
-                                if (encrypted || RevVaultCrypto.isEncryptedContainer(arcFile)) {
-                                    RevPasswordKeyring.openDecryptingStreamWithFallback(arcFile, effectivePass, oldPasses).stream
-                                } else {
-                                    BufferedInputStream(FileInputStream(arcFile), 256 * 1024)
-                                }
-                            } catch (_: AEADBadTagException) {
-                                error("ERR_WRONG_PASSWORD: Wrong password or corrupted archive for $type")
+                            val zipStage = File(stageDir, "part_$type").apply {
+                                deleteRecursively()
+                                mkdirs()
                             }
-                            val canonicalTarget = targetDir.canonicalPath + File.separator
-                            try {
-                                ZipInputStream(partStream).use { zis ->
-                                    val copyBuf = ByteArray(256 * 1024)
-                                    var totalExtracted = 0L
-                                    var entry = zis.nextEntry
-                                    while (entry != null) {
-                                        if (entry.name.contains("..") || entry.name.startsWith("/")) {
-                                            error("ERR_UNSAFE_ARCHIVE: Unsafe entry '${entry.name}' in $type")
-                                        }
-                                        val out = File(targetDir, entry.name)
-                                        if (!out.canonicalPath.startsWith(canonicalTarget)) {
-                                            error("ERR_UNSAFE_ARCHIVE: Entry escapes target root in $type")
-                                        }
-                                        if (entry.isDirectory) {
-                                            out.mkdirs()
-                                        } else {
-                                            out.parentFile?.mkdirs()
-                                            FileOutputStream(out).use { fos ->
-                                                while (true) {
-                                                    val n = zis.read(copyBuf)
-                                                    if (n <= 0) break
-                                                    totalExtracted += n
-                                                    if (totalExtracted > MAX_ZIP_EXTRACT_BYTES) {
-                                                        error("ERR_UNSAFE_ARCHIVE: Zip extraction exceeded safety limit in $type")
-                                                    }
-                                                    fos.write(copyBuf, 0, n)
+                            val canonicalStage = zipStage.canonicalPath + File.separator
+                            val isEncZip = encrypted || RevVaultCrypto.isEncryptedContainer(arcFile)
+                            val shaDigest = if (expectedPartSha.isNotEmpty()) MessageDigest.getInstance("SHA-256") else null
+                            val rawBaseStream: InputStream = BufferedInputStream(FileInputStream(arcFile), 256 * 1024).let { bis ->
+                                if (shaDigest != null) DigestInputStream(bis, shaDigest) else bis
+                            }
+                            rawBaseStream.use { rawIn ->
+                                val nonClosingRaw = NonClosingStream(rawIn)
+                                val partStream = try {
+                                    if (isEncZip) {
+                                        val dec = RevPasswordKeyring.openDecryptingStreamOverRawWithFallback(
+                                            fileForProbe = arcFile,
+                                            rawStream = nonClosingRaw,
+                                            primaryPassphrase = workingPass,
+                                            oldPasswords = oldPasses
+                                        )
+                                        if (dec.matchedPassphrase.isNotBlank()) workingPass = dec.matchedPassphrase
+                                        dec.stream
+                                    } else {
+                                        nonClosingRaw
+                                    }
+                                } catch (e: Throwable) {
+                                    if (RevPasswordKeyring.isWrongPasswordError(e)) {
+                                        error("ERR_WRONG_PASSWORD: Wrong password or corrupted archive for $type")
+                                    }
+                                    throw e
+                                }
+                                try {
+                                    partStream.use { decOrRaw ->
+                                        ZipInputStream(NonClosingStream(decOrRaw)).use { zis ->
+                                            val copyBuf = ByteArray(256 * 1024)
+                                            var totalExtracted = 0L
+                                            var entry = zis.nextEntry
+                                            while (entry != null) {
+                                                if (entry.name.contains("..") || entry.name.startsWith("/")) {
+                                                    error("ERR_UNSAFE_ARCHIVE: Unsafe entry '${entry.name}' in $type")
                                                 }
+                                                val out = File(zipStage, entry.name)
+                                                if (!out.canonicalPath.startsWith(canonicalStage)) {
+                                                    error("ERR_UNSAFE_ARCHIVE: Entry escapes target root in $type")
+                                                }
+                                                if (entry.isDirectory) {
+                                                    out.mkdirs()
+                                                } else {
+                                                    out.parentFile?.mkdirs()
+                                                    BufferedOutputStream(FileOutputStream(out), 256 * 1024).use { fos ->
+                                                        while (true) {
+                                                            val n = zis.read(copyBuf)
+                                                            if (n <= 0) break
+                                                            totalExtracted += n
+                                                            if (totalExtracted > MAX_ZIP_EXTRACT_BYTES) {
+                                                                error("ERR_UNSAFE_ARCHIVE: Zip extraction exceeded safety limit in $type")
+                                                            }
+                                                            fos.write(copyBuf, 0, n)
+                                                        }
+                                                    }
+                                                    if (entry.time > 0L) runCatching { out.setLastModified(entry.time) }
+                                                    restoredFiles++
+                                                }
+                                                zis.closeEntry()
+                                                entry = zis.nextEntry
                                             }
-                                            if (entry.time > 0L) runCatching { out.setLastModified(entry.time) }
-                                            restoredFiles++
                                         }
-                                        zis.closeEntry()
-                                        entry = zis.nextEntry
+                                        val aeadDrain = ByteArray(64 * 1024)
+                                        while (decOrRaw.read(aeadDrain) >= 0) {
+                                            // authenticate final AEAD chunk
+                                        }
+                                    }
+                                } catch (e: Throwable) {
+                                    if (RevPasswordKeyring.isWrongPasswordError(e)) {
+                                        error("ERR_WRONG_PASSWORD: Wrong password or corrupted archive for $type")
+                                    }
+                                    throw e
+                                }
+                                if (shaDigest != null) {
+                                    val drainBuf = ByteArray(64 * 1024)
+                                    while (rawIn.read(drainBuf) >= 0) {
+                                        // Drain remaining trailer bytes for full-file SHA-256 verification
+                                    }
+                                    val actualSha = shaDigest.digest().joinToString("") { "%02x".format(it) }
+                                    if (!actualSha.equals(expectedPartSha, ignoreCase = true)) {
+                                        error("ERR_VERIFY: Checksum mismatch for $type")
                                     }
                                 }
-                            } catch (_: AEADBadTagException) {
-                                error("ERR_WRONG_PASSWORD: Wrong password or corrupted archive for $type")
                             }
+                            zipStage.copyRecursively(targetDir, overwrite = true)
+                            runCatching { zipStage.deleteRecursively() }
                         }
                         if (restoredFiles == 0 && arcFile.length() > 0L) {
                             error("ERR_EMPTY_EXTRACT: Archive ${part.archiveFile} extracted 0 entries")

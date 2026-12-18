@@ -395,4 +395,169 @@ class RevV26ParityEnginesTest {
         assertTrue(advCandidates.contains("custom-pass-v2"))
         assertTrue(advCandidates.contains("custom-pass-v1"))
     }
+
+    @Test
+    fun swiftCrossCheck_downgradeSkipContinuesDataSystemAppGuardAndAccountsLocalScan() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val shadowPm = org.robolectric.Shadows.shadowOf(ctx.packageManager)
+        val env = EngineEnvironment(
+            appContext = ctx,
+            stateDir = tempFolder.newFolder("swift_cc_state"),
+            defaultBackupRoot = tempFolder.newFolder("swift_cc_vault")
+        )
+        val store = RevVaultStore(env)
+        val browser = com.revbackup.core.engine.RevVaultBrowserEngine(store)
+        val appEngine = com.revbackup.core.engine.RevAppBackupEngine(store, browser)
+        val installer = com.revbackup.core.installer.LocalPackageInstaller(env)
+
+        // 1. User app installed at v200 while backup is v100:
+        //    - APK-only restore with allowDowngrade=false -> fails with ERR_APK_DOWNGRADE
+        //    - APK + MEDIA restore with allowDowngrade=false -> skips APK downgrade and restores MEDIA cleanly!
+        val userPkg = "com.example.newerapp"
+        shadowPm.installPackage(
+            android.content.pm.PackageInfo().apply {
+                packageName = userPkg
+                longVersionCode = 200L
+                versionName = "2.0.0"
+                applicationInfo = android.content.pm.ApplicationInfo().apply {
+                    packageName = userPkg
+                    flags = 0
+                }
+            }
+        )
+
+        val backupDir = tempFolder.newFolder("backup_newerapp_100")
+        val mediaSrcDir = tempFolder.newFolder("media_src").apply {
+            File(this, "voice_note.ogg").writeText("ogg-audio-payload")
+        }
+        val mediaArc = File(backupDir, "media.tar.gz")
+        val packedMedia = com.revbackup.core.archive.RevArchiveEngine.packTreesToArchive(
+            sources = listOf(com.revbackup.core.archive.RevArchiveEngine.TreeSource(mediaSrcDir, "ce", excludeCache = false)),
+            outArchiveFile = mediaArc,
+            codec = "gzip"
+        )
+        File(backupDir, "apk.zip").writeText("not-even-extracted-when-skipped")
+        val mediaTargetDir = tempFolder.newFolder("media_restored_target")
+        File(backupDir, "manifest.json").writeText(
+            org.json.JSONObject().apply {
+                put("schema_version", 2)
+                put("kind", "app")
+                put("backup_id", "20261218_100000_100")
+                put("scope_id", userPkg)
+                put("package", userPkg)
+                put("label", "Newer App")
+                put("version_name", "1.0.0")
+                put("version_code", 100L)
+                put("encrypted", false)
+                put(
+                    "parts",
+                    org.json.JSONArray()
+                        .put(
+                            org.json.JSONObject()
+                                .put("part_id", "apk")
+                                .put("archive_file", "apk.zip")
+                                .put("status", "SUCCESS")
+                                .put("size_bytes", 32L)
+                        )
+                        .put(
+                            org.json.JSONObject()
+                                .put("part_id", "media")
+                                .put("archive_file", "media.tar.gz")
+                                .put("sha256", packedMedia.archiveSha256)
+                                .put("source_path", mediaTargetDir.absolutePath)
+                                .put("status", "SUCCESS")
+                                .put("size_bytes", mediaArc.length())
+                        )
+                )
+            }.toString(2)
+        )
+
+        val apkOnlyOutcome = appEngine.restoreAppLocalWithOutcomes(
+            ref = backupDir.absolutePath,
+            passphrase = "",
+            selectedItems = setOf(com.revbackup.core.model.BackupItemType.APK),
+            installer = installer,
+            allowDowngrade = false,
+            onProgress = { _, _, _ -> }
+        ).getOrThrow()
+        assertEquals(com.revbackup.core.model.OperationRunStatus.FAILED, apkOnlyOutcome.runStatus)
+        assertEquals("ERR_APK_DOWNGRADE", apkOnlyOutcome.partResults.single().errorCode)
+
+        val apkAndMediaOutcome = appEngine.restoreAppLocalWithOutcomes(
+            ref = backupDir.absolutePath,
+            passphrase = "",
+            selectedItems = setOf(com.revbackup.core.model.BackupItemType.APK, com.revbackup.core.model.BackupItemType.MEDIA),
+            installer = installer,
+            allowDowngrade = false,
+            onProgress = { _, _, _ -> }
+        ).getOrThrow()
+        assertEquals(com.revbackup.core.model.OperationRunStatus.SUCCESS, apkAndMediaOutcome.runStatus)
+        val apkPart = apkAndMediaOutcome.partResults.first { it.partId == "apk" }
+        val mediaPart = apkAndMediaOutcome.partResults.first { it.partId == "media" }
+        assertEquals(com.revbackup.core.model.PartOutcomeStatus.SKIPPED, apkPart.status)
+        assertEquals("ERR_APK_DOWNGRADE_SKIPPED", apkPart.errorCode)
+        assertEquals(com.revbackup.core.model.PartOutcomeStatus.SUCCESS, mediaPart.status)
+        assertEquals("ogg-audio-payload", File(mediaTargetDir, "voice_note.ogg").readText())
+
+        // 2. System app installed at v500 vs backup v100: even with allowDowngrade=true, system app must NEVER be downgraded!
+        val sysPkg = "com.android.fake.sysapp"
+        shadowPm.installPackage(
+            android.content.pm.PackageInfo().apply {
+                packageName = sysPkg
+                longVersionCode = 500L
+                versionName = "5.0"
+                applicationInfo = android.content.pm.ApplicationInfo().apply {
+                    packageName = sysPkg
+                    flags = android.content.pm.ApplicationInfo.FLAG_SYSTEM
+                }
+            }
+        )
+        val sysBackupDir = tempFolder.newFolder("backup_sysapp_100").apply {
+            File(this, "apk.zip").writeText("unused")
+            File(this, "manifest.json").writeText(
+                org.json.JSONObject()
+                    .put("schema_version", 2)
+                    .put("kind", "app")
+                    .put("scope_id", sysPkg)
+                    .put("package", sysPkg)
+                    .put("version_code", 100L)
+                    .put("encrypted", false)
+                    .put(
+                        "parts",
+                        org.json.JSONArray().put(
+                            org.json.JSONObject()
+                                .put("part_id", "apk")
+                                .put("archive_file", "apk.zip")
+                                .put("status", "SUCCESS")
+                        )
+                    )
+                    .toString()
+            )
+        }
+        val sysOutcome = appEngine.restoreAppLocalWithOutcomes(
+            ref = sysBackupDir.absolutePath,
+            passphrase = "",
+            selectedItems = setOf(com.revbackup.core.model.BackupItemType.APK),
+            installer = installer,
+            allowDowngrade = true,
+            onProgress = { _, _, _ -> }
+        ).getOrThrow()
+        assertEquals(com.revbackup.core.model.PartOutcomeStatus.SKIPPED, sysOutcome.partResults.single().status)
+        assertEquals("ERR_SYSTEM_APP_DOWNGRADE", sysOutcome.partResults.single().errorCode)
+
+        // 3. Swift Backup v5 folder layout: SwiftBackup/accounts/<id>/backups/apps/local/<pkg>/...
+        val swiftRoot = tempFolder.newFolder("SwiftBackup")
+        val swiftLeaf = File(swiftRoot, "accounts/1092837465/backups/apps/local/org.telegram.messenger/20261218").apply {
+            mkdirs()
+            File(this, "base.apk").writeBytes(ByteArray(128) { 0x50 })
+            File(this, "org.telegram.messenger_data.tar.zst").writeBytes(ByteArray(64) { 0x28 })
+        }
+        val phoneDataEngine = com.revbackup.core.phonedata.RevPhoneDataEngine(ctx, store)
+        val importer = com.revbackup.core.cloud.SwiftBackupImporter(ctx, store, installer, phoneDataEngine)
+        val discovered = importer.scanDirectory(swiftRoot.absolutePath)
+        assertTrue(
+            "Must discover Swift v5 accounts/<id>/backups/apps/local backups: got ${discovered.map { it.ref }}",
+            discovered.any { it.packageName == "org.telegram.messenger" && it.ref == swiftLeaf.absolutePath }
+        )
+    }
 }

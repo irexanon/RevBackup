@@ -355,6 +355,32 @@ object RevDaemonClient {
     suspend fun restoreVerifierGuardIfNeeded(context: Context, backend: Backend): Boolean =
         callDaemonBoolean(context, backend) { it.restoreVerifierGuardIfNeeded() }
 
+    suspend fun beginBatchVerifierGuard(context: Context, backend: Backend): Boolean =
+        callDaemonBoolean(context, backend) { it.beginBatchVerifierGuard() }
+
+    suspend fun endBatchVerifierGuard(context: Context, backend: Backend): Boolean =
+        callDaemonBoolean(context, backend) { it.endBatchVerifierGuard() }
+
+    suspend fun applyPermissionsAndAppOpsBatch(
+        context: Context,
+        backend: Backend,
+        packageName: String,
+        userId: Int,
+        grantPerms: List<String>,
+        revokePerms: List<String>,
+        pkgOps: List<String>,
+        uidOps: List<String>
+    ): JSONObject = callDaemonJson(context, backend) { d ->
+        d.applyPermissionsAndAppOpsBatch(
+            packageName,
+            userId,
+            grantPerms.toTypedArray(),
+            revokePerms.toTypedArray(),
+            pkgOps.toTypedArray(),
+            uidOps.toTypedArray()
+        )
+    }
+
     suspend fun getBatteryWhitelist(context: Context, backend: Backend, packageName: String): Boolean =
         callDaemonBoolean(context, backend) { it.getBatteryWhitelist(packageName) }
 
@@ -573,12 +599,20 @@ object RevDaemonClient {
         restoreSelinux: Boolean = true,
         cleanRestore: Boolean = false,
         passphrase: String = "",
+        expectedSha256: String = "",
         onProgress: (percent: Int, phase: String, item: String, done: Long, total: Long) -> Unit = { _, _, _, _, _ -> }
     ): JSONObject = callDaemonJson(context, backend) { daemon ->
-        daemon.restoreAppDataTree(
-            packageName, archivePath, targetDataDir, targetDeDataDir,
-            targetUid, targetGid, cacheGid, restoreSelinux, cleanRestore, passphrase, progressCallback(onProgress)
-        )
+        if (expectedSha256.isNotBlank()) {
+            daemon.restoreAppDataTreeWithChecksum(
+                packageName, archivePath, expectedSha256, targetDataDir, targetDeDataDir,
+                targetUid, targetGid, cacheGid, restoreSelinux, cleanRestore, passphrase, progressCallback(onProgress)
+            )
+        } else {
+            daemon.restoreAppDataTree(
+                packageName, archivePath, targetDataDir, targetDeDataDir,
+                targetUid, targetGid, cacheGid, restoreSelinux, cleanRestore, passphrase, progressCallback(onProgress)
+            )
+        }
     }
 
     suspend fun getAppLocales(context: Context, backend: Backend, packageName: String, userId: Int): JSONObject =
@@ -675,9 +709,14 @@ object RevDaemonClient {
         userId: Int,
         targetUid: Int,
         archivePath: String,
-        passphrase: String = ""
+        passphrase: String = "",
+        expectedSha256: String = ""
     ): JSONObject = callDaemonJson(context, backend) { d ->
-        d.restoreArtProfiles(packageName, userId, targetUid, archivePath, passphrase)
+        if (expectedSha256.isNotBlank()) {
+            d.restoreArtProfilesWithChecksum(packageName, userId, targetUid, archivePath, expectedSha256, passphrase)
+        } else {
+            d.restoreArtProfiles(packageName, userId, targetUid, archivePath, passphrase)
+        }
     }
 
     suspend fun unbind(context: Context) = bindMutex.withLock {

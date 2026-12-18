@@ -815,6 +815,7 @@ private fun RevBackupAppShell(
                             onSearchBarToggle = vm::setSearchBarOpen,
                             onFilterChange = vm::updateAppFilter,
                             onSortChange = vm::updateSortOrder,
+                            onApplySortAndFilters = vm::applyAppsSortAndFilters,
                             onUserSelect = vm::refreshApps,
                             onRefresh = { vm.refreshApps() },
                             onToggleSelect = vm::toggleSelectPackage,
@@ -1276,7 +1277,6 @@ private fun RevBackupAppShell(
                             rightActions = uiPrefs.rightSwipeActions,
                             onSave = { left, right ->
                                 vm.setSwipeActions(left, right)
-                                popSub()
                             },
                             onBack = { popSub() }
                         )

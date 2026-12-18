@@ -80,21 +80,40 @@ class RevPhoneDataEngine(
      * (`ACCESS_RESTRICTED_SETTINGS` / op 119), grant SMS/CallLog/Contacts/Calendar runtime
      * permissions, and enable `WRITE_SMS` AppOp so telephony backup & restore work without prompts.
      */
+    private fun hasActiveShizuku(): Boolean = runCatching {
+        rikka.shizuku.Shizuku.pingBinder() &&
+            rikka.shizuku.Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+    }.getOrDefault(false)
+
     private suspend fun grantViaRootIfPossible(categories: Collection<String>, write: Boolean = false): Boolean {
         val pkg = context.packageName
+        val myUserId = android.os.Process.myUid() / 100_000
+        val shizukuReady = hasActiveShizuku()
         var smsAllowlisted = false
         if ("messages" in categories || "call_logs" in categories) {
             smsAllowlisted = runCatching {
-                RevDaemonClient.ensureSmsPermissionAllowlisted(context, RevDaemonClient.Backend.ROOT, pkg, 0)
+                RevDaemonClient.ensureSmsPermissionAllowlisted(context, RevDaemonClient.Backend.ROOT, pkg, myUserId)
             }.getOrDefault(false)
-            if (!smsAllowlisted) {
+            if (!smsAllowlisted && shizukuReady) {
                 smsAllowlisted = runCatching {
-                    if (rikka.shizuku.Shizuku.pingBinder() &&
-                        rikka.shizuku.Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
-                    ) {
-                        RevDaemonClient.ensureSmsPermissionAllowlisted(context, RevDaemonClient.Backend.SHIZUKU, pkg, 0)
-                    } else false
+                    RevDaemonClient.ensureSmsPermissionAllowlisted(context, RevDaemonClient.Backend.SHIZUKU, pkg, myUserId)
                 }.getOrDefault(false)
+            }
+            if ("messages" in categories && android.os.Build.VERSION.SDK_INT >= 35) {
+                val rrmRoot = runCatching {
+                    RevDaemonClient.setAppOp(
+                        context, RevDaemonClient.Backend.ROOT, pkg,
+                        "READ_RESTRICTED_MESSAGES", "allow", userId = myUserId, uidMode = true
+                    ) == 0
+                }.getOrDefault(false)
+                if (!rrmRoot && shizukuReady) {
+                    runCatching {
+                        RevDaemonClient.setAppOp(
+                            context, RevDaemonClient.Backend.SHIZUKU, pkg,
+                            "READ_RESTRICTED_MESSAGES", "allow", userId = myUserId, uidMode = true
+                        )
+                    }
+                }
             }
         }
 
@@ -109,19 +128,27 @@ class RevPhoneDataEngine(
         if (missing.isNotEmpty()) {
             var allGrantedViaDaemon = true
             for (perm in missing) {
-                val ok = runCatching {
-                    RevDaemonClient.grantPermission(context, RevDaemonClient.Backend.ROOT, pkg, perm) == 0
+                var ok = runCatching {
+                    RevDaemonClient.grantPermission(context, RevDaemonClient.Backend.ROOT, pkg, perm, myUserId) == 0
                 }.getOrDefault(false)
+                if (!ok && shizukuReady) {
+                    ok = runCatching {
+                        RevDaemonClient.grantPermission(context, RevDaemonClient.Backend.SHIZUKU, pkg, perm, myUserId) == 0
+                    }.getOrDefault(false)
+                }
                 if (!ok) allGrantedViaDaemon = false
             }
             if (!allGrantedViaDaemon) {
                 runCatching {
                     val cmd = buildString {
-                        append("cmd appops set $pkg ACCESS_RESTRICTED_SETTINGS allow; ")
-                        if (write && "messages" in categories) {
-                            append("appops set $pkg WRITE_SMS allow; ")
+                        append("cmd appops set --user $myUserId $pkg ACCESS_RESTRICTED_SETTINGS allow; ")
+                        if ("messages" in categories && android.os.Build.VERSION.SDK_INT >= 35) {
+                            append("cmd appops set --user $myUserId --uid $pkg READ_RESTRICTED_MESSAGES allow; ")
                         }
-                        missing.forEach { append("pm grant $pkg $it; ") }
+                        if (write && "messages" in categories) {
+                            append("appops set --user $myUserId $pkg WRITE_SMS allow; ")
+                        }
+                        missing.forEach { append("pm grant --user $myUserId $pkg $it; ") }
                         append("true")
                     }
                     val rootRes = com.revbackup.core.privilege.RootShell.execRoot(cmd)
@@ -224,7 +251,7 @@ class RevPhoneDataEngine(
                 error("Select at least one phone data category to back up.")
             }
 
-            if (isRooted) grantViaRootIfPossible(wanted)
+            if (isRooted || hasActiveShizuku()) grantViaRootIfPossible(wanted)
             // One folder per data type (like Swift): phone_data/messages, call_logs, wifi, wallpapers, ...
             val scope = wanted.singleOrNull()?.let {
                 when (it) {
@@ -569,18 +596,35 @@ class RevPhoneDataEngine(
                 }
 
                 onProgress(50, "extracting", archiveFile.name)
-                ZipInputStream(BufferedInputStream(rawStream)).use { zis ->
-                    var entry = zis.nextEntry
-                    while (entry != null) {
-                        val safeName = SecurityValidators.sanitizeArchiveEntry(entry.name)
-                        if (safeName != null && !entry.isDirectory) {
-                            val out = SecurityValidators.requirePathUnderTarget(stageDir, safeName)
-                            out.parentFile?.mkdirs()
-                            FileOutputStream(out).use { zis.copyTo(it) }
+                try {
+                    rawStream.use { decOrRaw ->
+                        val nonClosing = object : java.io.FilterInputStream(decOrRaw) {
+                            override fun close() { /* Keep outer stream open so AEAD trailing GCM chunk is verified */ }
                         }
-                        zis.closeEntry()
-                        entry = zis.nextEntry
+                        ZipInputStream(BufferedInputStream(nonClosing)).use { zis ->
+                            var entry = zis.nextEntry
+                            while (entry != null) {
+                                val safeName = SecurityValidators.sanitizeArchiveEntry(entry.name)
+                                if (safeName != null && !entry.isDirectory) {
+                                    val out = SecurityValidators.requirePathUnderTarget(stageDir, safeName)
+                                    out.parentFile?.mkdirs()
+                                    FileOutputStream(out).use { zis.copyTo(it) }
+                                }
+                                zis.closeEntry()
+                                entry = zis.nextEntry
+                            }
+                        }
+                        if (encrypted) {
+                            val drainBuf = ByteArray(16 * 1024)
+                            while (decOrRaw.read(drainBuf) >= 0) { /* verify final AEAD GCM tag */ }
+                        }
                     }
+                } catch (e: Throwable) {
+                    if (e is CancellationException) throw e
+                    if (encrypted && RevPasswordKeyring.isWrongPasswordError(e)) {
+                        error("ERR_WRONG_PASSWORD: Wrong password or corrupted encrypted phone-data archive")
+                    }
+                    throw e
                 }
 
                 val targetCats = normalizeCategories(

@@ -300,7 +300,8 @@ internal class RevScheduleRunner(
                     val rawCats = job.items.ifEmpty { job.specialCategories }
                         .ifEmpty { listOf("messages", "contacts", "call_logs", "calendar", "wallpaper") }
                     val cats = RevPhoneDataEngine.normalizeCategories(rawCats)
-                    val opid = specialCoordinator.startSpecialBackup(cats, "", job.destId)
+                    val pass = if (cfg.encryptDataDefault) store.readGlobalPassphrase() else ""
+                    val opid = specialCoordinator.startSpecialBackup(cats, pass, job.destId)
                     observeManualScheduleOp(job, opid, "Phone data backup") {
                         if (job.keepCount > 0) phoneDataEngine.pruneSpecialBackups(job.keepCount)
                     }
@@ -315,7 +316,8 @@ internal class RevScheduleRunner(
                     return@catching "Running Wi-Fi networks backup…"
                 }
                 "wallpapers", "wallpaper" -> {
-                    val opid = specialCoordinator.startSpecialBackup(listOf("wallpaper"), "", job.destId)
+                    val pass = if (cfg.encryptDataDefault) store.readGlobalPassphrase() else ""
+                    val opid = specialCoordinator.startSpecialBackup(listOf("wallpaper"), pass, job.destId)
                     observeManualScheduleOp(job, opid, "Scheduled wallpapers backup") {
                         if (job.keepCount > 0) phoneDataEngine.pruneSpecialBackups(job.keepCount)
                     }
@@ -324,10 +326,11 @@ internal class RevScheduleRunner(
                 "folders", "folder" -> {
                     val path = job.folderPath.trim()
                     if (path.isBlank()) return@catching "No folder configured on '${job.name}'."
+                    val pass = if (cfg.encryptDataDefault) store.readGlobalPassphrase() else ""
                     val opid = if (path.startsWith("content://")) {
-                        specialCoordinator.startSafPathBackup(Uri.parse(path), "", job.destId)
+                        specialCoordinator.startSafPathBackup(Uri.parse(path), pass, job.destId)
                     } else {
-                        specialCoordinator.startPathBackup(path, cfg.folderCompression, "", job.destId)
+                        specialCoordinator.startPathBackup(path, cfg.folderCompression, pass, job.destId)
                     }
                     observeManualScheduleOp(job, opid, "Scheduled folder backup ($path)") {
                         if (!path.startsWith("content://") && job.keepCount > 0) {
@@ -776,9 +779,10 @@ internal class RevScheduleRunner(
                 )
             }
             "wallpapers", "wallpaper" -> {
+                val pass = if (cfg.encryptDataDefault) store.readGlobalPassphrase() else ""
                 val res = phoneDataEngine.backupSpecialLocal(
                     categories = listOf("wallpaper"),
-                    passphrase = "",
+                    passphrase = pass,
                     systemManager = systemManager,
                     isRooted = isRooted,
                     onProgress = { _, _, _ -> }

@@ -450,19 +450,28 @@ class RevAppInspectorEngine(
                 }
                 val buf = ByteArray(256 * 1024)
                 var count = 0
-                ZipInputStream(rawStream).use { zis ->
-                    var entry = zis.nextEntry
-                    while (entry != null) {
-                        val name = entry.name
-                        if (name.startsWith("/") || name.contains("..")) {
-                            error("ERR_UNSAFE_ARCHIVE: Path traversal detected in member '$name'")
+                rawStream.use { decOrRaw ->
+                    val nonClosing = object : java.io.FilterInputStream(decOrRaw) {
+                        override fun close() { /* Keep outer stream open so final AEAD GCM tag is verified */ }
+                    }
+                    ZipInputStream(nonClosing).use { zis ->
+                        var entry = zis.nextEntry
+                        while (entry != null) {
+                            val name = entry.name
+                            if (name.startsWith("/") || name.contains("..")) {
+                                error("ERR_UNSAFE_ARCHIVE: Path traversal detected in member '$name'")
+                            }
+                            if (!entry.isDirectory) {
+                                while (zis.read(buf) > 0) { /* stream-verify CRC without writing plaintext */ }
+                                count++
+                            }
+                            zis.closeEntry()
+                            entry = zis.nextEntry
                         }
-                        if (!entry.isDirectory) {
-                            while (zis.read(buf) > 0) { /* stream-verify CRC without writing plaintext */ }
-                            count++
-                        }
-                        zis.closeEntry()
-                        entry = zis.nextEntry
+                    }
+                    if (isEnc) {
+                        val drainBuf = ByteArray(16 * 1024)
+                        while (decOrRaw.read(drainBuf) >= 0) { /* verify final AEAD GCM tag */ }
                     }
                 }
                 return count

@@ -45,6 +45,9 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
+import java.security.DigestInputStream
+import java.security.MessageDigest
 import java.util.zip.ZipInputStream
 import javax.crypto.AEADBadTagException
 
@@ -1267,6 +1270,8 @@ class RevPrivilegedAppEngine(
         val timingSpans = linkedMapOf<String, Long>()
         var baseMsg = "Data-only restore for $pkg"
 
+        val hasOtherRequestedParts = (wantedKeys - "apk").isNotEmpty() || includeSsaid || includeNetpolicy
+
         // 1. Install APK FIRST (without touching external/obb/media yet)
         if ("apk" in wantedKeys) {
             val apkStart = System.currentTimeMillis()
@@ -1281,7 +1286,10 @@ class RevPrivilegedAppEngine(
                 inPlaceDowngrade = inPlaceDowngrade || cfg.inPlaceApkDowngrades,
                 allowInteractiveFallback = allowInteractiveFallback,
                 skipUnavailablePlanning = true,
-                targetUserIdOverride = resolvedTargetUserId
+                targetUserIdOverride = resolvedTargetUserId,
+                preUnsealedManifestJson = manifest,
+                preMatchedPassphrase = resolvedPassphrase,
+                hasDependentParts = hasOtherRequestedParts
             ) { pct, phase, item ->
                 onProgress((pct * 60) / 100, phase, item)
             }
@@ -1311,42 +1319,49 @@ class RevPrivilegedAppEngine(
             }
             timingSpans["apk"] = apkElapsed
             val apkPart = apkOutcome.partResults.firstOrNull { it.partId == "apk" }
-            if (apkOutcome.runStatus == OperationRunStatus.FAILED || apkPart?.status == PartOutcomeStatus.FAILED) {
+            val apkFailed = apkOutcome.runStatus == OperationRunStatus.FAILED || apkPart?.status == PartOutcomeStatus.FAILED
+            if (apkFailed) {
                 val failMsg = apkPart?.errorMessage?.ifBlank { apkOutcome.summary } ?: apkOutcome.summary
+                val recordedFailPart = apkPart ?: PartOutcome(
+                    partId = "apk",
+                    label = "APK",
+                    status = PartOutcomeStatus.FAILED,
+                    durationMs = apkElapsed,
+                    errorCode = "ERR_APK_RESTORE",
+                    errorMessage = failMsg
+                )
+                partOutcomes.add(recordedFailPart)
+                val canContinueOnInstalledApp = hasOtherRequestedParts &&
+                    recordedFailPart.errorCode.contains("DOWNGRADE") &&
+                    runCatching { verifyInstalledAndResolveUid(pkg, resolvedTargetUserId, backend) }.getOrDefault(-1) > 0
+                if (!canContinueOnInstalledApp) {
+                    appendSkippedDependentParts(wantedKeys, includeSsaid, includeNetpolicy, partOutcomes)
+                    return@withContext Result.success(
+                        RestoreExecutionOutcome(
+                            summary = failMsg,
+                            partResults = partOutcomes,
+                            runStatus = OperationRunStatus.FAILED,
+                            timingSpans = timingSpans
+                        )
+                    )
+                }
+                baseMsg = "APK downgrade failed; continuing data restore for $pkg"
+            } else {
                 partOutcomes.add(
                     apkPart ?: PartOutcome(
                         partId = "apk",
                         label = "APK",
-                        status = PartOutcomeStatus.FAILED,
-                        durationMs = apkElapsed,
-                        errorCode = "ERR_APK_RESTORE",
-                        errorMessage = failMsg
+                        status = PartOutcomeStatus.SUCCESS,
+                        durationMs = apkElapsed
                     )
                 )
-                appendSkippedDependentParts(wantedKeys, includeSsaid, includeNetpolicy, partOutcomes)
-                return@withContext Result.success(
-                    RestoreExecutionOutcome(
-                        summary = failMsg,
-                        partResults = partOutcomes,
-                        runStatus = OperationRunStatus.FAILED,
-                        timingSpans = timingSpans
-                    )
-                )
+                baseMsg = apkOutcome.summary
             }
-            partOutcomes.add(
-                apkPart ?: PartOutcome(
-                    partId = "apk",
-                    label = "APK",
-                    status = PartOutcomeStatus.SUCCESS,
-                    durationMs = apkElapsed
-                )
-            )
-            baseMsg = apkOutcome.summary
         }
 
         val outRes = runCatching {
             val userId = resolvedTargetUserId
-            val effectivePass = resolvedPassphrase.ifBlank { resolvePassphrase(pkg) }
+            var workingPass = resolvedPassphrase.ifBlank { resolvePassphrase(pkg) }
             val itemsMeta = manifest.optJSONArray("items_meta") ?: manifest.optJSONArray("parts") ?: JSONArray()
             val extraSummary = mutableListOf<String>()
             var restoredDataArchive = false
@@ -1384,25 +1399,24 @@ class RevPrivilegedAppEngine(
             val privilegeProvider: PrivilegeProvider =
                 if (backend == RevDaemonClient.Backend.ROOT) RootPrivilegeProvider(context)
                 else ShizukuPrivilegeProvider(context)
-            unified.inspectBackup(ref, effectivePass)?.let { unifiedMf ->
-                val restorePlan = BackupPlanner.planAppRestore(
-                    record = unifiedMf.toBackupRecord(),
-                    requestedItems = effectiveSelectedItems,
-                    provider = privilegeProvider
-                )
-                for (planned in restorePlan.parts) {
-                    if (planned.itemType != BackupItemType.APK && planned.status == PlanPartStatus.UNAVAILABLE_MODE) {
-                        unavailableIds.add(planned.itemType.apiKey)
-                        partOutcomes.add(
-                            PartOutcome(
-                                partId = planned.itemType.apiKey,
-                                label = planned.itemType.label,
-                                status = PartOutcomeStatus.SKIPPED,
-                                errorCode = "ERR_UNAVAILABLE",
-                                errorMessage = planned.reason
-                            )
+            val unifiedMf = UnifiedManifestCodec.fromJson(manifest, dir, BackupKind.APP)
+            val restorePlan = BackupPlanner.planAppRestore(
+                record = unifiedMf.toBackupRecord(),
+                requestedItems = effectiveSelectedItems,
+                provider = privilegeProvider
+            )
+            for (planned in restorePlan.parts) {
+                if (planned.itemType != BackupItemType.APK && planned.status == PlanPartStatus.UNAVAILABLE_MODE) {
+                    unavailableIds.add(planned.itemType.apiKey)
+                    partOutcomes.add(
+                        PartOutcome(
+                            partId = planned.itemType.apiKey,
+                            label = planned.itemType.label,
+                            status = PartOutcomeStatus.SKIPPED,
+                            errorCode = "ERR_UNAVAILABLE",
+                            errorMessage = planned.reason
                         )
-                    }
+                    )
                 }
             }
             if (includeSsaid && backend != RevDaemonClient.Backend.ROOT && partOutcomes.none { it.partId == "ssaid" }) {
@@ -1430,6 +1444,14 @@ class RevPrivilegedAppEngine(
                 )
             }
 
+            var packageForceStopped = false
+            suspend fun ensureForceStoppedOnce() {
+                if (!packageForceStopped) {
+                    RevDaemonClient.forceStop(context, backend, pkg, userId)
+                    packageForceStopped = true
+                }
+            }
+
             for (i in 0 until itemsMeta.length()) {
                 val io = itemsMeta.getJSONObject(i)
                 val type = io.optString("type", io.optString("part_id"))
@@ -1452,27 +1474,42 @@ class RevPrivilegedAppEngine(
                                 val estBytes = io.optLong("size", io.optLong("size_bytes", 0L))
                                 val targetPath = if (type == "data") "/data/user/$userId/$pkg" else "/data/user_de/$userId/$pkg"
                                 checkDestinationSpace(targetPath, estBytes, cfg).getOrThrow()
-                                RevDaemonClient.forceStop(context, backend, pkg, userId)
+                                ensureForceStoppedOnce()
                                 val repoPath = io.optString("snapshot_repo")
-                                val sampleEncChunk = File(repoPath, "chunks")
-                                    .takeIf { it.isDirectory }
-                                    ?.walkTopDown()
-                                    ?.firstOrNull { it.isFile && !it.name.endsWith(".tmp") && RevVaultCrypto.isEncryptedContainer(it) }
-                                val passForSnap = if (sampleEncChunk != null) {
-                                    RevPasswordKeyring.resolveWorkingPassphrase(sampleEncChunk, candidatePasswords)?.first ?: effectivePass
-                                } else effectivePass
-                                val snapRes = RevDaemonClient.restoreDaemonSnapshot(
-                                    context = context,
-                                    backend = backend,
-                                    repoDir = repoPath,
-                                    snapshotId = io.optString("snapshot_id"),
-                                    targetDir = targetPath,
-                                    targetUid = currentUid,
-                                    targetGid = currentUid,
-                                    restoreSelinux = true,
-                                    cleanRestore = cleanRestore,
-                                    passphrase = passForSnap
-                                )
+                                suspend fun attemptSnapshotRestore(pass: String): JSONObject =
+                                    RevDaemonClient.restoreDaemonSnapshot(
+                                        context = context,
+                                        backend = backend,
+                                        repoDir = repoPath,
+                                        snapshotId = io.optString("snapshot_id"),
+                                        targetDir = targetPath,
+                                        targetUid = currentUid,
+                                        targetGid = currentUid,
+                                        restoreSelinux = true,
+                                        cleanRestore = cleanRestore,
+                                        passphrase = pass
+                                    )
+                                var snapRes = attemptSnapshotRestore(workingPass)
+                                if (!snapRes.optBoolean("ok", false) &&
+                                    snapRes.optString("code") == "ERR_WRONG_PASSWORD" &&
+                                    oldPasses.isNotEmpty()
+                                ) {
+                                    val sampleEncChunk = File(repoPath, "chunks")
+                                        .takeIf { it.isDirectory }
+                                        ?.walkTopDown()
+                                        ?.firstOrNull { it.isFile && !it.name.endsWith(".tmp") && RevVaultCrypto.isEncryptedContainer(it) }
+                                    val fallbackPass = sampleEncChunk?.let {
+                                        RevPasswordKeyring.resolveWorkingPassphrase(it, oldPasses)?.first
+                                    } ?: oldPasses.firstOrNull { cand ->
+                                        attemptSnapshotRestore(cand).also { r -> snapRes = r }.optBoolean("ok", false)
+                                    }
+                                    if (!fallbackPass.isNullOrBlank()) {
+                                        workingPass = fallbackPass
+                                        if (!snapRes.optBoolean("ok", false)) {
+                                            snapRes = attemptSnapshotRestore(fallbackPass)
+                                        }
+                                    }
+                                }
                                 if (!snapRes.optBoolean("ok", false)) {
                                     error(snapRes.optString("message", "Snapshot restore failed"))
                                 }
@@ -1489,7 +1526,7 @@ class RevPrivilegedAppEngine(
                                 val estBytes = io.optLong("size", io.optLong("size_bytes", 0L))
                                 val targetPath = if (type == "data") "/data/user/$userId/$pkg" else "/data/user_de/$userId/$pkg"
                                 checkDestinationSpace(targetPath, estBytes, cfg).getOrThrow()
-                                RevDaemonClient.forceStop(context, backend, pkg, userId)
+                                ensureForceStoppedOnce()
                                 val mirRes = RevDaemonClient.syncDaemonMirror(
                                     context = context,
                                     backend = backend,
@@ -1515,12 +1552,9 @@ class RevPrivilegedAppEngine(
                         "revcore" -> {
                             val arcName = io.optString("archive_file", io.optString("archive"))
                             val arcFile = File(dir, arcName)
-                            val expectedSha = io.optString("sha256", "")
+                            val expectedSha = io.optString("sha256", "").trim()
                             if (arcName.isBlank() || !arcFile.exists()) {
                                 error("ERR_NOT_FOUND: Archive missing: $arcName")
-                            }
-                            if (expectedSha.isNotBlank() && sha256OfFile(arcFile) != expectedSha) {
-                                error("ERR_VERIFY: Checksum mismatch for $type")
                             }
                             val estBytes = io.optLong("size", io.optLong("size_bytes", arcFile.length())).coerceAtLeast(arcFile.length())
                             if ((type == "data" || type == "data_de") && !restoredDataArchive && backend == RevDaemonClient.Backend.ROOT) {
@@ -1529,7 +1563,7 @@ class RevPrivilegedAppEngine(
                                     error("ERR_UID_NOT_FOUND: Cannot resolve current UID for $pkg")
                                 }
                                 checkDestinationSpace("/data", estBytes, cfg).getOrThrow()
-                                RevDaemonClient.forceStop(context, backend, pkg, userId)
+                                ensureForceStoppedOnce()
                                 val ceTarget = if ("data" in wantedKeys && "data" !in unavailableIds) "/data/user/$userId/$pkg" else ""
                                 val deTarget = if ("data_de" in wantedKeys && "data_de" !in unavailableIds) "/data/user_de/$userId/$pkg" else ""
                                 val daemonArcPath = RevPathResolver.resolvePrivilegedPath(
@@ -1537,24 +1571,36 @@ class RevPrivilegedAppEngine(
                                     userId = userId,
                                     isRooted = (backend == RevDaemonClient.Backend.ROOT)
                                 )
-                                val passForArc = if (RevVaultCrypto.isEncryptedContainer(arcFile)) {
-                                    RevPasswordKeyring.resolveWorkingPassphrase(arcFile, candidatePasswords)?.first ?: effectivePass
-                                } else ""
-                                val res = RevDaemonClient.restoreAppDataTree(
-                                    context = context,
-                                    backend = backend,
-                                    packageName = pkg,
-                                    archivePath = daemonArcPath,
-                                    targetDataDir = ceTarget,
-                                    targetDeDataDir = deTarget,
-                                    targetUid = currentUid,
-                                    targetGid = currentUid,
-                                    cacheGid = currentCacheGid,
-                                    restoreSelinux = true,
-                                    cleanRestore = cleanRestore,
-                                    passphrase = passForArc
-                                ) { pct, _, item, _, _ ->
-                                    onProgress(65 + (pct * 25) / 100, "restoring-data", item)
+                                val isEncData = RevVaultCrypto.isEncryptedContainer(arcFile)
+                                suspend fun attemptDaemonDataRestore(pass: String): JSONObject =
+                                    RevDaemonClient.restoreAppDataTree(
+                                        context = context,
+                                        backend = backend,
+                                        packageName = pkg,
+                                        archivePath = daemonArcPath,
+                                        targetDataDir = ceTarget,
+                                        targetDeDataDir = deTarget,
+                                        targetUid = currentUid,
+                                        targetGid = currentUid,
+                                        cacheGid = currentCacheGid,
+                                        restoreSelinux = true,
+                                        cleanRestore = cleanRestore,
+                                        passphrase = pass,
+                                        expectedSha256 = expectedSha
+                                    ) { pct, _, item, _, _ ->
+                                        onProgress(65 + (pct * 25) / 100, "restoring-data", item)
+                                    }
+                                var res = attemptDaemonDataRestore(if (isEncData) workingPass else "")
+                                if (!res.optBoolean("ok", false) &&
+                                    isEncData &&
+                                    res.optString("code") == "ERR_WRONG_PASSWORD" &&
+                                    oldPasses.isNotEmpty()
+                                ) {
+                                    val fallbackPass = RevPasswordKeyring.resolveWorkingPassphrase(arcFile, oldPasses)?.first
+                                    if (!fallbackPass.isNullOrBlank()) {
+                                        workingPass = fallbackPass
+                                        res = attemptDaemonDataRestore(fallbackPass)
+                                    }
                                 }
                                 if (!res.optBoolean("ok", false)) {
                                     error(res.optString("message", "Data restore failed via RevCore daemon"))
@@ -1583,7 +1629,7 @@ class RevPrivilegedAppEngine(
                                 }
                                 val targetPath = "/storage/emulated/$userId/$defaultSub"
                                 checkDestinationSpace(targetPath, estBytes, cfg).getOrThrow()
-                                RevDaemonClient.forceStop(context, backend, pkg, userId)
+                                ensureForceStoppedOnce()
                                 val extUid = if (type == "media") 1023 else (if (currentUid > 0) currentUid else 1023)
                                 val extGid = when (type) {
                                     "external" -> 1078 // AID_EXT_DATA_RW
@@ -1596,50 +1642,98 @@ class RevPrivilegedAppEngine(
                                 if (cleanArcName.endsWith(".zip")) {
                                     val zipStageDir = File(store.backupsRoot, ".tmp_ext_stage_${System.currentTimeMillis()}_$type").apply { mkdirs() }
                                     try {
-                                        val zipIn = try {
-                                            if (RevVaultCrypto.isEncryptedContainer(arcFile)) {
-                                                RevPasswordKeyring.openDecryptingStreamWithFallback(arcFile, effectivePass, oldPasses).stream
-                                            } else {
-                                                BufferedInputStream(FileInputStream(arcFile), 256 * 1024)
-                                            }
-                                        } catch (_: AEADBadTagException) {
-                                            error("ERR_WRONG_PASSWORD: Wrong password or corrupted archive for $type")
+                                        val isEncZip = RevVaultCrypto.isEncryptedContainer(arcFile)
+                                        val shaDigest = if (expectedSha.isNotEmpty()) MessageDigest.getInstance("SHA-256") else null
+                                        val rawBase: InputStream = BufferedInputStream(FileInputStream(arcFile), 256 * 1024).let { bis ->
+                                            if (shaDigest != null) DigestInputStream(bis, shaDigest) else bis
                                         }
                                         val canonicalStage = zipStageDir.canonicalPath + File.separator
                                         var extractedCount = 0
                                         var extractedBytes = 0L
-                                        try {
-                                            ZipInputStream(zipIn).use { zis ->
-                                                var entry = zis.nextEntry
-                                                val buf = ByteArray(256 * 1024)
-                                                while (entry != null) {
-                                                    val safeRel = RevSecurityGuards.sanitizeArchiveEntry(entry.name)
-                                                    if (!safeRel.isNullOrBlank()) {
-                                                        val outF = File(zipStageDir, safeRel)
-                                                        if (!outF.canonicalPath.startsWith(canonicalStage)) {
-                                                            error("ERR_UNSAFE_ARCHIVE: Zip entry escaped staging root: ${entry.name}")
-                                                        }
-                                                        if (entry.isDirectory) {
-                                                            outF.mkdirs()
-                                                        } else {
-                                                            outF.parentFile?.mkdirs()
-                                                            BufferedOutputStream(FileOutputStream(outF), 256 * 1024).use { bos ->
-                                                                while (true) {
-                                                                    val n = zis.read(buf)
-                                                                    if (n <= 0) break
-                                                                    bos.write(buf, 0, n)
-                                                                    extractedBytes += n
+                                        rawBase.use { rawIn ->
+                                            val nonClosingRaw = object : InputStream() {
+                                                override fun read(): Int = rawIn.read()
+                                                override fun read(b: ByteArray, off: Int, len: Int): Int = rawIn.read(b, off, len)
+                                                override fun available(): Int = rawIn.available()
+                                                override fun close() {}
+                                            }
+                                            val zipIn = try {
+                                                if (isEncZip) {
+                                                    val dec = RevPasswordKeyring.openDecryptingStreamOverRawWithFallback(
+                                                        fileForProbe = arcFile,
+                                                        rawStream = nonClosingRaw,
+                                                        primaryPassphrase = workingPass,
+                                                        oldPasswords = oldPasses
+                                                    )
+                                                    if (dec.matchedPassphrase.isNotBlank()) workingPass = dec.matchedPassphrase
+                                                    dec.stream
+                                                } else {
+                                                    nonClosingRaw
+                                                }
+                                            } catch (e: Throwable) {
+                                                if (RevPasswordKeyring.isWrongPasswordError(e)) {
+                                                    error("ERR_WRONG_PASSWORD: Wrong password or corrupted archive for $type")
+                                                }
+                                                throw e
+                                            }
+                                            try {
+                                                zipIn.use { decOrRaw ->
+                                                    val nonClosingDec = object : InputStream() {
+                                                        override fun read(): Int = decOrRaw.read()
+                                                        override fun read(b: ByteArray, off: Int, len: Int): Int = decOrRaw.read(b, off, len)
+                                                        override fun available(): Int = decOrRaw.available()
+                                                        override fun close() {}
+                                                    }
+                                                    ZipInputStream(nonClosingDec).use { zis ->
+                                                        var entry = zis.nextEntry
+                                                        val buf = ByteArray(256 * 1024)
+                                                        while (entry != null) {
+                                                            val safeRel = RevSecurityGuards.sanitizeArchiveEntry(entry.name)
+                                                            if (!safeRel.isNullOrBlank()) {
+                                                                val outF = File(zipStageDir, safeRel)
+                                                                if (!outF.canonicalPath.startsWith(canonicalStage)) {
+                                                                    error("ERR_UNSAFE_ARCHIVE: Zip entry escaped staging root: ${entry.name}")
+                                                                }
+                                                                if (entry.isDirectory) {
+                                                                    outF.mkdirs()
+                                                                } else {
+                                                                    outF.parentFile?.mkdirs()
+                                                                    BufferedOutputStream(FileOutputStream(outF), 256 * 1024).use { bos ->
+                                                                        while (true) {
+                                                                            val n = zis.read(buf)
+                                                                            if (n <= 0) break
+                                                                            bos.write(buf, 0, n)
+                                                                            extractedBytes += n
+                                                                        }
+                                                                    }
+                                                                    extractedCount++
                                                                 }
                                                             }
-                                                            extractedCount++
+                                                            zis.closeEntry()
+                                                            entry = zis.nextEntry
                                                         }
                                                     }
-                                                    zis.closeEntry()
-                                                    entry = zis.nextEntry
+                                                    val aeadDrain = ByteArray(64 * 1024)
+                                                    while (decOrRaw.read(aeadDrain) >= 0) {
+                                                        // authenticate final AEAD chunk
+                                                    }
+                                                }
+                                            } catch (e: Throwable) {
+                                                if (RevPasswordKeyring.isWrongPasswordError(e)) {
+                                                    error("ERR_WRONG_PASSWORD: Wrong password or corrupted archive for $type (${e.message})")
+                                                }
+                                                throw e
+                                            }
+                                            if (shaDigest != null) {
+                                                val drainBuf = ByteArray(64 * 1024)
+                                                while (rawIn.read(drainBuf) >= 0) {
+                                                    // Drain remaining trailer bytes for full-file SHA-256 verification
+                                                }
+                                                val actualSha = shaDigest.digest().joinToString("") { "%02x".format(it) }
+                                                if (!actualSha.equals(expectedSha, ignoreCase = true)) {
+                                                    error("ERR_VERIFY: Checksum mismatch for $type")
                                                 }
                                             }
-                                        } catch (aead: AEADBadTagException) {
-                                            error("ERR_WRONG_PASSWORD: Wrong password or corrupted archive for $type (${aead.message})")
                                         }
                                         if (extractedCount == 0 && arcFile.length() > 0L) {
                                             error("ERR_EMPTY_ARCHIVE: Zip archive $arcName extracted 0 entries")
@@ -1665,27 +1759,39 @@ class RevPrivilegedAppEngine(
                                         runCatching { zipStageDir.deleteRecursively() }
                                     }
                                 } else {
-                                    val passForExt = if (RevVaultCrypto.isEncryptedContainer(arcFile)) {
-                                        RevPasswordKeyring.resolveWorkingPassphrase(arcFile, candidatePasswords)?.first ?: effectivePass
-                                    } else ""
+                                    val isEncExt = RevVaultCrypto.isEncryptedContainer(arcFile)
                                     val daemonExtArcPath = RevPathResolver.resolvePrivilegedPath(
                                         rawPath = arcFile.absolutePath,
                                         userId = userId,
                                         isRooted = (backend == RevDaemonClient.Backend.ROOT)
                                     )
-                                    val res = RevDaemonClient.restoreAppDataTree(
-                                        context = context,
-                                        backend = backend,
-                                        packageName = pkg,
-                                        archivePath = daemonExtArcPath,
-                                        targetDataDir = targetPath,
-                                        targetDeDataDir = "",
-                                        targetUid = extUid,
-                                        targetGid = extGid,
-                                        restoreSelinux = true,
-                                        cleanRestore = cleanRestore,
-                                        passphrase = passForExt
-                                    )
+                                    suspend fun attemptExtRestore(pass: String): JSONObject =
+                                        RevDaemonClient.restoreAppDataTree(
+                                            context = context,
+                                            backend = backend,
+                                            packageName = pkg,
+                                            archivePath = daemonExtArcPath,
+                                            targetDataDir = targetPath,
+                                            targetDeDataDir = "",
+                                            targetUid = extUid,
+                                            targetGid = extGid,
+                                            restoreSelinux = true,
+                                            cleanRestore = cleanRestore,
+                                            passphrase = pass,
+                                            expectedSha256 = expectedSha
+                                        )
+                                    var res = attemptExtRestore(if (isEncExt) workingPass else "")
+                                    if (!res.optBoolean("ok", false) &&
+                                        isEncExt &&
+                                        res.optString("code") == "ERR_WRONG_PASSWORD" &&
+                                        oldPasses.isNotEmpty()
+                                    ) {
+                                        val fallbackPass = RevPasswordKeyring.resolveWorkingPassphrase(arcFile, oldPasses)?.first
+                                        if (!fallbackPass.isNullOrBlank()) {
+                                            workingPass = fallbackPass
+                                            res = attemptExtRestore(fallbackPass)
+                                        }
+                                    }
                                     dt = System.currentTimeMillis() - partStart
                                     if (!res.optBoolean("ok", false)) {
                                         error(res.optString("message", "$type restore failed"))
@@ -1703,23 +1809,35 @@ class RevPrivilegedAppEngine(
                                 if (currentUid <= 0) {
                                     error("ERR_UID_NOT_FOUND: Cannot resolve current UID for $pkg")
                                 }
-                                val passForProf = if (RevVaultCrypto.isEncryptedContainer(arcFile)) {
-                                    RevPasswordKeyring.resolveWorkingPassphrase(arcFile, candidatePasswords)?.first ?: effectivePass
-                                } else ""
+                                val isEncProf = RevVaultCrypto.isEncryptedContainer(arcFile)
                                 val daemonProfArcPath = RevPathResolver.resolvePrivilegedPath(
                                     rawPath = arcFile.absolutePath,
                                     userId = userId,
                                     isRooted = true
                                 )
-                                val res = RevDaemonClient.restoreArtProfiles(
-                                    context = context,
-                                    backend = backend,
-                                    packageName = pkg,
-                                    userId = userId,
-                                    targetUid = currentUid,
-                                    archivePath = daemonProfArcPath,
-                                    passphrase = passForProf
-                                )
+                                suspend fun attemptProfRestore(pass: String): JSONObject =
+                                    RevDaemonClient.restoreArtProfiles(
+                                        context = context,
+                                        backend = backend,
+                                        packageName = pkg,
+                                        userId = userId,
+                                        targetUid = currentUid,
+                                        archivePath = daemonProfArcPath,
+                                        passphrase = pass,
+                                        expectedSha256 = expectedSha
+                                    )
+                                var res = attemptProfRestore(if (isEncProf) workingPass else "")
+                                if (!res.optBoolean("ok", false) &&
+                                    isEncProf &&
+                                    res.optString("code") == "ERR_WRONG_PASSWORD" &&
+                                    oldPasses.isNotEmpty()
+                                ) {
+                                    val fallbackPass = RevPasswordKeyring.resolveWorkingPassphrase(arcFile, oldPasses)?.first
+                                    if (!fallbackPass.isNullOrBlank()) {
+                                        workingPass = fallbackPass
+                                        res = attemptProfRestore(fallbackPass)
+                                    }
+                                }
                                 val dt = System.currentTimeMillis() - partStart
                                 if (!res.optBoolean("ok", false)) {
                                     error(res.optString("message", "ART profile restore failed"))
@@ -1773,6 +1891,8 @@ class RevPrivilegedAppEngine(
                         )
                     }
 
+                    val grantBatch = mutableListOf<String>()
+                    val revokeBatch = mutableListOf<String>()
                     if (permMode != "none") {
                         val pi = runCatching {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -1836,78 +1956,98 @@ class RevPrivilegedAppEngine(
                             }
                         }
 
-                        var grantedCount = 0
                         for (perm in toGrant) {
                             if (declaredPerms.isNotEmpty() && perm !in declaredPerms) continue
-                            if (perm !in changeablePerms && perm in currentlyGranted && userId == 0) {
-                                // Install-time normal/signature permission already granted by PackageManager
+                            if (perm in currentlyGranted && userId == 0) {
+                                // Already granted in target user — skip redundant IPC
                                 continue
                             }
-                            val ok = RevDaemonClient.grantPermission(context, backend, pkg, perm, userId) == 0 ||
-                                (userId == 0 && context.packageManager.checkPermission(perm, pkg) == PackageManager.PERMISSION_GRANTED)
-                            if (ok) {
-                                grantedCount++
-                                appliedOkCount++
-                                store.indexRepository.logDiagnostic("INFO", "PERMS", pkg, "Permission restored: $perm = Granted (user $userId)")
-                            } else {
-                                permFailures.add("grant $perm")
-                                store.indexRepository.logDiagnostic("WARN", "PERMS", pkg, "Permission grant failed: $perm")
-                            }
+                            grantBatch.add(perm)
                         }
-                        if (grantedCount > 0) extraSummary.add("$grantedCount permissions granted")
-
-                        var revokedCount = 0
                         for (perm in toRevoke) {
-                            val ok = RevDaemonClient.revokePermission(context, backend, pkg, perm, userId) == 0 ||
-                                (userId == 0 && context.packageManager.checkPermission(perm, pkg) == PackageManager.PERMISSION_DENIED)
-                            if (ok) {
-                                revokedCount++
-                                appliedOkCount++
-                                store.indexRepository.logDiagnostic("INFO", "PERMS", pkg, "Permission restored: $perm = Denied (user $userId)")
-                            } else {
-                                permFailures.add("revoke $perm")
-                                store.indexRepository.logDiagnostic("WARN", "PERMS", pkg, "Permission revoke failed: $perm")
+                            if (userId == 0 && perm !in currentlyGranted) {
+                                // Already denied in target user — skip redundant IPC
+                                continue
                             }
+                            revokeBatch.add(perm)
                         }
-                        if (revokedCount > 0) extraSummary.add("$revokedCount permissions revoked")
                     }
 
+                    val pkgOpsBatch = mutableListOf<String>()
+                    val uidOpsBatch = mutableListOf<String>()
                     if (cfg.restoreSpecialDataDefault) {
-                        var restoredOps = 0
                         val opsArr = manifest.optJSONArray("appops")
-                        if (opsArr != null && opsArr.length() > 0) {
+                        if (opsArr != null) {
                             for (idx in 0 until opsArr.length()) {
                                 val item = opsArr.optJSONObject(idx) ?: continue
-                                val op = item.optString("op")
-                                val mode = item.optString("mode")
-                                if (op.isBlank() || mode.isBlank()) continue
-                                val ok = RevDaemonClient.setAppOp(context, backend, pkg, op, mode, userId = userId, uidMode = false) == 0
-                                if (ok) {
-                                    restoredOps++
-                                    appliedOkCount++
-                                    store.indexRepository.logDiagnostic("INFO", "APPOPS", pkg, "AppOp restored: $op = $mode")
-                                } else {
-                                    permFailures.add("appop $op=$mode")
-                                    store.indexRepository.logDiagnostic("WARN", "APPOPS", pkg, "AppOp restore failed: $op = $mode")
-                                }
+                                val op = item.optString("op").trim()
+                                val mode = item.optString("mode").trim()
+                                if (op.isNotEmpty() && mode.isNotEmpty()) pkgOpsBatch.add("$op=$mode")
                             }
                         }
                         val uidOpsArr = manifest.optJSONArray("appops_uid")
-                        if (uidOpsArr != null && uidOpsArr.length() > 0) {
+                        if (uidOpsArr != null) {
                             for (idx in 0 until uidOpsArr.length()) {
                                 val item = uidOpsArr.optJSONObject(idx) ?: continue
-                                val op = item.optString("op")
-                                val mode = item.optString("mode")
-                                if (op.isBlank() || mode.isBlank()) continue
-                                val ok = RevDaemonClient.setAppOp(context, backend, pkg, op, mode, userId = userId, uidMode = true) == 0
-                                if (ok) {
-                                    restoredOps++
-                                    appliedOkCount++
-                                    store.indexRepository.logDiagnostic("INFO", "APPOPS", pkg, "UID AppOp restored: $op = $mode")
-                                }
+                                val op = item.optString("op").trim()
+                                val mode = item.optString("mode").trim()
+                                if (op.isNotEmpty() && mode.isNotEmpty()) uidOpsBatch.add("$op=$mode")
                             }
                         }
-                        if (restoredOps > 0) extraSummary.add("$restoredOps appops")
+                    }
+
+                    if (grantBatch.isNotEmpty() || revokeBatch.isNotEmpty() || pkgOpsBatch.isNotEmpty() || uidOpsBatch.isNotEmpty()) {
+                        val batchRes = RevDaemonClient.applyPermissionsAndAppOpsBatch(
+                            context = context,
+                            backend = backend,
+                            packageName = pkg,
+                            userId = userId,
+                            grantPerms = grantBatch,
+                            revokePerms = revokeBatch,
+                            pkgOps = pkgOpsBatch,
+                            uidOps = uidOpsBatch
+                        )
+                        if (batchRes.optBoolean("ok", false)) {
+                            var grantedCount = batchRes.optInt("granted", 0)
+                            var revokedCount = batchRes.optInt("revoked", 0)
+                            val restoredOps = batchRes.optInt("opsApplied", 0)
+                            val failArr = batchRes.optJSONArray("failures")
+                            if (failArr != null) {
+                                for (idx in 0 until failArr.length()) {
+                                    val entry = failArr.optString(idx)
+                                    if (entry.startsWith("grant ") && userId == 0) {
+                                        val perm = entry.removePrefix("grant ").trim()
+                                        if (context.packageManager.checkPermission(perm, pkg) == PackageManager.PERMISSION_GRANTED) {
+                                            grantedCount++
+                                            continue
+                                        }
+                                    } else if (entry.startsWith("revoke ") && userId == 0) {
+                                        val perm = entry.removePrefix("revoke ").trim()
+                                        if (context.packageManager.checkPermission(perm, pkg) == PackageManager.PERMISSION_DENIED) {
+                                            revokedCount++
+                                            continue
+                                        }
+                                    }
+                                    if (entry.isNotBlank()) permFailures.add(entry)
+                                }
+                            }
+                            appliedOkCount += grantedCount + revokedCount + restoredOps
+                            if (grantedCount > 0) extraSummary.add("$grantedCount permissions granted")
+                            if (revokedCount > 0) extraSummary.add("$revokedCount permissions revoked")
+                            if (restoredOps > 0) extraSummary.add("$restoredOps appops")
+                            store.indexRepository.logDiagnostic(
+                                level = if (permFailures.isEmpty()) "INFO" else "WARN",
+                                category = "PERMS",
+                                tag = pkg,
+                                message = "Batched restore (user $userId): granted=$grantedCount, revoked=$revokedCount, appops=$restoredOps",
+                                detail = if (permFailures.isEmpty()) "" else "failures=${permFailures.joinToString(", ")}"
+                            )
+                        } else {
+                            permFailures.add(batchRes.optString("message", "Batch permission/AppOp IPC failed"))
+                        }
+                    }
+
+                    if (cfg.restoreSpecialDataDefault) {
                         if (manifest.has("battery_whitelist")) {
                             val whitelisted = manifest.optBoolean("battery_whitelist", false)
                             val ok = systemManager?.restoreBatteryWhitelist(pkg, whitelisted, backend) == true
@@ -1928,17 +2068,16 @@ class RevPrivilegedAppEngine(
                                 permFailures.add("notification_policy")
                             }
                         }
-                        if (backend == RevDaemonClient.Backend.ROOT) {
-                            val xmlBlock = manifest.optString("notification_policy_xml", "")
-                            if (xmlBlock.isNotBlank()) {
-                                if (systemManager?.restoreNotificationPolicyXml(pkg, xmlBlock) == true) {
-                                    appliedOkCount++
-                                    extraSummary.add("notification channels")
-                                } else {
-                                    permFailures.add("notification_channels_xml")
-                                }
+                        val xmlBlock = manifest.optString("notification_policy_xml", "")
+                        if (xmlBlock.isNotBlank()) {
+                            if (systemManager?.restoreNotificationPolicyXml(pkg, xmlBlock, backend) == true) {
+                                appliedOkCount++
+                                extraSummary.add("notification channels")
+                            } else if (backend == RevDaemonClient.Backend.ROOT) {
+                                permFailures.add("notification_channels_xml")
                             }
-                        } else if (backend == RevDaemonClient.Backend.SHIZUKU) {
+                        }
+                        if (backend == RevDaemonClient.Backend.SHIZUKU) {
                             val bubbles = manifest.optInt("notification_bubbles", -1)
                             if (bubbles in 0..2) {
                                 if (systemManager?.restoreNotificationBubblePreference(pkg, userId, bubbles, backend) == true) {
@@ -1959,6 +2098,21 @@ class RevPrivilegedAppEngine(
                             }
                         }
                         val accArr = manifest.optJSONArray("accessibility_services")
+                        val nlArr = manifest.optJSONArray("notification_listeners")
+                        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                            ((accArr != null && accArr.length() > 0) || (nlArr != null && nlArr.length() > 0))
+                        ) {
+                            runCatching {
+                                RevDaemonClient.setAppOp(
+                                    context,
+                                    backend,
+                                    pkg,
+                                    "ACCESS_RESTRICTED_SETTINGS",
+                                    "allow",
+                                    userId = userId
+                                )
+                            }
+                        }
                         if (accArr != null && accArr.length() > 0) {
                             val entries = (0 until accArr.length()).map { accArr.getString(it) }
                             if (systemManager?.restorePackageComponentSetting("enabled_accessibility_services", entries, backend) == true) {
@@ -1968,7 +2122,6 @@ class RevPrivilegedAppEngine(
                                 permFailures.add("accessibility_services")
                             }
                         }
-                        val nlArr = manifest.optJSONArray("notification_listeners")
                         if (nlArr != null && nlArr.length() > 0) {
                             val entries = (0 until nlArr.length()).map { nlArr.getString(it) }
                             if (systemManager?.restorePackageComponentSetting("enabled_notification_listeners", entries, backend) == true) {
@@ -2131,6 +2284,8 @@ class RevPrivilegedAppEngine(
                 failedCount == 0 && !hasIssueSkips && succeededCount > 0 -> OperationRunStatus.SUCCESS
                 failedCount == 0 && hasIssueSkips && succeededCount > 0 -> OperationRunStatus.COMPLETED_WITH_ISSUES
                 succeededCount > 0 -> OperationRunStatus.COMPLETED_WITH_ISSUES
+                failedCount == 0 && partOutcomes.isNotEmpty() && partOutcomes.all { it.status == PartOutcomeStatus.SKIPPED } ->
+                    OperationRunStatus.COMPLETED_WITH_ISSUES
                 else -> OperationRunStatus.FAILED
             }
             val summary = if (extraSummary.isEmpty()) baseMsg else "$baseMsg + ${extraSummary.joinToString(", ")}"

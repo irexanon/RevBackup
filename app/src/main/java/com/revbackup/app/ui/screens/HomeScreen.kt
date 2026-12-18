@@ -210,30 +210,7 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val profileSource = remember { MutableInteractionSource() }
-                        Surface(
-                            onClick = {
-                                haptics.click()
-                                onNavigate(HomeDestination.SETTINGS)
-                            },
-                            interactionSource = profileSource,
-                            shape = CircleShape,
-                            color = cs.primary,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .size(40.dp)
-                                .pressBounce(profileSource, 0.92f)
-                                .testTag("home_profile_button")
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Person,
-                                    contentDescription = "Account & Settings",
-                                    tint = cs.onPrimary,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
-                        }
+                        Spacer(modifier = Modifier.size(width = 52.dp, height = 40.dp))
 
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -327,8 +304,8 @@ fun HomeScreen(
                         Text(
                             text = "RevBackup",
                             style = MaterialTheme.typography.titleLarge.copy(
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.Medium
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.SemiBold
                             ),
                             color = cs.onSurface,
                             maxLines = 1,
@@ -1187,25 +1164,9 @@ fun HomeScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                if (!isSwiftTheme) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(40.dp)
-                                            .clip(CircleShape)
-                                            .background(cs.surfaceContainerHigh),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Backup,
-                                            contentDescription = null,
-                                            tint = cs.primary,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                }
                                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     Text(
-                                        text = if (!isSwiftTheme && pendingCount > 0) "Backup all apps ($pendingCount pending)" else "Backup all apps",
+                                        text = "Backup all apps",
                                         style = MaterialTheme.typography.titleMedium,
                                         color = cs.onSurface
                                     )
@@ -1248,84 +1209,21 @@ fun HomeScreen(
                                             color = cs.onSurfaceVariant
                                         )
                                     }
-                                    if (isSwiftTheme) {
-                                        Text(
-                                            text = "#",
-                                            color = cs.primary,
-                                            fontSize = 19.sp,
-                                            fontWeight = FontWeight.Normal,
-                                            modifier = Modifier.padding(top = 1.dp, end = 2.dp)
-                                        )
-                                    } else {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = cs.tertiary
-                                        ) {
-                                            Text(
-                                                text = "# Root",
-                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontFamily = MonoFontFamily,
-                                                    fontWeight = FontWeight.Bold
-                                                ),
-                                                color = cs.onTertiary,
-                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
-                                            )
-                                        }
-                                    }
+                                    Text(
+                                        text = "#",
+                                        color = cs.primary,
+                                        fontSize = 18.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.padding(top = 1.dp, end = 2.dp)
+                                    )
                                 }
 
-                                if (isSwiftTheme) {
-                                    SwiftActionPillPair(
-                                        onDeviceClick = { onNavigate(HomeDestination.RESTORE_ALL_DEVICE) },
-                                        onCloudClick = { onNavigate(HomeDestination.RESTORE_ALL_CLOUD) },
-                                        deviceTag = "home_restore_button",
-                                        cloudTag = "home_restore_cloud_button"
-                                    )
-                                } else if (RevFeatureFlags.isCloudEnabled) {
-                                    ConnectedSplitButtons(
-                                        leftText = "From device",
-                                        leftIcon = null,
-                                        onLeftClick = { onNavigate(HomeDestination.RESTORE_ALL_DEVICE) },
-                                        rightText = "From cloud",
-                                        rightIcon = null,
-                                        onRightClick = { onNavigate(HomeDestination.RESTORE_ALL_CLOUD) },
-                                        leftContainer = cs.secondaryContainer,
-                                        leftContent = cs.onSecondaryContainer,
-                                        rightContainer = cs.secondaryContainer,
-                                        rightContent = cs.onSecondaryContainer,
-                                        leftWeight = 1f,
-                                        rightWeight = 1f,
-                                        buttonHeight = 42.dp,
-                                        leftTag = "home_restore_button",
-                                        rightTag = "home_restore_cloud_button"
-                                    )
-                                } else {
-                                    val restoreSource = remember { MutableInteractionSource() }
-                                    Surface(
-                                        onClick = {
-                                            haptics.click()
-                                            onNavigate(HomeDestination.RESTORE_ALL_DEVICE)
-                                        },
-                                        interactionSource = restoreSource,
-                                        shape = CircleShape,
-                                        color = cs.secondaryContainer,
-                                        contentColor = cs.onSecondaryContainer,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(42.dp)
-                                            .minimumInteractiveComponentSize()
-                                            .pressBounce(restoreSource, 0.96f)
-                                            .testTag("home_restore_button")
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Text(
-                                                text = "From device",
-                                                style = MaterialTheme.typography.labelLarge,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                        }
-                                    }
-                                }
+                                SwiftActionPillPair(
+                                    onDeviceClick = { onNavigate(HomeDestination.RESTORE_ALL_DEVICE) },
+                                    onCloudClick = { onNavigate(HomeDestination.RESTORE_ALL_CLOUD) },
+                                    deviceTag = "home_restore_button",
+                                    cloudTag = "home_restore_cloud_button"
+                                )
                             }
                         }
 
@@ -1513,6 +1411,7 @@ fun HomeScreen(
     if (showQuickBackupSheet) {
         ModalBottomSheet(
             onDismissRequest = { showQuickBackupSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = cs.surfaceContainerLow
         ) {
             Column(
@@ -1937,22 +1836,6 @@ private fun HomeQuickCategorySection(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    if (!swiftStyle) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(cs.surfaceContainerHigh),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Backup,
-                                contentDescription = null,
-                                tint = accentTint,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(
                             text = backupTitle,
@@ -1990,53 +1873,10 @@ private fun HomeQuickCategorySection(
                         )
                     }
 
-                    if (swiftStyle) {
-                        SwiftActionPillPair(
-                            onDeviceClick = onRestoreDeviceClick,
-                            onCloudClick = onRestoreCloudClick
-                        )
-                    } else if (RevFeatureFlags.isCloudEnabled) {
-                        ConnectedSplitButtons(
-                            leftText = "From device",
-                            leftIcon = null,
-                            onLeftClick = onRestoreDeviceClick,
-                            rightText = "From cloud",
-                            rightIcon = null,
-                            onRightClick = onRestoreCloudClick,
-                            leftContainer = cs.secondaryContainer,
-                            leftContent = cs.onSecondaryContainer,
-                            rightContainer = cs.secondaryContainer,
-                            rightContent = cs.onSecondaryContainer,
-                            leftWeight = 1f,
-                            rightWeight = 1f,
-                            buttonHeight = 42.dp
-                        )
-                    } else {
-                        val restoreSource = remember { MutableInteractionSource() }
-                        Surface(
-                            onClick = {
-                                haptics.click()
-                                onRestoreDeviceClick()
-                            },
-                            interactionSource = restoreSource,
-                            shape = CircleShape,
-                            color = cs.secondaryContainer,
-                            contentColor = cs.onSecondaryContainer,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(42.dp)
-                                .minimumInteractiveComponentSize()
-                                .pressBounce(restoreSource, 0.96f)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = "From device",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                        }
-                    }
+                    SwiftActionPillPair(
+                        onDeviceClick = onRestoreDeviceClick,
+                        onCloudClick = onRestoreCloudClick
+                    )
                 }
             }
         }

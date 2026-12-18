@@ -25,6 +25,24 @@ object RevPasswordKeyring {
     )
 
     /**
+     * Returns true if [err] or any nested cause in its chain is an [AEADBadTagException] or carries
+     * an `ERR_WRONG_PASSWORD` marker (handles `ZipInputStream` / `ZstdInputStream` / `GZIPInputStream`
+     * wrapping AEAD tag failures inside `IOException`).
+     */
+    fun isWrongPasswordError(err: Throwable?): Boolean {
+        var cur = err
+        var depth = 0
+        while (cur != null && depth < 8) {
+            if (cur is AEADBadTagException || cur.message?.contains("ERR_WRONG_PASSWORD") == true) {
+                return true
+            }
+            cur = cur.cause
+            depth++
+        }
+        return false
+    }
+
+    /**
      * Builds an ordered deduplicated candidate password list:
      * 1) Explicit passphrase (if non-blank)
      * 2) Active stored passphrase (app/global)
@@ -73,7 +91,8 @@ object RevPasswordKeyring {
 
     /**
      * Opens a decrypting [InputStream] trying the active passphrase first, then falling back
-     * seamlessly across [oldPasswords].
+     * seamlessly across [oldPasswords]. Skips a redundant chunk-0 probe read when only one
+     * candidate passphrase exists.
      */
     fun openDecryptingStreamWithFallback(
         file: File,
@@ -84,11 +103,54 @@ object RevPasswordKeyring {
         if (candidates.isEmpty()) {
             throw SecurityException("ERR_CRYPTO: Encrypted archive requires a passphrase")
         }
+        if (candidates.size == 1) {
+            val single = candidates[0]
+            return DecryptStreamResult(
+                stream = RevVaultCrypto.openDecryptingStream(file, single),
+                matchedPassphrase = single,
+                usedFallbackPassword = false
+            )
+        }
         val resolved = resolveWorkingPassphrase(file, candidates)
         if (resolved != null) {
             val (matched, usedFallback) = resolved
             return DecryptStreamResult(
                 stream = RevVaultCrypto.openDecryptingStream(file, matched),
+                matchedPassphrase = matched,
+                usedFallbackPassword = usedFallback
+            )
+        }
+        throw AEADBadTagException("ERR_WRONG_PASSWORD: Wrong passphrase (tried ${candidates.size} key(s))")
+    }
+
+    /**
+     * Single-pass decrypting stream over an existing [rawStream] (e.g. a `DigestInputStream` computing
+     * inline SHA-256 from byte 0) while still supporting multi-password keyring fallback via [fileForProbe]
+     * when [oldPasswords] is non-empty.
+     */
+    fun openDecryptingStreamOverRawWithFallback(
+        fileForProbe: File,
+        rawStream: InputStream,
+        primaryPassphrase: String,
+        oldPasswords: List<String> = emptyList()
+    ): DecryptStreamResult {
+        val candidates = buildCandidates(explicitPassphrase = primaryPassphrase, oldPasswords = oldPasswords)
+        if (candidates.isEmpty()) {
+            throw SecurityException("ERR_CRYPTO: Encrypted archive requires a passphrase")
+        }
+        if (candidates.size == 1) {
+            val single = candidates[0]
+            return DecryptStreamResult(
+                stream = RevVaultCrypto.openDecryptingStream(rawStream, single),
+                matchedPassphrase = single,
+                usedFallbackPassword = false
+            )
+        }
+        val resolved = resolveWorkingPassphrase(fileForProbe, candidates)
+        if (resolved != null) {
+            val (matched, usedFallback) = resolved
+            return DecryptStreamResult(
+                stream = RevVaultCrypto.openDecryptingStream(rawStream, matched),
                 matchedPassphrase = matched,
                 usedFallbackPassword = usedFallback
             )

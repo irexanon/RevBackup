@@ -35,10 +35,10 @@ class RevDaemonImpl(
     private var cachedExpectedAppId: Int = if (expectedCallerUid > 0) expectedCallerUid % 100_000 else -1
 
     private fun resolveBypassPath(rawPath: String): String {
-        val myUid = Process.myUid()
-        val isDaemonPrivileged = myUid == 0 || myUid == 2000 ||
-            modeLabel.equals("root", ignoreCase = true) || modeLabel.equals("shizuku", ignoreCase = true)
-        return RevPathResolver.resolvePrivilegedPath(rawPath, userId = 0, isRooted = isDaemonPrivileged)
+        // Only actual uid 0 (Root daemon or root-backed Shizuku) can access /data/media/<userId> directly;
+        // ADB Shizuku (uid 2000 / shell) must remain on /storage/emulated/<userId> due to SELinux media_rw isolation.
+        val isActualRoot = Process.myUid() == 0
+        return RevPathResolver.resolvePrivilegedPath(rawPath, userId = 0, isRooted = isActualRoot)
     }
 
     private fun enforceCallerAuthorized() {
@@ -452,6 +452,34 @@ class RevDaemonImpl(
         cleanRestore: Boolean,
         passphrase: String,
         callback: IRevProgressCallback?
+    ): String = restoreAppDataTreeWithChecksum(
+        packageName = packageName,
+        archivePath = archivePath,
+        expectedSha256 = "",
+        targetDataDir = targetDataDir,
+        targetDeDataDir = targetDeDataDir,
+        targetUid = targetUid,
+        targetGid = targetGid,
+        cacheGid = cacheGid,
+        restoreSelinux = restoreSelinux,
+        cleanRestore = cleanRestore,
+        passphrase = passphrase,
+        callback = callback
+    )
+
+    override fun restoreAppDataTreeWithChecksum(
+        packageName: String,
+        archivePath: String,
+        expectedSha256: String,
+        targetDataDir: String,
+        targetDeDataDir: String,
+        targetUid: Int,
+        targetGid: Int,
+        cacheGid: Int,
+        restoreSelinux: Boolean,
+        cleanRestore: Boolean,
+        passphrase: String,
+        callback: IRevProgressCallback?
     ): String {
         enforceCallerAuthorized()
         if (!RevSecurityGuards.isValidPackageName(packageName)) {
@@ -517,6 +545,7 @@ class RevDaemonImpl(
                 targets = targets,
                 passphrase = passphrase,
                 cleanRestore = cleanRestore,
+                expectedSha256 = expectedSha256,
                 onProgress = { pct, item, done, total ->
                     runCatching { callback?.onProgress(pct, "restoring-data", item, done, total) }
                 }
@@ -525,6 +554,7 @@ class RevDaemonImpl(
                 .put("ok", true)
                 .put("entries", stats.entriesProcessed)
                 .put("bytes", stats.bytesProcessed)
+                .put("sha256", stats.archiveSha256)
                 .put("skippedSpecial", stats.skippedSpecial)
                 .put("warnings", JSONArray(stats.warnings))
                 .toString()
@@ -532,7 +562,8 @@ class RevDaemonImpl(
             val msg = err.message ?: "App data restore failed"
             val code = when {
                 msg.contains("ERR_UID_NOT_FOUND") -> "ERR_UID_NOT_FOUND"
-                msg.contains("ERR_WRONG_PASSWORD") -> "ERR_WRONG_PASSWORD"
+                msg.contains("ERR_VERIFY") || msg.contains("ERR_CHECKSUM_MISMATCH") -> "ERR_VERIFY"
+                com.revbackup.core.crypto.RevPasswordKeyring.isWrongPasswordError(err) -> "ERR_WRONG_PASSWORD"
                 else -> "ERR_UNPACK"
             }
             errorJson(code, msg)
@@ -568,7 +599,14 @@ class RevDaemonImpl(
             return errorJson("ERR_SKIPPED_PACKAGE", "Refusing to overwrite protected package $packageName")
         }
         if (apkPaths.isNullOrEmpty()) return errorJson("ERR_NO_APKS", "No APK files supplied")
-        val files = apkPaths.map { File(resolveBypassPath(it)) }
+        val files = apkPaths
+            .map { File(resolveBypassPath(it)) }
+            .sortedWith(
+                compareBy<File> {
+                    val n = it.name.lowercase()
+                    if (n == "base.apk" || n == "base-master.apk" || n.startsWith("base_")) 0 else 1
+                }.thenBy { it.name }
+            )
         for (f in files) {
             if (!RevSecurityGuards.isAllowedReadPath(f.absolutePath) || !f.exists() || !f.isFile) {
                 return errorJson("ERR_NOT_FOUND", "APK missing or unreadable: ${f.name}")
@@ -576,14 +614,14 @@ class RevDaemonImpl(
         }
         return runCatching {
             val totalSize = files.sumOf { it.length() }
-            fun buildCreateCmd(includeBypassLowTargetSdk: Boolean): List<String> = buildList {
+            fun buildCreateCmd(includeModernFlags: Boolean): List<String> = buildList {
                 add("pm")
                 add("install-create")
                 add("-r")
                 add("-t")
                 if (allowDowngrade) add("-d")
                 if (grantRuntimePermissions) add("-g")
-                if (includeBypassLowTargetSdk && android.os.Build.VERSION.SDK_INT >= 34) {
+                if (includeModernFlags && android.os.Build.VERSION.SDK_INT >= 34) {
                     add("--bypass-low-target-sdk-block")
                 }
                 add("--user")
@@ -593,12 +631,22 @@ class RevDaemonImpl(
                 if (installerPackage.isNotBlank() && RevSecurityGuards.isValidPackageName(installerPackage)) {
                     add("-i")
                     add(installerPackage)
+                    if (includeModernFlags && installerPackage == "com.android.vending") {
+                        if (android.os.Build.VERSION.SDK_INT >= 31) {
+                            add("--install-reason")
+                            add("4") // INSTALL_REASON_USER (matching Swift InstallerSourceProxy)
+                        }
+                        if (android.os.Build.VERSION.SDK_INT >= 33) {
+                            add("--package-source")
+                            add("2") // PACKAGE_SOURCE_STORE
+                        }
+                    }
                 }
             }
 
             var (createCode, createOut) = RevDaemonSystemOps.runFixedProcess(buildCreateCmd(true), 30)
             var sessionId = Regex("\\[(\\d+)]").find(createOut)?.groupValues?.get(1)
-            if (sessionId == null && android.os.Build.VERSION.SDK_INT >= 34) {
+            if (sessionId == null && android.os.Build.VERSION.SDK_INT >= 31) {
                 val retry = RevDaemonSystemOps.runFixedProcess(buildCreateCmd(false), 30)
                 createCode = retry.first
                 createOut = retry.second
@@ -651,6 +699,16 @@ class RevDaemonImpl(
             if (commitCode == 0 && commitOut.contains("Success", ignoreCase = true)) {
                 JSONObject().put("ok", true).put("message", "Installed $packageName silently ($modeLabel, user $userId)").toString()
             } else {
+                val pkgState = RevDaemonSystemOps.queryPackageState(packageName, userId)
+                if (pkgState.optBoolean("hidden", false) && !pkgState.optBoolean("installed", false)) {
+                    val existRes = RevDaemonSystemOps.installExistingForUser(packageName, userId)
+                    if (existRes.optBoolean("ok", false)) {
+                        return JSONObject()
+                            .put("ok", true)
+                            .put("message", "Restored existing package $packageName for user $userId ($modeLabel)")
+                            .toString()
+                    }
+                }
                 errorJson("ERR_INSTALL_COMMIT", commitOut.ifBlank { "pm install-commit failed (code $commitCode)" })
             }
         }.getOrElse { err ->
@@ -784,6 +842,134 @@ class RevDaemonImpl(
     override fun restoreVerifierGuardIfNeeded(): Boolean {
         enforceCallerAuthorized()
         return RevDaemonSystemOps.restoreVerifierGuardIfNeeded()
+    }
+
+    override fun beginBatchVerifierGuard(): Boolean {
+        enforceCallerAuthorized()
+        return RevDaemonSystemOps.beginBatchVerifierGuard()
+    }
+
+    override fun endBatchVerifierGuard(): Boolean {
+        enforceCallerAuthorized()
+        return RevDaemonSystemOps.endBatchVerifierGuard()
+    }
+
+    override fun applyPermissionsAndAppOpsBatch(
+        packageName: String,
+        userId: Int,
+        grantPerms: Array<out String>?,
+        revokePerms: Array<out String>?,
+        pkgOps: Array<out String>?,
+        uidOps: Array<out String>?
+    ): String {
+        enforceCallerAuthorized()
+        if (!RevSecurityGuards.isValidPackageName(packageName) || userId < 0 || userId > 9999) {
+            return errorJson("ERR_INVALID_PACKAGE", "Invalid package or user: $packageName ($userId)")
+        }
+        val permRegex = Regex("^[A-Za-z0-9_.]+$")
+        val opRegex = Regex("^[A-Za-z0-9_:]+$")
+        val allowedModes = setOf("allow", "ignore", "deny", "default", "foreground")
+
+        var grantedCount = 0
+        var revokedCount = 0
+        var opsApplied = 0
+        val failures = JSONArray()
+
+        // Android 13+ Enhanced Confirmation Mode parity (Swift it7.java):
+        // Lift ACCESS_RESTRICTED_SETTINGS before granting SMS/CallLog runtime permissions.
+        val restrictedPerms = setOf(
+            "android.permission.READ_SMS",
+            "android.permission.SEND_SMS",
+            "android.permission.RECEIVE_SMS",
+            "android.permission.RECEIVE_MMS",
+            "android.permission.RECEIVE_WAP_PUSH",
+            "android.permission.READ_CALL_LOG",
+            "android.permission.WRITE_CALL_LOG",
+            "android.permission.PROCESS_OUTGOING_CALLS"
+        )
+        if (android.os.Build.VERSION.SDK_INT >= 33 && grantPerms.orEmpty().any { it in restrictedPerms }) {
+            val ecmOk = RevDaemonBinderFastOps.setAppOpModeFast(packageName, "ACCESS_RESTRICTED_SETTINGS", "allow", userId)
+            if (!ecmOk) {
+                RevDaemonSystemOps.runFixedProcess(
+                    listOf("appops", "set", "--user", userId.toString(), packageName, "ACCESS_RESTRICTED_SETTINGS", "allow"),
+                    6
+                )
+            }
+        }
+
+        for (perm in grantPerms.orEmpty()) {
+            if (!permRegex.matches(perm)) {
+                failures.put("grant $perm")
+                continue
+            }
+            val ok = RevDaemonBinderFastOps.grantRuntimePermissionFast(packageName, perm, userId) || run {
+                val cmd = if (userId > 0) listOf("pm", "grant", "--user", userId.toString(), packageName, perm)
+                else listOf("pm", "grant", packageName, perm)
+                RevDaemonSystemOps.runFixedProcess(cmd, 8).first == 0
+            }
+            if (ok) grantedCount++ else failures.put("grant $perm")
+        }
+
+        for (perm in revokePerms.orEmpty()) {
+            if (!permRegex.matches(perm)) {
+                failures.put("revoke $perm")
+                continue
+            }
+            val ok = RevDaemonBinderFastOps.revokeRuntimePermissionFast(packageName, perm, userId) || run {
+                val cmd = if (userId > 0) listOf("pm", "revoke", "--user", userId.toString(), packageName, perm)
+                else listOf("pm", "revoke", packageName, perm)
+                RevDaemonSystemOps.runFixedProcess(cmd, 8).first == 0
+            }
+            if (ok) revokedCount++ else failures.put("revoke $perm")
+        }
+
+        val hasAnyOps = !pkgOps.isNullOrEmpty() || !uidOps.isNullOrEmpty()
+        val cachedUid = if (hasAnyOps) RevDaemonBinderFastOps.resolvePackageUidFast(packageName, userId) else -1
+
+        fun applyEncodedOp(encoded: String, uidMode: Boolean) {
+            val eq = encoded.indexOf('=')
+            if (eq <= 0 || eq >= encoded.length - 1) return
+            val op = encoded.substring(0, eq).trim()
+            val mode = encoded.substring(eq + 1).trim()
+            if (!opRegex.matches(op) || mode !in allowedModes) {
+                if (!uidMode) failures.put("appop $op=$mode")
+                return
+            }
+            val fastOk = if (cachedUid > 0) {
+                RevDaemonBinderFastOps.setAppOpModeWithUidFast(packageName, cachedUid, op, mode, uidModeOnly = uidMode)
+            } else {
+                RevDaemonBinderFastOps.setAppOpModeFast(packageName, op, mode, userId, uidModeOnly = uidMode)
+            }
+            val ok = fastOk || run {
+                val cmd = buildList {
+                    add("appops")
+                    add("set")
+                    add("--user")
+                    add(userId.toString())
+                    if (uidMode) add("--uid")
+                    add(packageName)
+                    add(op)
+                    add(mode)
+                }
+                RevDaemonSystemOps.runFixedProcess(cmd, 8).first == 0
+            }
+            if (ok) {
+                opsApplied++
+            } else if (!uidMode) {
+                failures.put("appop $op=$mode")
+            }
+        }
+
+        for (enc in pkgOps.orEmpty()) applyEncodedOp(enc, uidMode = false)
+        for (enc in uidOps.orEmpty()) applyEncodedOp(enc, uidMode = true)
+
+        return JSONObject()
+            .put("ok", true)
+            .put("granted", grantedCount)
+            .put("revoked", revokedCount)
+            .put("opsApplied", opsApplied)
+            .put("failures", failures)
+            .toString()
     }
 
     override fun getBatteryWhitelist(packageName: String): Boolean {
@@ -1281,10 +1467,33 @@ class RevDaemonImpl(
         targetUid: Int,
         archivePath: String,
         passphrase: String
+    ): String = restoreArtProfilesWithChecksum(
+        packageName = packageName,
+        userId = userId,
+        targetUid = targetUid,
+        archivePath = archivePath,
+        expectedSha256 = "",
+        passphrase = passphrase
+    )
+
+    override fun restoreArtProfilesWithChecksum(
+        packageName: String,
+        userId: Int,
+        targetUid: Int,
+        archivePath: String,
+        expectedSha256: String,
+        passphrase: String
     ): String {
         enforceCallerAuthorized()
         val resolvedIn = resolveBypassPath(archivePath)
-        return RevDaemonSystemOps.restoreArtProfiles(packageName, userId, targetUid, resolvedIn, passphrase).toString()
+        return RevDaemonSystemOps.restoreArtProfiles(
+            packageName = packageName,
+            userId = userId,
+            targetUid = targetUid,
+            archivePath = resolvedIn,
+            passphrase = passphrase,
+            expectedSha256 = expectedSha256
+        ).toString()
     }
 
     private fun errorJson(code: String, message: String): String =

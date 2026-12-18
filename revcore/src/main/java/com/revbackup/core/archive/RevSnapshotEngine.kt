@@ -312,7 +312,7 @@ object RevSnapshotEngine {
                 val expectedBytes = expectedMac.toByteArray(Charsets.US_ASCII)
                 val actualBytes = parsed.macHex.trim().lowercase(Locale.US).toByteArray(Charsets.US_ASCII)
                 if (!MessageDigest.isEqual(expectedBytes, actualBytes)) {
-                    throw SecurityException("ERR_CRYPTO: Snapshot manifest authentication failed (wrong passphrase or tampered manifest)")
+                    throw SecurityException("ERR_WRONG_PASSWORD: Snapshot manifest authentication failed (wrong passphrase or tampered manifest)")
                 }
             }
 
@@ -438,7 +438,9 @@ object RevSnapshotEngine {
                     swapStagedIntoTarget(stageDir, targetDir)
                 }
                 if (targetUid > 0 && targetGid > 0) {
-                    RevPosixFs.chownRecursive(targetDir, targetUid, targetGid)
+                    val cacheGid = RevPosixFs.computeCacheGidForUid(targetUid)
+                    RevPosixFs.chownRecursive(targetDir, targetUid, targetGid, cacheGid)
+                    RevPosixFs.chownTargetRootAndTopCacheDirs(targetDir, targetUid, targetGid, cacheGid)
                 }
             } finally {
                 if (stageDir != null && stageDir.exists()) {
@@ -535,11 +537,13 @@ object RevSnapshotEngine {
     }
 
     private fun swapStagedIntoTarget(stageDir: File, targetDir: File) {
+        val preservedTopLevel = if (RevPosixFs.isPrivateAppDataRoot(targetDir)) setOf("lib") else emptySet()
         val backupParent = targetDir.parentFile?.takeIf { it.exists() && it.canWrite() } ?: stageDir.parentFile
         val prevBackupDir = backupParent?.let { File(it, ".rev_snap_prev_${UUID.randomUUID().toString().take(8)}") }
         val movedOld = mutableListOf<Pair<File, File>>()
         if (prevBackupDir != null && prevBackupDir.mkdirs()) {
             targetDir.listFiles()?.forEach { child ->
+                if (child.name in preservedTopLevel) return@forEach
                 val saved = File(prevBackupDir, child.name)
                 if (child.renameTo(saved)) {
                     movedOld.add(saved to child)
@@ -548,7 +552,7 @@ object RevSnapshotEngine {
                 }
             }
         } else {
-            RevPosixFs.wipeDirectoryContents(targetDir)
+            RevPosixFs.wipeDirectoryContents(targetDir, preserveTopLevelNames = preservedTopLevel)
         }
         try {
             stageDir.listFiles()?.forEach { child ->
@@ -561,7 +565,7 @@ object RevSnapshotEngine {
         } catch (t: Throwable) {
             if (prevBackupDir != null && prevBackupDir.exists()) {
                 runCatching {
-                    RevPosixFs.wipeDirectoryContents(targetDir)
+                    RevPosixFs.wipeDirectoryContents(targetDir, preserveTopLevelNames = preservedTopLevel)
                     for ((saved, orig) in movedOld) {
                         saved.renameTo(orig)
                     }

@@ -419,7 +419,8 @@ class RevLabsToolsEngine(
                 ).firstOrNull { it.exists() }
 
                 if (candidates != null && allMessages.isEmpty()) {
-                    val stream = if (RevVaultCrypto.isEncryptedContainer(candidates)) {
+                    val isEnc = RevVaultCrypto.isEncryptedContainer(candidates)
+                    val stream = if (isEnc) {
                         val cands = store.resolveCandidatePasswords("", passphrase)
                         val primary = cands.firstOrNull().orEmpty()
                         val olds = cands.drop(1)
@@ -427,33 +428,42 @@ class RevLabsToolsEngine(
                     } else {
                         BufferedInputStream(FileInputStream(candidates), 128 * 1024)
                     }
-                    ZipInputStream(stream).use { zis ->
-                        var entry = zis.nextEntry
-                        while (entry != null) {
-                            val name = entry.name
-                            if (!entry.isDirectory) {
-                                if (name.endsWith("sms.json", ignoreCase = true) || name.endsWith("messages.json", ignoreCase = true)) {
-                                    val text = zis.readBytes().toString(Charsets.UTF_8)
-                                    runCatching {
-                                        if (text.trimStart().startsWith("[")) {
-                                            ingestSmsJsonArray(JSONArray(text))
-                                        } else {
+                    stream.use { decOrRaw ->
+                        val nonClosing = object : java.io.FilterInputStream(decOrRaw) {
+                            override fun close() { /* Keep outer stream open so final AEAD GCM tag is verified */ }
+                        }
+                        ZipInputStream(nonClosing).use { zis ->
+                            var entry = zis.nextEntry
+                            while (entry != null) {
+                                val name = entry.name
+                                if (!entry.isDirectory) {
+                                    if (name.endsWith("sms.json", ignoreCase = true) || name.endsWith("messages.json", ignoreCase = true)) {
+                                        val text = zis.readBytes().toString(Charsets.UTF_8)
+                                        runCatching {
+                                            if (text.trimStart().startsWith("[")) {
+                                                ingestSmsJsonArray(JSONArray(text))
+                                            } else {
+                                                val obj = JSONObject(text)
+                                                obj.optJSONArray("sms")?.let { ingestSmsJsonArray(it) }
+                                                obj.optJSONArray("smsItemList")?.let { ingestSmsJsonArray(it, obj.optString("id")) }
+                                            }
+                                        }
+                                    } else if (name.contains("messages_backup/conversations/") && name.endsWith(".json", true)) {
+                                        val text = zis.readBytes().toString(Charsets.UTF_8)
+                                        runCatching {
                                             val obj = JSONObject(text)
-                                            obj.optJSONArray("sms")?.let { ingestSmsJsonArray(it) }
-                                            obj.optJSONArray("smsItemList")?.let { ingestSmsJsonArray(it, obj.optString("id")) }
+                                            val tid = obj.optString("id", name.substringAfterLast('/').removeSuffix(".json"))
+                                            obj.optJSONArray("smsItemList")?.let { ingestSmsJsonArray(it, tid) }
                                         }
                                     }
-                                } else if (name.contains("messages_backup/conversations/") && name.endsWith(".json", true)) {
-                                    val text = zis.readBytes().toString(Charsets.UTF_8)
-                                    runCatching {
-                                        val obj = JSONObject(text)
-                                        val tid = obj.optString("id", name.substringAfterLast('/').removeSuffix(".json"))
-                                        obj.optJSONArray("smsItemList")?.let { ingestSmsJsonArray(it, tid) }
-                                    }
                                 }
+                                zis.closeEntry()
+                                entry = zis.nextEntry
                             }
-                            zis.closeEntry()
-                            entry = zis.nextEntry
+                        }
+                        if (isEnc) {
+                            val drainBuf = ByteArray(16 * 1024)
+                            while (decOrRaw.read(drainBuf) >= 0) { /* verify final AEAD GCM tag */ }
                         }
                     }
                 }

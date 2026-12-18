@@ -7,14 +7,18 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Label
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -24,6 +28,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
@@ -33,11 +39,24 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.revbackup.core.api.RevFormatters
 import com.revbackup.core.model.*
 import com.revbackup.app.ui.components.*
 import com.revbackup.app.ui.theme.LocalVaultColors
 import com.revbackup.app.ui.theme.MonoFontFamily
+
+private fun BackupItemType.swiftShortLabel(): String = when (this) {
+    BackupItemType.APK -> "APKs"
+    BackupItemType.DATA -> "Data"
+    BackupItemType.DATA_DE -> "Protected data"
+    BackupItemType.EXTERNAL -> "Ext. data"
+    BackupItemType.OBB -> "Expansion"
+    BackupItemType.MEDIA -> "Media"
+    BackupItemType.PERMISSIONS -> "Permissions"
+    BackupItemType.PROFILES -> "Profiles"
+    BackupItemType.SSAID -> "SSAID"
+}
 
 private fun BackupItemType.shortPillLabel(): String = when (this) {
     BackupItemType.APK -> "App installer"
@@ -294,11 +313,6 @@ fun AppDetailScreen(
                                 }
                                 DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                                     DropdownMenuItem(
-                                        text = { Text(if (passStatus.appSet) "Manage app password" else "Set per-app password") },
-                                        leadingIcon = { Icon(Icons.Rounded.Key, contentDescription = null) },
-                                        onClick = { menuExpanded = false; showAppPassphraseDialog = true }
-                                    )
-                                    DropdownMenuItem(
                                         text = { Text("Edit app tags") },
                                         leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Label, contentDescription = null) },
                                         onClick = { menuExpanded = false; showEditTagsDialog = true }
@@ -407,61 +421,141 @@ fun AppDetailScreen(
                             }
                         }
 
-                        // Enable / Open & Uninstall / App info connected pills
+                        // Compact Swift-style Action Pills (Open / Uninstall / App info)
                         if (app.isInstalled) {
                             val launchIntent = remember(app.packageName) {
                                 context.packageManager.getLaunchIntentForPackage(app.packageName)
                             }
-                            ConnectedSplitButtons(
-                                leftText = if (launchIntent != null) "Open" else "App info",
-                                leftIcon = if (launchIntent != null) Icons.AutoMirrored.Rounded.OpenInNew else Icons.Rounded.Info,
-                                leftContainer = cs.tertiaryContainer,
-                                leftContent = cs.onTertiaryContainer,
-                                onLeftClick = {
-                                    if (launchIntent != null) {
-                                        runCatching {
-                                            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                            context.startActivity(launchIntent)
+                            val openPillBg = cs.primary.copy(alpha = 0.14f).compositeOver(cs.surfaceContainer)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    onClick = {
+                                        if (launchIntent != null) {
+                                            runCatching {
+                                                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                context.startActivity(launchIntent)
+                                            }
+                                        } else {
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent(
+                                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                        Uri.parse("package:${app.packageName}")
+                                                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                )
+                                            }
                                         }
-                                    } else {
-                                        runCatching {
-                                            context.startActivity(
-                                                Intent(
-                                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                                    Uri.parse("package:${app.packageName}")
-                                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    },
+                                    shape = CircleShape,
+                                    color = openPillBg,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .height(38.dp)
+                                        .testTag(if (launchIntent != null) "app_detail_launch_button" else "app_detail_info_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (launchIntent != null) Icons.AutoMirrored.Rounded.OpenInNew else Icons.Rounded.Info,
+                                            contentDescription = null,
+                                            tint = cs.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = if (launchIntent != null) "Open" else "App info",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium),
+                                            color = cs.primary
+                                        )
+                                    }
+                                }
+
+                                if (!app.isSystem) {
+                                    Surface(
+                                        onClick = {
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent(
+                                                        Intent.ACTION_DELETE,
+                                                        Uri.parse("package:${app.packageName}")
+                                                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                )
+                                            }
+                                        },
+                                        shape = CircleShape,
+                                        color = openPillBg,
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .height(38.dp)
+                                            .testTag("app_detail_uninstall_button")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 14.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.DeleteOutline,
+                                                contentDescription = null,
+                                                tint = cs.primary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = "Uninstall",
+                                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium),
+                                                color = cs.primary
                                             )
                                         }
                                     }
-                                },
-                                rightText = if (!app.isSystem) "Uninstall" else "App info",
-                                rightIcon = if (!app.isSystem) Icons.Rounded.DeleteOutline else Icons.Rounded.Info,
-                                rightContainer = cs.surfaceContainerHigh,
-                                rightContent = cs.onSurface,
-                                onRightClick = {
-                                    if (!app.isSystem) {
-                                        runCatching {
-                                            context.startActivity(
-                                                Intent(
-                                                    Intent.ACTION_DELETE,
-                                                    Uri.parse("package:${app.packageName}")
-                                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+
+                                if (launchIntent != null) {
+                                    Surface(
+                                        onClick = {
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent(
+                                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                        Uri.parse("package:${app.packageName}")
+                                                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                )
+                                            }
+                                        },
+                                        shape = CircleShape,
+                                        color = openPillBg,
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .height(38.dp)
+                                            .testTag("app_detail_info_button")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 14.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Info,
+                                                contentDescription = null,
+                                                tint = cs.primary,
+                                                modifier = Modifier.size(16.dp)
                                             )
-                                        }
-                                    } else {
-                                        runCatching {
-                                            context.startActivity(
-                                                Intent(
-                                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                                    Uri.parse("package:${app.packageName}")
-                                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            Text(
+                                                text = "App info",
+                                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium),
+                                                color = cs.primary
                                             )
                                         }
                                     }
-                                },
-                                leftTag = if (launchIntent != null) "app_detail_launch_button" else "app_detail_info_button",
-                                rightTag = if (!app.isSystem) "app_detail_uninstall_button" else "app_detail_info_button"
-                            )
+                                }
+                            }
 
                             if (sizeBreakdown == null) {
                                 ShimmerBlock(modifier = Modifier.fillMaxWidth(0.7f).height(18.dp))
@@ -483,14 +577,14 @@ fun AppDetailScreen(
                                 ) {
                                     Surface(
                                         onClick = { showAdvancedSheet = true },
-                                        shape = RoundedCornerShape(20.dp),
-                                        color = cs.surfaceContainerHigh,
+                                        shape = RoundedCornerShape(22.dp),
+                                        color = openPillBg,
                                         modifier = Modifier.weight(1f)
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(12.dp),
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Rounded.Android,
@@ -520,8 +614,8 @@ fun AppDetailScreen(
 
                                     Surface(
                                         onClick = { showAdvancedSheet = true },
-                                        shape = RoundedCornerShape(20.dp),
-                                        color = cs.surfaceContainerHigh,
+                                        shape = RoundedCornerShape(22.dp),
+                                        color = openPillBg,
                                         modifier = Modifier.weight(1f)
                                     ) {
                                         Row(
@@ -575,14 +669,14 @@ fun AppDetailScreen(
                                             pair.forEach { (tileLabel, tileBytes, tileIcon) ->
                                                 Surface(
                                                     onClick = { showAdvancedSheet = true },
-                                                    shape = RoundedCornerShape(20.dp),
-                                                    color = cs.surfaceContainerHigh,
+                                                    shape = RoundedCornerShape(22.dp),
+                                                    color = openPillBg,
                                                     modifier = Modifier.weight(1f)
                                                 ) {
                                                     Row(
-                                                        modifier = Modifier.padding(12.dp),
+                                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                                                         verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                                                     ) {
                                                         Icon(
                                                             imageVector = tileIcon,
@@ -614,50 +708,27 @@ fun AppDetailScreen(
                                 }
                             }
 
-                            // Options + Primary (+ Backup) CTA Row
+                            // Primary (+ Backup) CTA Row (sleek Swift pill)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.End,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    if (launchIntent != null && !app.isSystem) {
-                                        FilledTonalButton(
-                                            onClick = {
-                                                runCatching {
-                                                    context.startActivity(
-                                                        Intent(
-                                                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                                            Uri.parse("package:${app.packageName}")
-                                                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                    )
-                                                }
-                                            },
-                                            shape = CircleShape,
-                                            colors = ButtonDefaults.filledTonalButtonColors(
-                                                containerColor = cs.surfaceContainerHighest,
-                                                contentColor = cs.onSurface
-                                            ),
-                                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                                            modifier = Modifier
-                                                .heightIn(min = 44.dp)
-                                                .testTag("app_detail_info_button")
-                                        ) {
-                                            Text("App info", fontWeight = FontWeight.Medium)
-                                        }
-                                    }
-                                }
                                 Button(
                                     onClick = { showAdvancedSheet = true },
                                     shape = CircleShape,
-                                    contentPadding = PaddingValues(horizontal = 22.dp, vertical = 12.dp),
+                                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
                                     modifier = Modifier
-                                        .heightIn(min = 48.dp)
+                                        .minimumInteractiveComponentSize()
+                                        .height(42.dp)
                                         .testTag("app_start_backup_button")
                                 ) {
-                                    Icon(Icons.Rounded.Backup, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Backup", fontWeight = FontWeight.SemiBold)
+                                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "Backup",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                    )
                                 }
                             }
                         } else {
@@ -977,12 +1048,17 @@ fun AppDetailScreen(
                                             Button(
                                                 onClick = { pendingRestoreRecord = rec },
                                                 shape = CircleShape,
-                                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-                                                modifier = if (idx == 0) Modifier.testTag("app_quick_restore_button") else Modifier
+                                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                                                modifier = (if (idx == 0) Modifier.testTag("app_quick_restore_button") else Modifier)
+                                                    .minimumInteractiveComponentSize()
+                                                    .height(42.dp)
                                             ) {
                                                 Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
-                                                Spacer(Modifier.width(8.dp))
-                                                Text("Restore", fontWeight = FontWeight.SemiBold)
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(
+                                                    text = "Restore",
+                                                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                                )
                                             }
                                         }
                                     }
@@ -1091,7 +1167,7 @@ fun AppDetailScreen(
 
     if (showAdvancedSheet) {
         var showPartsHelp by remember { mutableStateOf(false) }
-        var showEngineFlags by remember { mutableStateOf(false) }
+        val backupSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         // Swift-style: only list parts this app actually has (non-zero size), like Swift Backup.
         val availableParts = remember(isRooted, sizeBreakdown) {
             val sb = sizeBreakdown
@@ -1105,7 +1181,7 @@ fun AppDetailScreen(
                 when {
                     !isRooted && t == BackupItemType.DATA -> false
                     t == BackupItemType.APK -> true
-                    sb == null -> true // sizes not loaded yet
+                    sb == null -> true
                     t == BackupItemType.DATA -> sb.dataBytes > 0L
                     t == BackupItemType.EXTERNAL -> sb.externalBytes > 0L
                     t == BackupItemType.OBB -> sb.obbBytes > 0L
@@ -1117,374 +1193,232 @@ fun AppDetailScreen(
 
         ModalBottomSheet(
             onDismissRequest = { showAdvancedSheet = false },
-            containerColor = cs.surfaceContainerHigh,
+            sheetState = backupSheetState,
+            containerColor = cs.surfaceContainerLow,
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
             dragHandle = {
                 Box(
                     modifier = Modifier
                         .padding(top = 12.dp, bottom = 4.dp)
-                        .width(40.dp)
+                        .width(36.dp)
                         .height(4.dp)
                         .clip(CircleShape)
-                        .background(cs.outline)
+                        .background(cs.outlineVariant)
                 )
             }
         ) {
-            LazyColumn(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .navigationBarsPadding()
-                    .padding(horizontal = 20.dp),
-                contentPadding = PaddingValues(bottom = 24.dp),
+                    .padding(horizontal = 20.dp)
+                    .padding(top = 6.dp, bottom = 22.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "User app parts",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = cs.onSurface
-                            )
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                CircularIconButton(
-                                    icon = Icons.Rounded.HelpOutline,
-                                    contentDescription = "Help about user app parts",
-                                    onClick = { showPartsHelp = !showPartsHelp },
-                                    containerColor = cs.surfaceContainerHighest,
-                                    contentColor = cs.onSurfaceVariant,
-                                    size = 34.dp
-                                )
-                                val allSafe = availableParts.map { it.first }.toSet()
-                                val allSelected = selectedItems.containsAll(allSafe)
-                                CircularIconButton(
-                                    icon = Icons.Rounded.Check,
-                                    contentDescription = if (allSelected) "Select APKs only" else "Select all parts",
-                                    onClick = {
-                                        selectedItems = if (allSelected) setOf(BackupItemType.APK) else allSafe
-                                    },
-                                    containerColor = if (allSelected) cs.primary else cs.surfaceContainerHighest,
-                                    contentColor = if (allSelected) cs.onPrimary else cs.onSurfaceVariant,
-                                    size = 34.dp
-                                )
-                            }
-                        }
-
-                        AnimatedVisibility(visible = showPartsHelp) {
-                            Text(
-                                text = if (isRooted) {
-                                    "Pick what to capture for ${app.label}: installers, private app data, external storage, OBB packs, or media."
-                                } else {
-                                    "Non-root mode captures APK installers, media, OBB game resources, and public Android/data files."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = cs.onSurfaceVariant
-                            )
-                        }
-
-                        // 2-Column Pill Toggle Grid
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            availableParts.chunked(2).forEach { pair ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    pair.forEach { (itemPart, label) ->
-                                        val checked = selectedItems.contains(itemPart)
-                                        Surface(
-                                            onClick = {
-                                                selectedItems = if (checked) selectedItems - itemPart else selectedItems + itemPart
-                                            },
-                                            shape = CircleShape,
-                                            color = if (checked) cs.secondaryContainer else cs.surfaceContainer,
-                                            contentColor = if (checked) cs.onSecondaryContainer else cs.onSurfaceVariant,
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .heightIn(min = 48.dp)
-                                        ) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = if (checked) Icons.Rounded.Check else Icons.Rounded.Add,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                                Column {
-                                                    Text(
-                                                        text = label,
-                                                        style = MaterialTheme.typography.labelLarge,
-                                                        fontWeight = FontWeight.Medium,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                    val partBytes = when (itemPart) {
-                                                        BackupItemType.APK -> sizeBreakdown?.apkBytes ?: app.apkSizeBytes
-                                                        BackupItemType.DATA -> sizeBreakdown?.dataBytes ?: 0L
-                                                        BackupItemType.EXTERNAL -> sizeBreakdown?.externalBytes ?: 0L
-                                                        BackupItemType.OBB -> sizeBreakdown?.obbBytes ?: 0L
-                                                        BackupItemType.MEDIA -> sizeBreakdown?.mediaBytes ?: 0L
-                                                        else -> 0L
-                                                    }
-                                                    if (partBytes > 0L) {
-                                                        Text(
-                                                            text = RevFormatters.formatBytes(partBytes),
-                                                            style = MaterialTheme.typography.bodySmall,
-                                                            maxLines = 1
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if (pair.size == 1) Spacer(Modifier.weight(1f))
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Select backup locations (2-Column Device / Cloud)
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                // 1. User app parts (Swift SS #5 exact outlined 2-column pills)
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text(
-                            text = "Select backup locations",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            text = "User app parts",
+                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp, fontWeight = FontWeight.Medium),
                             color = cs.onSurface
                         )
-                        val remoteDests = remember(destinations) {
-                            if (RevFeatureFlags.isCloudEnabled) destinations.filter { it.id != "local" } else emptyList()
-                        }
-                        val rows = when {
-                            !RevFeatureFlags.isCloudEnabled -> listOf(listOf(Triple("local", "Device", true)))
-                            remoteDests.isEmpty() -> listOf(listOf(Triple("local", "Device", true), Triple("__link_cloud__", "Cloud", false)))
-                            else -> (listOf(Triple("local", "Device", true)) + remoteDests.map {
-                                Triple(it.id, if (remoteDests.size == 1) "Cloud" else it.name, true)
-                            }).chunked(2)
-                        }
-                        rows.forEach { rowItems ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                rowItems.forEach { (id, label, enabled) ->
-                                    val selected = destId == id
-                                    Surface(
-                                        onClick = {
-                                            if (enabled) destId = id
-                                            else {
-                                                showAdvancedSheet = false
-                                                onOpenCloudSetup()
-                                            }
-                                        },
-                                        shape = CircleShape,
-                                        color = if (selected) cs.secondaryContainer else cs.surfaceContainer,
-                                        contentColor = if (selected) cs.onSecondaryContainer else cs.onSurfaceVariant,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .heightIn(min = 48.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = when {
-                                                    selected -> Icons.Rounded.Check
-                                                    id == "local" -> Icons.Rounded.Smartphone
-                                                    else -> Icons.Rounded.CloudQueue
-                                                },
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Text(
-                                                text = label,
-                                                style = MaterialTheme.typography.labelLarge,
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                }
-                                if (rowItems.size == 1) Spacer(Modifier.weight(1f))
-                            }
-                        }
-                    }
-                }
-
-                // Note & Encryption & Advanced Engine Options
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = cs.surfaceContainer
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            OutlinedTextField(
-                                value = noteText,
-                                onValueChange = { noteText = it },
-                                label = { Text("Backup note (optional)") },
-                                placeholder = { Text("e.g. Before system update") },
-                                shape = RoundedCornerShape(14.dp),
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
+                            CircularIconButton(
+                                icon = Icons.Rounded.HelpOutline,
+                                contentDescription = "Help about user app parts",
+                                onClick = { showPartsHelp = !showPartsHelp },
+                                containerColor = cs.surfaceContainerHigh,
+                                contentColor = cs.onSurfaceVariant,
+                                size = 34.dp
                             )
+                            val allSafe = availableParts.map { it.first }.toSet()
+                            val allSelected = selectedItems.containsAll(allSafe)
+                            CircularIconButton(
+                                icon = Icons.Rounded.Check,
+                                contentDescription = if (allSelected) "Select APKs only" else "Select all parts",
+                                onClick = {
+                                    selectedItems = if (allSelected) setOf(BackupItemType.APK) else allSafe
+                                },
+                                containerColor = if (allSelected) cs.primary else cs.surfaceContainerHigh,
+                                contentColor = if (allSelected) cs.onPrimary else cs.onSurfaceVariant,
+                                size = 34.dp
+                            )
+                        }
+                    }
 
+                    AnimatedVisibility(visible = showPartsHelp) {
+                        Text(
+                            text = if (isRooted) {
+                                "Pick what to capture for ${app.label}. Compression and AES-256 encryption follow your centralized Settings."
+                            } else {
+                                "Non-root mode captures APK installers, media, OBB game resources, and public Android/data files."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant
+                        )
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        availableParts.chunked(2).forEach { pair ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                TextButton(onClick = { onSaveAppDefaultItems(app.packageName, selectedItems.map { it.apiKey }) }) {
-                                    Text("Save parts as default")
+                                pair.forEach { (itemPart, label) ->
+                                    val checked = selectedItems.contains(itemPart)
+                                    val partBytes = when (itemPart) {
+                                        BackupItemType.APK -> sizeBreakdown?.apkBytes ?: app.apkSizeBytes
+                                        BackupItemType.DATA -> sizeBreakdown?.dataBytes ?: 0L
+                                        BackupItemType.EXTERNAL -> sizeBreakdown?.externalBytes ?: 0L
+                                        BackupItemType.OBB -> sizeBreakdown?.obbBytes ?: 0L
+                                        BackupItemType.MEDIA -> sizeBreakdown?.mediaBytes ?: 0L
+                                        else -> 0L
+                                    }
+                                    SwiftSheetPartPill(
+                                        title = label,
+                                        subtitle = if (partBytes > 0L) RevFormatters.formatBytes(partBytes) else null,
+                                        selected = checked,
+                                        onClick = {
+                                            selectedItems = if (checked) selectedItems - itemPart else selectedItems + itemPart
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
                                 }
-                                TextButton(onClick = { showEngineFlags = !showEngineFlags }) {
-                                    Text(if (showEngineFlags) "Hide engine options" else "Engine & password")
-                                }
-                            }
-
-                            AnimatedVisibility(visible = showEngineFlags || encryptionNeedsPassphrase) {
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    val availableCodecs = CompressionCodec.selectableLevels
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        items(availableCodecs) { c ->
-                                            FilterChip(selected = codec == c, onClick = { codec = c }, label = { Text(c.summaryLabel) })
-                                        }
-                                    }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        if (isRooted) {
-                                            FilterChip(selected = encryptData, onClick = { encryptData = !encryptData }, label = { Text("Encrypt Data") })
-                                            FilterChip(selected = encryptApk, onClick = { encryptApk = !encryptApk }, label = { Text("Encrypt APK") })
-                                        } else {
-                                            FilterChip(
-                                                selected = encryptApk || encryptData,
-                                                onClick = {
-                                                    val next = !(encryptApk || encryptData)
-                                                    encryptApk = next
-                                                    encryptData = false
-                                                },
-                                                label = { Text("Password Lock") }
-                                            )
-                                        }
-                                        FilterChip(selected = verify, onClick = { verify = !verify }, label = { Text("Verify") })
-                                    }
-                                    if (encryptData || encryptApk) {
-                                        SecretTextField(
-                                            value = passphrase,
-                                            onValueChange = { passphrase = it },
-                                            label = "Backup Password (Optional)",
-                                            supportingText = when {
-                                                passphrase.isBlank() && passStatus.appSet -> "Saved app password will be used"
-                                                passphrase.isBlank() && passStatus.globalSet && !isStandardStrategy -> "Saved user password will be used"
-                                                passphrase.isBlank() && isStandardStrategy -> "Encrypted automatically with Standard portable AES-256-GCM key"
-                                                passphrase.isBlank() -> "Required when Advanced user password is not set"
-                                                else -> "Encrypts backup with custom AES-256 password"
-                                            }
-                                        )
-                                    }
-                                    if (isRooted) {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            BackupMode.entries.forEach { m ->
-                                                FilterChip(selected = mode == m, onClick = { mode = m }, label = { Text(m.label) })
-                                            }
-                                        }
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text("Include Network Policy", style = MaterialTheme.typography.bodySmall)
-                                            Switch(
-                                                checked = includeNetpolicy,
-                                                onCheckedChange = { includeNetpolicy = it },
-                                                modifier = Modifier.testTag("detail_backup_netpolicy_switch")
-                                            )
-                                        }
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text("Include App Device ID (SSAID)", style = MaterialTheme.typography.bodySmall)
-                                            Switch(
-                                                checked = includeSsaid,
-                                                onCheckedChange = { want ->
-                                                    if (want) confirmSsaidDialog = true else includeSsaid = false
-                                                },
-                                                modifier = Modifier.testTag("detail_backup_ssaid_switch")
-                                            )
-                                        }
-                                    }
-                                }
+                                if (pair.size == 1) Spacer(Modifier.weight(1f))
                             }
                         }
                     }
                 }
 
-                item {
-                    if (encryptionNeedsPassphrase) {
-                        Text(
-                            text = "Enter a password above or turn off encryption to continue.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = vault.warning,
-                            modifier = Modifier.padding(bottom = 6.dp)
-                        )
+                // 2. Select backup locations (2-Column Device / Cloud outlined pills)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Select backup locations",
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp, fontWeight = FontWeight.Medium),
+                        color = cs.onSurface
+                    )
+                    val remoteDests = remember(destinations) {
+                        if (RevFeatureFlags.isCloudEnabled) destinations.filter { it.id != "local" } else emptyList()
                     }
-                    Button(
-                        enabled = !encryptionNeedsPassphrase,
-                        onClick = {
-                            showAdvancedSheet = false
-                            onStartBackup(
-                                BackupRequest(
-                                    packageName = app.packageName,
-                                    userId = app.userId,
-                                    mode = mode,
-                                    compression = codec,
-                                    items = selectedItems.ifEmpty { setOf(BackupItemType.APK) },
-                                    encryptData = encryptData,
-                                    encryptApk = encryptApk,
-                                    passphrase = passphrase,
-                                    destId = destId,
-                                    verify = verify,
-                                    dryRun = false,
-                                    includeSsaid = includeSsaid,
-                                    includeNetpolicy = isRooted && includeNetpolicy,
-                                    note = noteText
+                    val rows = when {
+                        !RevFeatureFlags.isCloudEnabled -> listOf(listOf(Triple("local", "Device", true)))
+                        remoteDests.isEmpty() -> listOf(listOf(Triple("local", "Device", true), Triple("__link_cloud__", "Cloud", false)))
+                        else -> (listOf(Triple("local", "Device", true)) + remoteDests.map {
+                            Triple(it.id, if (remoteDests.size == 1) "Cloud" else it.name, true)
+                        }).chunked(2)
+                    }
+                    rows.forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            rowItems.forEach { (id, label, enabled) ->
+                                val selected = destId == id
+                                SwiftSheetPartPill(
+                                    title = label,
+                                    subtitle = null,
+                                    selected = selected,
+                                    unselectedIcon = if (id == "local") Icons.Rounded.Smartphone else Icons.Rounded.CloudQueue,
+                                    onClick = {
+                                        if (enabled) destId = id
+                                        else {
+                                            showAdvancedSheet = false
+                                            onOpenCloudSetup()
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
                                 )
-                            )
-                        },
-                        shape = CircleShape,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                    ) {
-                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = if (encryptionNeedsPassphrase) "Enter Password" else "Start Backup",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold
-                        )
+                            }
+                            if (rowItems.size == 1) Spacer(Modifier.weight(1f))
+                        }
                     }
+                }
+
+                // 3. Optional backup note + Save parts default (encryption & engine centralized in Settings)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = noteText,
+                        onValueChange = { noteText = it },
+                        label = { Text("Backup note (optional)", style = MaterialTheme.typography.bodySmall) },
+                        placeholder = { Text("e.g. Before update", style = MaterialTheme.typography.bodySmall) },
+                        textStyle = MaterialTheme.typography.bodyMedium,
+                        shape = RoundedCornerShape(14.dp),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(
+                            onClick = { onSaveAppDefaultItems(app.packageName, selectedItems.map { it.apiKey }) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "Save parts as default",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = cs.primary
+                            )
+                        }
+                    }
+                }
+
+                // 4. Primary full-width Swift [+ BACKUP] button
+                Button(
+                    enabled = selectedItems.isNotEmpty(),
+                    onClick = {
+                        showAdvancedSheet = false
+                        val finalItems = buildSet {
+                            addAll(selectedItems)
+                            if (isRooted && selectedItems.contains(BackupItemType.DATA)) {
+                                add(BackupItemType.DATA_DE)
+                                add(BackupItemType.PERMISSIONS)
+                            }
+                        }
+                        onStartBackup(
+                            BackupRequest(
+                                packageName = app.packageName,
+                                userId = app.userId,
+                                mode = mode,
+                                compression = CompressionCodec.fromApiKey(engineConfig.compression),
+                                items = finalItems.ifEmpty { setOf(BackupItemType.APK) },
+                                encryptData = engineConfig.encryptDataDefault,
+                                encryptApk = engineConfig.encryptApkDefault,
+                                passphrase = "",
+                                destId = destId,
+                                verify = engineConfig.verifyByDefault,
+                                dryRun = false,
+                                includeSsaid = isRooted && engineConfig.includeSsaidDefault,
+                                includeNetpolicy = isRooted && engineConfig.includeNetpolicyDefault,
+                                note = noteText
+                            )
+                        )
+                    },
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("single_backup_confirm_button")
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "BACKUP",
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.5.sp
+                        )
+                    )
                 }
             }
         }
@@ -1798,6 +1732,120 @@ fun AppDetailScreen(
     }
 }
 
+@Composable
+private fun SwiftSheetPartPill(
+    title: String,
+    subtitle: String?,
+    selected: Boolean,
+    unselectedIcon: androidx.compose.ui.graphics.vector.ImageVector = Icons.Rounded.Add,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val cs = MaterialTheme.colorScheme
+    val borderColor = when {
+        !enabled -> cs.outlineVariant.copy(alpha = 0.28f)
+        selected -> cs.primary
+        else -> cs.outlineVariant.copy(alpha = 0.65f)
+    }
+    val container = when {
+        !enabled -> cs.surfaceContainer.copy(alpha = 0.45f)
+        selected -> cs.primary.copy(alpha = 0.14f).compositeOver(cs.surfaceContainerLow)
+        else -> Color.Transparent
+    }
+    val contentTint = when {
+        !enabled -> cs.onSurfaceVariant.copy(alpha = 0.45f)
+        selected -> cs.primary
+        else -> cs.onSurface
+    }
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = CircleShape,
+        color = container,
+        contentColor = contentTint,
+        border = BorderStroke(if (selected) 1.3.dp else 1.dp, borderColor),
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .heightIn(min = if (subtitle != null) 54.dp else 46.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = if (selected) Icons.Rounded.Check else unselectedIcon,
+                contentDescription = null,
+                tint = contentTint,
+                modifier = Modifier.size(18.dp)
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = contentTint,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                        color = if (selected) cs.onSurface else cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactAdvancedSwitchRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    emphasized: Boolean = false
+) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 42.dp)
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 3.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontSize = 12.5.sp,
+                lineHeight = 16.sp,
+                fontWeight = if (emphasized) FontWeight.Medium else FontWeight.Normal
+            ),
+            color = cs.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp)
+        )
+        RevBackupSwitch(
+            checked = checked,
+            onCheckedChange = null
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun SwiftRestoreBottomSheet(
@@ -1808,6 +1856,8 @@ private fun SwiftRestoreBottomSheet(
     onDismiss: () -> Unit,
     onConfirm: (RestoreRequest) -> Unit
 ) {
+    val cs = MaterialTheme.colorScheme
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var passphrase by remember { mutableStateOf("") }
     var testOnly by remember { mutableStateOf(false) }
     var dataOnly by remember { mutableStateOf(false) }
@@ -1821,133 +1871,268 @@ private fun SwiftRestoreBottomSheet(
     var inPlaceDowngrade by remember { mutableStateOf(false) }
     var includeMagiskDenyList by remember { mutableStateOf(true) }
     var showAdvanced by remember { mutableStateOf(false) }
+    var showPartsHelp by remember { mutableStateOf(false) }
+
+    val availableRestoreItems = remember(record.ref) {
+        BackupItemType.entries.filter { record.items.contains(it.apiKey) || it == BackupItemType.APK }
+    }
     var selectedItems by remember(record.ref) {
         mutableStateOf(
-            record.items.mapNotNull { key -> BackupItemType.entries.firstOrNull { it.apiKey == key } }.toSet()
+            record.items.mapNotNull { key -> BackupItemType.entries.firstOrNull { it.apiKey == key } }
+                .filter { isRooted || it in setOf(BackupItemType.APK, BackupItemType.MEDIA, BackupItemType.OBB, BackupItemType.EXTERNAL) }
+                .toSet()
+                .ifEmpty { setOf(BackupItemType.APK) }
         )
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surface) {
+    val isStandardStrategy = !engineConfig.encryptionPasswordStrategy.equals("advanced", ignoreCase = true)
+    val needsManualPassInput = record.encrypted && !isStandardStrategy && !passStatus.globalSet && !passStatus.appSet
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = cs.surfaceContainerLow,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(top = 12.dp, bottom = 4.dp)
+                    .width(36.dp)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(cs.outlineVariant)
+            )
+        }
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
+                .padding(top = 6.dp, bottom = 22.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Text(
-                text = "Restore options",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold
-            )
+            // 1. Swift SS #8 User app parts 2-column outlined pill grid
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "User app parts",
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp, fontWeight = FontWeight.Medium),
+                        color = cs.onSurface
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularIconButton(
+                            icon = Icons.Rounded.HelpOutline,
+                            contentDescription = "Help about restore parts",
+                            onClick = { showPartsHelp = !showPartsHelp },
+                            containerColor = cs.surfaceContainerHigh,
+                            contentColor = cs.onSurfaceVariant,
+                            size = 34.dp
+                        )
+                        val selectableAll = availableRestoreItems.filter {
+                            isRooted || it in setOf(BackupItemType.APK, BackupItemType.MEDIA, BackupItemType.OBB, BackupItemType.EXTERNAL)
+                        }.toSet()
+                        val allSelected = selectableAll.isNotEmpty() && selectedItems.containsAll(selectableAll)
+                        CircularIconButton(
+                            icon = Icons.Rounded.Check,
+                            contentDescription = if (allSelected) "Select APKs only" else "Select all parts",
+                            onClick = {
+                                selectedItems = if (allSelected) setOf(BackupItemType.APK) else selectableAll
+                            },
+                            containerColor = if (allSelected) cs.primary else cs.surfaceContainerHigh,
+                            contentColor = if (allSelected) cs.onPrimary else cs.onSurfaceVariant,
+                            size = 34.dp
+                        )
+                    }
+                }
 
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                BackupItemType.entries.filter { record.items.contains(it.apiKey) || it == BackupItemType.APK }.forEach { item ->
-                    val availableInMode = isRooted || item in setOf(
-                        BackupItemType.APK,
-                        BackupItemType.MEDIA,
-                        BackupItemType.OBB,
-                        BackupItemType.EXTERNAL
+                AnimatedVisibility(visible = showPartsHelp) {
+                    Text(
+                        text = if (isRooted) {
+                            "Choose which backed-up parts to restore. Encrypted backups unlock automatically with your centralized encryption settings."
+                        } else {
+                            "Restores saved APKs + Split bundles and accessible external files."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant
                     )
-                    val active = selectedItems.contains(item) && availableInMode
-                    SwiftSelectablePartPill(
-                        title = if (availableInMode) item.shortPillLabel() else "${item.shortPillLabel()} (Root)",
-                        selected = active,
-                        icon = item.pillIcon(),
-                        onClick = {
-                            if (availableInMode) {
-                                selectedItems = if (active) selectedItems - item else selectedItems + item
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    availableRestoreItems.chunked(2).forEach { pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            pair.forEach { item ->
+                                val availableInMode = isRooted || item in setOf(
+                                    BackupItemType.APK,
+                                    BackupItemType.MEDIA,
+                                    BackupItemType.OBB,
+                                    BackupItemType.EXTERNAL
+                                )
+                                val active = selectedItems.contains(item) && availableInMode
+                                SwiftSheetPartPill(
+                                    title = if (availableInMode) item.swiftShortLabel() else "${item.swiftShortLabel()} (Root)",
+                                    subtitle = null,
+                                    selected = active,
+                                    enabled = availableInMode,
+                                    onClick = {
+                                        if (availableInMode) {
+                                            selectedItems = if (active) selectedItems - item else selectedItems + item
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
                             }
+                            if (pair.size == 1) Spacer(Modifier.weight(1f))
                         }
-                    )
+                    }
                 }
             }
 
-            if (record.encrypted) {
+            if (needsManualPassInput) {
                 SecretTextField(
                     value = passphrase,
                     onValueChange = { passphrase = it },
-                    label = "Backup Password (Optional)",
-                    supportingText = if (passphrase.isBlank()) "Leave blank to unlock automatically with Standard or saved keyring passwords" else null
+                    label = "Backup password",
+                    supportingText = "Enter the password used to encrypt this backup"
                 )
             }
 
-            GroupedListCard {
-                GroupedListRow(
-                    title = "Advanced restore options",
-                    subtitle = when {
-                        testOnly -> "Verify archive only (no changes made)"
-                        !isRooted -> "Reinstalls APK + Splits and restores saved media files"
-                        dataOnly -> "Data-only restore (keep current APK)"
-                        spoofInstaller -> "Set Play Store as installer"
-                        else -> "Standard restore"
-                    },
-                    icon = Icons.Rounded.Tune,
-                    onClick = { showAdvanced = !showAdvanced },
-                    trailing = {
-                        Icon(if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, contentDescription = null)
-                    }
-                )
-                AnimatedVisibility(visible = showAdvanced) {
-                    Column(
-                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+            // 2. Compact collapsible Advanced options (crisp smaller typography, zero switch overlap!)
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = cs.surfaceContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 52.dp)
+                            .clickable { showAdvanced = !showAdvanced }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("Verify backup only (no changes)", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-                            Switch(checked = testOnly, onCheckedChange = { testOnly = it })
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(cs.primary.copy(alpha = 0.14f).compositeOver(cs.surfaceContainer)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = null,
+                                tint = cs.primary,
+                                modifier = Modifier.size(17.dp)
+                            )
                         }
-                        if (isRooted && !testOnly) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text("Data-only (keep current APK)", style = MaterialTheme.typography.bodySmall)
-                                Switch(
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp)
+                        ) {
+                            Text(
+                                text = "Advanced options",
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Medium
+                                ),
+                                color = cs.onSurface
+                            )
+                            Text(
+                                text = when {
+                                    testOnly -> "Verify archive only"
+                                    !isRooted -> "Standard APK & media restore"
+                                    dataOnly -> "Data-only (keep current APK)"
+                                    cleanRestore -> "Clean wipe & restore"
+                                    spoofInstaller -> "Play Store installer"
+                                    else -> "Standard restore"
+                                },
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                                color = cs.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            imageVector = if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = if (showAdvanced) "Collapse advanced options" else "Expand advanced options",
+                            tint = cs.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    AnimatedVisibility(visible = showAdvanced) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(bottom = 6.dp),
+                                thickness = 0.5.dp,
+                                color = cs.outlineVariant.copy(alpha = 0.4f)
+                            )
+                            CompactAdvancedSwitchRow(
+                                title = "Verify backup only (no changes)",
+                                checked = testOnly,
+                                onCheckedChange = { testOnly = it },
+                                emphasized = true
+                            )
+                            if (isRooted && !testOnly) {
+                                CompactAdvancedSwitchRow(
+                                    title = "Data-only (keep current APK)",
                                     checked = dataOnly,
                                     onCheckedChange = { dataOnly = it },
                                     modifier = Modifier.testTag("restore_data_only_switch")
                                 )
-                            }
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text("Clean restore (wipe existing data first)", style = MaterialTheme.typography.bodySmall)
-                                Switch(
+                                CompactAdvancedSwitchRow(
+                                    title = "Clean restore (wipe existing data first)",
                                     checked = cleanRestore,
                                     onCheckedChange = { cleanRestore = it },
                                     modifier = Modifier.testTag("restore_clean_switch")
                                 )
-                            }
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text("Set Play Store as installer", style = MaterialTheme.typography.bodySmall)
-                                Switch(checked = spoofInstaller, onCheckedChange = { spoofInstaller = it })
-                            }
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text("Full Play Store match", style = MaterialTheme.typography.bodySmall)
-                                Switch(checked = deepSpoof, onCheckedChange = { deepSpoof = it })
-                            }
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text("Install as System App", style = MaterialTheme.typography.bodySmall)
-                                Switch(checked = asSystem, onCheckedChange = { asSystem = it })
-                            }
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text("Restore Network Policy", style = MaterialTheme.typography.bodySmall)
-                                Switch(
+                                CompactAdvancedSwitchRow(
+                                    title = "Set Play Store as installer",
+                                    checked = spoofInstaller,
+                                    onCheckedChange = { spoofInstaller = it }
+                                )
+                                CompactAdvancedSwitchRow(
+                                    title = "Full Play Store match",
+                                    checked = deepSpoof,
+                                    onCheckedChange = { deepSpoof = it }
+                                )
+                                CompactAdvancedSwitchRow(
+                                    title = "Install as System App",
+                                    checked = asSystem,
+                                    onCheckedChange = { asSystem = it }
+                                )
+                                CompactAdvancedSwitchRow(
+                                    title = "Restore Network Policy",
                                     checked = includeNetpolicy,
                                     onCheckedChange = { includeNetpolicy = it },
                                     modifier = Modifier.testTag("restore_netpolicy_switch")
                                 )
-                            }
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text("Restore App Device ID (SSAID)", style = MaterialTheme.typography.bodySmall)
-                                Switch(
+                                CompactAdvancedSwitchRow(
+                                    title = "Restore App Device ID (SSAID)",
                                     checked = includeSsaid,
                                     onCheckedChange = { includeSsaid = it },
                                     modifier = Modifier.testTag("restore_ssaid_switch")
                                 )
-                            }
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text("Allow APK downgrade (older version)", style = MaterialTheme.typography.bodySmall)
-                                Switch(
+                                CompactAdvancedSwitchRow(
+                                    title = "Allow APK downgrade (older version)",
                                     checked = allowDowngrade,
                                     onCheckedChange = {
                                         allowDowngrade = it
@@ -1955,20 +2140,16 @@ private fun SwiftRestoreBottomSheet(
                                     },
                                     modifier = Modifier.testTag("restore_allow_downgrade_switch")
                                 )
-                            }
-                            if (allowDowngrade) {
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                    Text("In-place downgrade (pm install -r -d)", style = MaterialTheme.typography.bodySmall)
-                                    Switch(
+                                if (allowDowngrade) {
+                                    CompactAdvancedSwitchRow(
+                                        title = "In-place downgrade (pm install -r -d)",
                                         checked = inPlaceDowngrade,
                                         onCheckedChange = { inPlaceDowngrade = it },
                                         modifier = Modifier.testTag("restore_inplace_downgrade_switch")
                                     )
                                 }
-                            }
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text("Restore Magisk DenyList state", style = MaterialTheme.typography.bodySmall)
-                                Switch(
+                                CompactAdvancedSwitchRow(
+                                    title = "Restore Magisk DenyList state",
                                     checked = includeMagiskDenyList,
                                     onCheckedChange = { includeMagiskDenyList = it },
                                     modifier = Modifier.testTag("restore_magisk_denylist_switch")
@@ -1979,6 +2160,7 @@ private fun SwiftRestoreBottomSheet(
                 }
             }
 
+            // 3. Primary full-width Swift [↺ RESTORE] button
             Button(
                 enabled = selectedItems.isNotEmpty(),
                 onClick = {
@@ -2005,11 +2187,19 @@ private fun SwiftRestoreBottomSheet(
                 shape = CircleShape,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(50.dp)
+                    .height(48.dp)
+                    .testTag("single_restore_confirm_button")
             ) {
                 Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text(if (testOnly) "Verify Snapshot" else "Restore Now", fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = if (testOnly) "VERIFY SNAPSHOT" else "RESTORE",
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.5.sp
+                    )
+                )
             }
         }
     }

@@ -101,6 +101,30 @@ internal object RevDaemonSystemOps {
         return -1
     }
 
+    fun installExistingForUser(packageName: String, userId: Int): JSONObject {
+        if (!RevSecurityGuards.isValidPackageName(packageName) || userId < 0 || userId > 9999) {
+            return JSONObject().put("ok", false).put("message", "Invalid package or user")
+        }
+        val (cmdCode, cmdOut) = runFixedProcess(
+            listOf("cmd", "package", "install-existing", "--user", userId.toString(), packageName),
+            20
+        )
+        if (cmdCode == 0 && (cmdOut.contains("installed for user", ignoreCase = true) || !cmdOut.contains("Failure", ignoreCase = true))) {
+            val state = queryPackageState(packageName, userId)
+            if (state.optBoolean("installed", false)) {
+                return JSONObject().put("ok", true).put("output", cmdOut)
+            }
+        }
+        val (pmCode, pmOut) = runFixedProcess(
+            listOf("pm", "install-existing", "--user", userId.toString(), packageName),
+            20
+        )
+        val nowInstalled = queryPackageState(packageName, userId).optBoolean("installed", false)
+        return JSONObject()
+            .put("ok", pmCode == 0 && nowInstalled)
+            .put("output", pmOut.ifBlank { cmdOut })
+    }
+
     fun setInstallSource(packageName: String, installerPackage: String): JSONObject {
         if (!RevSecurityGuards.isValidPackageName(packageName) ||
             !RevSecurityGuards.isValidPackageName(installerPackage)
@@ -192,12 +216,15 @@ internal object RevDaemonSystemOps {
         val isAbx = abxRes.first == 0 && abxRes.second.contains("<settings")
         val xmlText = if (isAbx) abxRes.second else runCatching { file.readText() }.getOrNull() ?: return false
 
-        val escaped = Regex.escape(packageName)
-        val match = Regex("<setting\\b[^>]*package=\"$escaped\"[^>]*>").find(xmlText) ?: return false
         val cleanHex = ssaidHex.trim()
-        val updatedTag = match.value.replace(Regex("value=\"[^\"]+\""), "value=\"$cleanHex\"")
-            .replace(Regex("defaultValue=\"[^\"]+\""), "defaultValue=\"$cleanHex\"")
-        val patchedXml = xmlText.substring(0, match.range.first) + updatedTag + xmlText.substring(match.range.last + 1)
+        val appUid = RevDaemonBinderFastOps.resolvePackageUidFast(packageName, userId)
+            .let { if (it > 0) it else queryPackageState(packageName, userId).optInt("uid", -1) }
+        val patchedXml = com.revbackup.core.system.RevSystemManager.patchSsaidInXml(
+            xml = xmlText,
+            packageName = packageName,
+            newValue = cleanHex,
+            appUid = appUid
+        ) ?: return false
 
         // Preserve crash-safe .bak copy before mutating SSAID registry
         runCatching { file.copyTo(File("$ssaidPath.bak"), overwrite = true) }
@@ -224,7 +251,9 @@ internal object RevDaemonSystemOps {
             }
             RevPosixFs.atomicReplaceFile(stagedFile, file)
             RevPosixFs.restoreconRecursive(file)
-            true
+            // Post-commit verification (matching Swift SsaidHelper)
+            val postRead = readPackageSsaid(packageName, userId).optString("ssaid", "")
+            postRead.equals(cleanHex, ignoreCase = true)
         } catch (_: Throwable) {
             false
         } finally {
@@ -742,24 +771,124 @@ internal object RevDaemonSystemOps {
         return JSONObject().put("ok", ok).put("message", if (ok) "SELinux labels refreshed" else "restorecon returned non-zero")
     }
 
-    private const val VERIFIER_GUARD_FILE = "/data/adb/revbackup/.verifier_guard.json"
+    private const val VERIFIER_GUARD_FILE_ROOT = "/data/adb/revbackup/.verifier_guard.json"
+    private const val VERIFIER_GUARD_FILE_SHELL = "/data/local/tmp/.revbackup_verifier_guard.json"
     private val verifierGuardLock = Any()
+    private var batchVerifierDepth = 0
+    private var batchVerifierToggled = false
+
+    private fun resolveVerifierGuardFile(): File? = when (android.os.Process.myUid()) {
+        0 -> File(VERIFIER_GUARD_FILE_ROOT)
+        2000 -> File(VERIFIER_GUARD_FILE_SHELL)
+        else -> null
+    }
+
+    internal fun isBmgrCurrentlyEnabledOutput(output: String): Boolean =
+        output.contains("currently enabled", ignoreCase = true)
+
+    /**
+     * Ported from Swift Backup's batch install verifier & Auto-Backup guard (`bw.java`):
+     * Works under BOTH Root (`uid 0`) and Shizuku (`uid 2000`).
+     * Temporarily disables:
+     * 1. `package_verifier_enable` (if currently `1`)
+     * 2. `verifier_verify_adb_installs` (if currently `1`)
+     * 3. Android BackupManagerService (`bmgr enable false` if currently enabled) — prevents
+     *    Google Cloud Auto-Backup from racing and overwriting local App Data right after install!
+     */
+    private fun acquireVerifierGuardLocked(): Boolean {
+        val guardFile = resolveVerifierGuardFile() ?: return false
+        return runCatching {
+            val prevVerifierEnable = getSystemSetting("global", "package_verifier_enable").optString("value", "").trim()
+            val prevVerifyAdb = getSystemSetting("global", "verifier_verify_adb_installs").optString("value", "").trim()
+            val prevConsent = getSystemSetting("global", "package_verifier_user_consent").optString("value", "").trim()
+            val bmgrProbe = runFixedProcess(listOf("bmgr", "enabled"), 6)
+            val bmgrWasEnabled = bmgrProbe.first == 0 && isBmgrCurrentlyEnabledOutput(bmgrProbe.second)
+
+            val needToggleVerifier = prevVerifierEnable == "1"
+            val needToggleAdb = prevVerifyAdb == "1"
+            if (!needToggleVerifier && !needToggleAdb && !bmgrWasEnabled) {
+                return false
+            }
+
+            guardFile.parentFile?.mkdirs()
+            val payload = JSONObject()
+                .put("toggled_package_verifier_enable", needToggleVerifier)
+                .put("package_verifier_enable", prevVerifierEnable)
+                .put("toggled_verifier_verify_adb_installs", needToggleAdb)
+                .put("verifier_verify_adb_installs", prevVerifyAdb)
+                .put("package_verifier_user_consent", prevConsent)
+                .put("bmgr_was_enabled", bmgrWasEnabled)
+                .put("ts", System.currentTimeMillis())
+                .toString()
+            guardFile.writeText(payload)
+            runCatching { android.system.Os.chmod(guardFile.absolutePath, 0b110_000_000) }
+
+            var anyChanged = false
+            if (needToggleVerifier && putSystemSetting("global", "package_verifier_enable", "0")) {
+                anyChanged = true
+            }
+            if (needToggleAdb && putSystemSetting("global", "verifier_verify_adb_installs", "0")) {
+                anyChanged = true
+            }
+            if (bmgrWasEnabled && runFixedProcess(listOf("bmgr", "enable", "false"), 6).first == 0) {
+                anyChanged = true
+            }
+            if (!anyChanged) {
+                guardFile.delete()
+            }
+            anyChanged
+        }.getOrDefault(false)
+    }
+
+    fun beginBatchVerifierGuard(): Boolean = synchronized(verifierGuardLock) {
+        if (resolveVerifierGuardFile() == null) return false
+        if (batchVerifierDepth == 0) {
+            batchVerifierToggled = acquireVerifierGuardLocked()
+        }
+        batchVerifierDepth++
+        batchVerifierToggled
+    }
+
+    fun endBatchVerifierGuard(): Boolean = synchronized(verifierGuardLock) {
+        if (resolveVerifierGuardFile() == null) return false
+        if (batchVerifierDepth > 0) {
+            batchVerifierDepth--
+        }
+        if (batchVerifierDepth == 0 && batchVerifierToggled) {
+            batchVerifierToggled = false
+            return restoreVerifierGuardIfNeeded()
+        }
+        false
+    }
 
     fun restoreVerifierGuardIfNeeded(): Boolean = synchronized(verifierGuardLock) {
-        if (android.os.Process.myUid() != 0) return false
-        val guardFile = File(VERIFIER_GUARD_FILE)
+        val guardFile = resolveVerifierGuardFile() ?: return false
+        batchVerifierDepth = 0
+        batchVerifierToggled = false
         if (!guardFile.exists()) return false
         return runCatching {
             val json = JSONObject(guardFile.readText())
-            val prevVerifyAdb = json.optString("verifier_verify_adb_installs", "")
-            val prevConsent = json.optString("package_verifier_user_consent", "")
-            if (prevVerifyAdb.isNotBlank() && prevVerifyAdb != "null") {
-                putSystemSetting("global", "verifier_verify_adb_installs", prevVerifyAdb)
-            } else {
-                deleteSystemSetting("global", "verifier_verify_adb_installs")
+            if (json.optBoolean("toggled_package_verifier_enable", false)) {
+                val prev = json.optString("package_verifier_enable", "1")
+                if (prev.isNotBlank() && prev != "null") {
+                    putSystemSetting("global", "package_verifier_enable", prev)
+                }
             }
+            val toggledAdb = json.optBoolean("toggled_verifier_verify_adb_installs", true)
+            if (toggledAdb) {
+                val prevVerifyAdb = json.optString("verifier_verify_adb_installs", "")
+                if (prevVerifyAdb.isNotBlank() && prevVerifyAdb != "null") {
+                    putSystemSetting("global", "verifier_verify_adb_installs", prevVerifyAdb)
+                } else if (!json.has("toggled_verifier_verify_adb_installs")) {
+                    deleteSystemSetting("global", "verifier_verify_adb_installs")
+                }
+            }
+            val prevConsent = json.optString("package_verifier_user_consent", "")
             if (prevConsent.isNotBlank() && prevConsent != "null") {
                 putSystemSetting("global", "package_verifier_user_consent", prevConsent)
+            }
+            if (json.optBoolean("bmgr_was_enabled", false)) {
+                runFixedProcess(listOf("bmgr", "enable", "true"), 6)
             }
             guardFile.delete()
             true
@@ -767,35 +896,19 @@ internal object RevDaemonSystemOps {
     }
 
     fun <T> withInstallVerifierGuard(block: () -> T): T {
-        if (android.os.Process.myUid() != 0) return block()
-        var toggled = false
+        if (resolveVerifierGuardFile() == null) return block()
+        var toggledSingle = false
         synchronized(verifierGuardLock) {
-            runCatching {
-                val state = RevDaemonBinderFastOps.inspectInstallVerifierState()
-                if (state.optBoolean("may_stall_batch_installs", false)) {
-                    val prevVerifyAdb = getSystemSetting("global", "verifier_verify_adb_installs").optString("value", "1").trim()
-                    val prevConsent = getSystemSetting("global", "package_verifier_user_consent").optString("value", "").trim()
-                    val guardFile = File(VERIFIER_GUARD_FILE)
-                    guardFile.parentFile?.mkdirs()
-                    val payload = JSONObject()
-                        .put("verifier_verify_adb_installs", prevVerifyAdb)
-                        .put("package_verifier_user_consent", prevConsent)
-                        .put("ts", System.currentTimeMillis())
-                        .toString()
-                    guardFile.writeText(payload)
-                    runCatching { android.system.Os.chmod(guardFile.absolutePath, 0b110_000_000) }
-                    if (putSystemSetting("global", "verifier_verify_adb_installs", "0")) {
-                        toggled = true
-                    } else {
-                        guardFile.delete()
-                    }
-                }
+            if (batchVerifierDepth > 0) {
+                // Already guarded once for the entire batch — skip per-app spawns!
+            } else {
+                toggledSingle = acquireVerifierGuardLocked()
             }
         }
         return try {
             block()
         } finally {
-            if (toggled) {
+            if (toggledSingle) {
                 restoreVerifierGuardIfNeeded()
             }
         }
@@ -945,10 +1058,16 @@ internal object RevDaemonSystemOps {
     @Volatile private var cachedNotifXmlLen: Long = -1L
     @Volatile private var cachedNotifXmlReadAtMs: Long = 0L
 
-    fun readNotificationPolicyXml(): String {
+    fun readNotificationPolicyXml(userId: Int = 0): String {
+        val now = System.currentTimeMillis()
+        // 1. Live Binder fast-path (Swift NotificationPolicyProxy parity): reads current in-RAM channels
+        val liveXml = RevDaemonBinderFastOps.getNotificationBackupPayloadFast(userId)
+        if (!liveXml.isNullOrBlank()) {
+            return liveXml
+        }
+        // 2. Disk fallback (`/data/system/notification_policy.xml`, ABX or plain XML)
         val file = File(NOTIFICATION_POLICY_PATH)
         if (!file.exists()) return ""
-        val now = System.currentTimeMillis()
         val mtime = file.lastModified()
         val len = file.length()
         if (cachedNotifXmlText.isNotEmpty() &&
@@ -975,13 +1094,15 @@ internal object RevDaemonSystemOps {
 
     /**
      * Daemon-side package slice extraction: avoids transferring the entire 1+ MiB
-     * `/data/system/notification_policy.xml` across Android's 1 MiB Binder IPC buffer.
+     * `/data/system/notification_policy.xml` across Android's 1 MiB Binder IPC buffer,
+     * and sanitizes app-private `content://` channel sound URIs for cross-ROM restore safety.
      */
-    fun readNotificationPolicyPackage(packageName: String): String {
+    fun readNotificationPolicyPackage(packageName: String, userId: Int = 0): String {
         if (!RevSecurityGuards.isValidPackageName(packageName)) return ""
-        val fullXml = readNotificationPolicyXml()
+        val fullXml = readNotificationPolicyXml(userId)
         if (fullXml.isBlank()) return ""
-        return extractNotificationPolicyPackageBlock(fullXml, packageName).orEmpty()
+        val slice = extractNotificationPolicyPackageBlock(fullXml, packageName).orEmpty()
+        return com.revbackup.core.system.NotificationPolicySlicer.sanitizeNotificationSounds(slice)
     }
 
     fun writeNotificationPolicyPackage(packageName: String, packageBlockXml: String, userId: Int = 0): Boolean {
@@ -989,18 +1110,38 @@ internal object RevDaemonSystemOps {
         if (packageBlockXml.length > com.revbackup.core.system.NotificationPolicySlicer.MAX_PACKAGE_BLOCK_CHARS ||
             packageBlockXml.indexOf('\u0000') >= 0
         ) return false
+
+        val targetUid = RevDaemonBinderFastOps.resolvePackageUidFast(packageName, userId)
+            .let { if (it > 0) it else queryPackageState(packageName, userId).optInt("uid", -1) }
+
+        // 1. Live Binder fast-path (Swift NotificationPolicyProxy.applyRestore parity):
+        // Updates NotificationManagerService immediately in RAM without needing a reboot or risking
+        // disk edits being overwritten by system_server.
+        val livePayload = com.revbackup.core.system.NotificationPolicySlicer.wrapAsNotificationPolicyPayload(
+            packageBlockXml = packageBlockXml,
+            packageName = packageName,
+            targetUid = targetUid
+        )
+        if (!livePayload.isNullOrBlank() &&
+            RevDaemonBinderFastOps.applyNotificationRestoreFast(livePayload, userId)
+        ) {
+            cachedNotifXmlText = ""
+            cachedNotifXmlReadAtMs = 0L
+            return true
+        }
+
+        // 2. Fallback: atomic merge into `/data/system/notification_policy.xml` (root only)
         val file = File(NOTIFICATION_POLICY_PATH)
         if (!file.exists()) return false
         val abxRes = runFixedProcess(listOf("abx2xml", NOTIFICATION_POLICY_PATH, "-"), 10)
         val isAbx = abxRes.first == 0 && abxRes.second.contains("<notification-policy")
         val fullXml = if (isAbx) abxRes.second else runCatching { file.readText() }.getOrNull() ?: return false
 
-        val targetUid = RevDaemonBinderFastOps.resolvePackageUidFast(packageName, userId)
-            .let { if (it > 0) it else queryPackageState(packageName, userId).optInt("uid", -1) }
+        val sanitizedBlock = com.revbackup.core.system.NotificationPolicySlicer.sanitizeNotificationSounds(packageBlockXml)
         val merged = com.revbackup.core.system.NotificationPolicySlicer.mergePackageBlock(
             fullXml = fullXml,
             packageName = packageName,
-            packageBlockXml = packageBlockXml,
+            packageBlockXml = sanitizedBlock,
             targetUid = targetUid
         ) ?: return false
 
@@ -1116,7 +1257,8 @@ internal object RevDaemonSystemOps {
         userId: Int,
         targetUid: Int,
         archivePath: String,
-        passphrase: String
+        passphrase: String,
+        expectedSha256: String = ""
     ): JSONObject {
         if (!RevSecurityGuards.isValidPackageName(packageName) || userId < 0 || userId > 9999) {
             return JSONObject().put("ok", false).put("code", "ERR_INVALID_PACKAGE").put("message", "Invalid package/user")
@@ -1152,10 +1294,10 @@ internal object RevDaemonSystemOps {
                     )
                 ),
                 passphrase = passphrase,
-                cleanRestore = false
+                cleanRestore = false,
+                expectedSha256 = expectedSha256
             )
-            RevPosixFs.restoreconRecursive(curDir)
-            RevPosixFs.restoreconRecursive(refDir)
+            RevPosixFs.restoreconBatch(listOf(curDir, refDir))
             // Trigger profile-guided dexopt compilation (non-fatal if skipped by ROM)
             val (compileCode, _) = runFixedProcess(
                 listOf("cmd", "package", "compile", "-m", "speed-profile", packageName),
@@ -1167,7 +1309,13 @@ internal object RevDaemonSystemOps {
                 .put("bytes", stats.bytesProcessed)
                 .put("compiled", compileCode == 0)
         }.getOrElse { err ->
-            JSONObject().put("ok", false).put("code", "ERR_UNPACK").put("message", err.message ?: "ART profile restore failed")
+            val msg = err.message ?: "ART profile restore failed"
+            val code = when {
+                msg.contains("ERR_VERIFY") || msg.contains("ERR_CHECKSUM_MISMATCH") -> "ERR_VERIFY"
+                com.revbackup.core.crypto.RevPasswordKeyring.isWrongPasswordError(err) -> "ERR_WRONG_PASSWORD"
+                else -> "ERR_UNPACK"
+            }
+            JSONObject().put("ok", false).put("code", code).put("message", msg)
         }
     }
 
@@ -1239,24 +1387,23 @@ internal object RevDaemonSystemOps {
         }
         val dst = File(targetDir)
         return runCatching {
+            val effGid = if (targetGid > 0) targetGid else targetUid
             val count = RevSnapshotEngine.restoreSnapshot(
                 repoDir = File(repoDir),
                 snapshotId = snapshotId,
                 targetDir = dst,
                 passphrase = passphrase,
-                cleanRestore = cleanRestore
+                cleanRestore = cleanRestore,
+                targetUid = if (isPrivateApp) targetUid else -1,
+                targetGid = if (isPrivateApp) effGid else -1
             )
-            if (isPrivateApp && targetUid > 0) {
-                val uidStr = "$targetUid:${if (targetGid > 0) targetGid else targetUid}"
-                runFixedProcess(listOf("chown", "-R", uidStr, dst.absolutePath), 30)
-            }
             if (restoreSelinux) {
                 RevPosixFs.restoreconRecursive(dst)
             }
             JSONObject().put("ok", true).put("entries", count)
         }.getOrElse { err ->
             val msg = err.message ?: "Snapshot restore failed"
-            val code = if (msg.contains("ERR_WRONG_PASSWORD") || err is javax.crypto.AEADBadTagException) "ERR_WRONG_PASSWORD" else "ERR_SNAPSHOT_RESTORE"
+            val code = if (com.revbackup.core.crypto.RevPasswordKeyring.isWrongPasswordError(err)) "ERR_WRONG_PASSWORD" else "ERR_SNAPSHOT_RESTORE"
             JSONObject().put("ok", false).put("code", code).put("message", msg)
         }
     }
@@ -1295,16 +1442,17 @@ internal object RevDaemonSystemOps {
                 dryRun = dryRun,
                 isAppData = isAppDataSrc
             )
-            if (!dryRun && targetUid > 0) {
-                val existingGid = if (!mirrorDir.startsWith("/data/user/") && !mirrorDir.startsWith("/data/user_de/") && !mirrorDir.startsWith("/data/data/")) {
-                    runCatching { android.system.Os.stat(dst.absolutePath).st_gid }.getOrDefault(-1)
-                } else -1
-                val effGid = when {
-                    existingGid > 0 -> existingGid
-                    targetGid > 0 -> targetGid
-                    else -> targetUid
+            if (!dryRun) {
+                if (RevPosixFs.isDirectMediaBackingPath(dst)) {
+                    RevPosixFs.alignMediaOwnershipRecursive(dst, preferredGid = targetGid)
+                } else if (targetUid > 0) {
+                    val effGid = if (targetGid > 0) targetGid else targetUid
+                    val cacheGid = if (RevPosixFs.isPrivateAppDataRoot(dst)) RevPosixFs.computeCacheGidForUid(targetUid) else -1
+                    RevPosixFs.chownRecursive(dst, targetUid, effGid, cacheGid)
+                    if (RevPosixFs.isPrivateAppDataRoot(dst)) {
+                        RevPosixFs.chownTargetRootAndTopCacheDirs(dst, targetUid, effGid, cacheGid)
+                    }
                 }
-                RevPosixFs.chownRecursive(dst, targetUid, effGid)
             }
             if (!dryRun && restoreSelinux) {
                 RevPosixFs.restoreconRecursive(dst)

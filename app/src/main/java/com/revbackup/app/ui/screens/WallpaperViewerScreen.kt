@@ -194,7 +194,10 @@ fun WallpaperViewerScreen(
     }
 
     if (showApplySheet) {
-        ModalBottomSheet(onDismissRequest = { if (!isApplying) showApplySheet = false }) {
+        ModalBottomSheet(
+            onDismissRequest = { if (!isApplying) showApplySheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

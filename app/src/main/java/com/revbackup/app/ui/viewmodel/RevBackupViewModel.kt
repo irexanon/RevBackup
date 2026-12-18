@@ -93,9 +93,24 @@ enum class BatchLabelUpdateMode {
 }
 
 enum class AppSortOrder(val label: String) {
-    NAME("Name (A–Z)"),
-    SIZE("Size (Largest)"),
-    BACKED_UP("Saved First")
+    NAME("Name"),
+    INSTALL_DATE("Install date"),
+    UPDATE_DATE("Update date"),
+    BACKUP_DATE("Backup date"),
+    SIZE("Backup size")
+}
+
+enum class FavoritesFilter {
+    ALL,
+    FAVORITES,
+    NOT_FAVORITES
+}
+
+enum class LabelsFilter {
+    ALL,
+    LABELLED,
+    NOT_LABELLED,
+    SELECTED
 }
 
 data class AppsUiState(
@@ -106,6 +121,10 @@ data class AppsUiState(
     val screenMode: AppsScreenMode = AppsScreenMode.LOCAL_APPS,
     val filter: AppFilter = AppFilter.USER,
     val sortOrder: AppSortOrder = AppSortOrder.NAME,
+    val sortAscending: Boolean = true,
+    val favoritesFilter: FavoritesFilter = FavoritesFilter.ALL,
+    val labelsFilter: LabelsFilter = LabelsFilter.ALL,
+    val selectedFilterLabels: Set<String> = emptySet(),
     val apps: List<AppEntry> = emptyList(),
     val backups: List<BackupRecord> = emptyList(),
     val selectedPackages: Set<String> = emptySet(),
@@ -139,8 +158,15 @@ data class AppsUiState(
 
     fun filteredAppsWithTags(appTags: Map<String, List<String>>): List<AppEntry> {
         val updatedSet = if (filter == AppFilter.UPDATED) updatedSinceBackupPackages else emptySet()
+        val backupBytesByPkg = if (sortOrder == AppSortOrder.SIZE) {
+            backups.groupBy { it.packageName }.mapValues { (_, list) -> list.maxByOrNull { it.createdAt }?.sizeBytes ?: 0L }
+        } else emptyMap()
         val q = searchQuery.trim()
         val matched = apps.filter { app ->
+            val tags = appTags[app.packageName].orEmpty()
+            val isFav = tags.any { it.equals("Favorites", ignoreCase = true) }
+            val nonFavLabels = tags.filterNot { it.equals("Favorites", ignoreCase = true) }
+
             val matchesFilter = when (filter) {
                 AppFilter.ALL -> true
                 AppFilter.USER -> !app.isSystem && app.isInstalled
@@ -152,19 +178,38 @@ data class AppsUiState(
                 AppFilter.SPLIT -> app.isSplitApk
                 AppFilter.EXCLUDED -> app.excluded
             }
+            val matchesFav = when (favoritesFilter) {
+                FavoritesFilter.ALL -> true
+                FavoritesFilter.FAVORITES -> isFav
+                FavoritesFilter.NOT_FAVORITES -> !isFav
+            }
+            val matchesLabels = when (labelsFilter) {
+                LabelsFilter.ALL -> true
+                LabelsFilter.LABELLED -> nonFavLabels.isNotEmpty()
+                LabelsFilter.NOT_LABELLED -> nonFavLabels.isEmpty()
+                LabelsFilter.SELECTED -> selectedFilterLabels.isEmpty() ||
+                    tags.any { t -> selectedFilterLabels.any { sel -> sel.equals(t, ignoreCase = true) } }
+            }
             val matchesQuery = q.isEmpty() ||
                 app.label.contains(q, ignoreCase = true) ||
                 app.packageName.contains(q, ignoreCase = true) ||
-                appTags[app.packageName]?.any { it.contains(q, ignoreCase = true) } == true
-            matchesFilter && matchesQuery
+                tags.any { it.contains(q, ignoreCase = true) }
+            matchesFilter && matchesFav && matchesLabels && matchesQuery
         }
-        return when (sortOrder) {
+        val sorted = when (sortOrder) {
             AppSortOrder.NAME -> matched.sortedBy { it.label.lowercase() }
-            AppSortOrder.SIZE -> matched.sortedByDescending { it.apkSizeBytes }
-            AppSortOrder.BACKED_UP -> matched.sortedWith(
-                compareByDescending<AppEntry> { it.backupCount > 0 }.thenBy { it.label.lowercase() }
+            AppSortOrder.INSTALL_DATE, AppSortOrder.UPDATE_DATE -> matched.sortedWith(
+                compareBy<AppEntry> { it.lastUpdateTimeMs }.thenBy { it.label.lowercase() }
+            )
+            AppSortOrder.BACKUP_DATE -> matched.sortedWith(
+                compareBy<AppEntry> { it.latestBackupAt.orEmpty() }.thenBy { it.label.lowercase() }
+            )
+            AppSortOrder.SIZE -> matched.sortedWith(
+                compareBy<AppEntry> { backupBytesByPkg[it.packageName]?.takeIf { b -> b > 0L } ?: it.apkSizeBytes }
+                    .thenBy { it.label.lowercase() }
             )
         }
+        return if (sortAscending) sorted else sorted.reversed()
     }
 }
 
@@ -591,6 +636,34 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
     fun updateSortOrder(order: AppSortOrder) = _appsState.update { it.copy(sortOrder = order) }
+
+    fun applyAppsSortAndFilters(
+        filter: AppFilter,
+        sortOrder: AppSortOrder,
+        sortAscending: Boolean,
+        favoritesFilter: FavoritesFilter,
+        labelsFilter: LabelsFilter,
+        selectedLabels: Set<String>,
+        selectedUserId: Int
+    ) {
+        val userChanged = _appsState.value.selectedUserId != selectedUserId
+        _appsState.update {
+            it.copy(
+                filter = filter,
+                sortOrder = sortOrder,
+                sortAscending = sortAscending,
+                favoritesFilter = favoritesFilter,
+                labelsFilter = labelsFilter,
+                selectedFilterLabels = selectedLabels
+            )
+        }
+        if (userChanged) {
+            refreshApps(selectedUserId)
+        }
+        if (filter == AppFilter.UPDATED && overview.value.isRooted) {
+            updateAppFilter(filter)
+        }
+    }
 
     fun enterAppsMode(
         mode: AppsScreenMode,

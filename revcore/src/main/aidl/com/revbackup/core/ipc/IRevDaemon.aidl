@@ -249,4 +249,36 @@ interface IRevDaemon {
         String codecSpec,
         IRevProgressCallback callback
     );
+    String restoreAppDataTreeWithChecksum(
+        String packageName,
+        String archivePath,
+        String expectedSha256,
+        String targetDataDir,
+        String targetDeDataDir,
+        int targetUid,
+        int targetGid,
+        int cacheGid,
+        boolean restoreSelinux,
+        boolean cleanRestore,
+        String passphrase,
+        IRevProgressCallback callback
+    );
+    String restoreArtProfilesWithChecksum(
+        String packageName,
+        int userId,
+        int targetUid,
+        String archivePath,
+        String expectedSha256,
+        String passphrase
+    );
+    boolean beginBatchVerifierGuard();
+    boolean endBatchVerifierGuard();
+    String applyPermissionsAndAppOpsBatch(
+        String packageName,
+        int userId,
+        in String[] grantPerms,
+        in String[] revokePerms,
+        in String[] pkgOps,
+        in String[] uidOps
+    );
 }

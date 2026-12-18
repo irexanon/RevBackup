@@ -70,36 +70,52 @@ class SwiftBackupImporter(
         if (!root.exists() || !root.isDirectory) return@withContext emptyList()
         val out = mutableListOf<ImportCandidate>()
 
-        val searchDirs = listOfNotNull(
-            File(root, "apps").takeIf { it.isDirectory },
-            File(root, "Apps").takeIf { it.isDirectory },
-            File(root, "backups").takeIf { it.isDirectory },
-            File(root, "project").takeIf { it.isDirectory },
-            File(root, "data").takeIf { it.isDirectory },
-            root
-        ).distinctBy { it.absolutePath }
+        val accountBackupDirs = File(root, "accounts").takeIf { it.isDirectory }
+            ?.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") }
+            ?.flatMap { acc ->
+                listOfNotNull(
+                    File(acc, "backups/apps/local").takeIf { it.isDirectory },
+                    File(acc, "backups/apps").takeIf { it.isDirectory },
+                    File(acc, "apps").takeIf { it.isDirectory },
+                    File(acc, "backups").takeIf { it.isDirectory },
+                    acc
+                )
+            }.orEmpty()
+
+        val searchDirs = (
+            accountBackupDirs + listOfNotNull(
+                File(root, "backups/apps/local").takeIf { it.isDirectory },
+                File(root, "backups/apps").takeIf { it.isDirectory },
+                File(root, "apps").takeIf { it.isDirectory },
+                File(root, "Apps").takeIf { it.isDirectory },
+                File(root, "backups").takeIf { it.isDirectory },
+                File(root, "project").takeIf { it.isDirectory },
+                File(root, "data").takeIf { it.isDirectory },
+                root
+            )
+            ).distinctBy { it.absolutePath }
+
+        fun collectLeafDirs(dir: File, depth: Int, maxDepth: Int = 5, acc: MutableList<File>) {
+            if (!dir.isDirectory || dir.name.startsWith(".")) return
+            val entries = dir.listFiles().orEmpty()
+            val hasPayload = entries.any { it.isFile && isImportPayloadFile(it.name) }
+            if (hasPayload) {
+                acc.add(dir)
+                return
+            }
+            if (depth >= maxDepth) return
+            for (child in entries) {
+                if (child.isDirectory && !child.name.startsWith(".")) {
+                    collectLeafDirs(child, depth + 1, maxDepth, acc)
+                }
+            }
+        }
 
         val seenRefs = HashSet<String>()
         for (appsParent in searchDirs) {
             val subDirs = appsParent.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") }.orEmpty()
             for (pkgDir in subDirs) {
-                val leafCandidates = buildList {
-                    val hasDirectFiles = pkgDir.listFiles()?.any {
-                        it.isFile && isImportPayloadFile(it.name)
-                    } == true
-                    if (hasDirectFiles) {
-                        add(pkgDir)
-                    } else {
-                        pkgDir.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") }?.forEach { sub ->
-                            val subHasFiles = sub.listFiles()?.any { it.isFile && isImportPayloadFile(it.name) } == true
-                            if (subHasFiles) {
-                                add(sub)
-                            } else {
-                                sub.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") }?.forEach { add(it) }
-                            }
-                        }
-                    }
-                }
+                val leafCandidates = mutableListOf<File>().also { collectLeafDirs(pkgDir, depth = 0, maxDepth = 5, acc = it) }
                 for (dir in leafCandidates) {
                     if (!seenRefs.add(dir.absolutePath)) continue
                     val files = dir.listFiles()?.filter { it.isFile }.orEmpty()

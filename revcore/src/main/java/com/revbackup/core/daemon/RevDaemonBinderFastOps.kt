@@ -69,6 +69,10 @@ internal object RevDaemonBinderFastOps {
 
     @Volatile private var cachedPmSetAppEnabled: Method? = null
 
+    @Volatile private var cachedNotifMgr: Any? = null
+    @Volatile private var cachedNotifGetBackupPayload: Method? = null
+    @Volatile private var cachedNotifApplyRestore: Method? = null
+
     private fun getServiceBinder(name: String): IBinder? = runCatching {
         val m = serviceManagerGetService ?: Class.forName("android.os.ServiceManager")
             .getMethod("getService", String::class.java)
@@ -124,6 +128,55 @@ internal object RevDaemonBinderFastOps {
             stubCls.getMethod("asInterface", IBinder::class.java).invoke(null, binder)
                 ?.also { cachedNetPolicy = it }
         }.getOrNull()
+    }
+
+    private fun getNotificationManager(): Any? {
+        cachedNotifMgr?.let { return it }
+        return runCatching {
+            val binder = getServiceBinder("notification") ?: return null
+            val stubCls = Class.forName("android.app.INotificationManager\$Stub")
+            stubCls.getMethod("asInterface", IBinder::class.java).invoke(null, binder)
+                ?.also { cachedNotifMgr = it }
+        }.getOrNull()
+    }
+
+    /**
+     * Ported from Swift Backup's `NotificationPolicyProxy`:
+     * reads live in-memory notification channels/ranking XML directly from `NotificationManagerService`
+     * via `INotificationManager.getBackupPayload(userId)`.
+     */
+    fun getNotificationBackupPayloadFast(userId: Int = 0): String? {
+        if (userId < 0 || userId > 9999) return null
+        return runCatching {
+            val nm = getNotificationManager() ?: return null
+            val m = cachedNotifGetBackupPayload ?: nm.javaClass.getMethod(
+                "getBackupPayload",
+                Int::class.javaPrimitiveType
+            ).also { cachedNotifGetBackupPayload = it }
+            val bytes = m.invoke(nm, userId) as? ByteArray ?: return null
+            if (bytes.isEmpty()) return null
+            val xml = String(bytes, Charsets.UTF_8)
+            xml.takeIf { it.contains("<notification-policy") }
+        }.getOrNull()
+    }
+
+    /**
+     * Ported from Swift Backup's `NotificationPolicyProxy`:
+     * applies restored notification channels LIVE in RAM via `INotificationManager.applyRestore(bytes, userId)`
+     * so channels take effect immediately without a reboot and are not overwritten by `system_server`.
+     */
+    fun applyNotificationRestoreFast(payloadXml: String, userId: Int = 0): Boolean {
+        if (payloadXml.isBlank() || userId < 0 || userId > 9999) return false
+        return runCatching {
+            val nm = getNotificationManager() ?: return false
+            val m = cachedNotifApplyRestore ?: nm.javaClass.getMethod(
+                "applyRestore",
+                ByteArray::class.java,
+                Int::class.javaPrimitiveType
+            ).also { cachedNotifApplyRestore = it }
+            m.invoke(nm, payloadXml.toByteArray(Charsets.UTF_8), userId)
+            true
+        }.getOrDefault(false)
     }
 
     /**
@@ -337,12 +390,23 @@ internal object RevDaemonBinderFastOps {
 
     fun setAppOpModeFast(packageName: String, op: String, mode: String, userId: Int = 0, uidModeOnly: Boolean = false): Boolean {
         if (!RevSecurityGuards.isValidPackageName(packageName)) return false
+        val uid = resolvePackageUidFast(packageName, userId)
+        if (uid <= 0) return false
+        return setAppOpModeWithUidFast(packageName, uid, op, mode, uidModeOnly)
+    }
+
+    fun setAppOpModeWithUidFast(
+        packageName: String,
+        uid: Int,
+        op: String,
+        mode: String,
+        uidModeOnly: Boolean = false
+    ): Boolean {
+        if (!RevSecurityGuards.isValidPackageName(packageName) || uid <= 0) return false
         val modeInt = appOpModeToInt(mode)
         if (modeInt < 0) return false
         val opCode = resolveAppOpCode(op)
         if (opCode < 0) return false
-        val uid = resolvePackageUidFast(packageName, userId)
-        if (uid <= 0) return false
         return setAppOpCodeFast(packageName, uid, opCode, modeInt, uidModeOnly)
     }
 
@@ -482,6 +546,23 @@ internal object RevDaemonBinderFastOps {
             } else {
                 val r = RevDaemonSystemOps.runFixedProcess(
                     listOf("appops", "set", "--user", userId.toString(), packageName, op, "allow"),
+                    6
+                )
+                if (r.first == 0) anyApplied = true
+            }
+        }
+        // 4. Android 15+ READ_RESTRICTED_MESSAGES (--uid mode, matching Swift uw6.java)
+        // Ensures OTP & restricted SMS rows are not silently hidden by TelephonyProvider.
+        if (Build.VERSION.SDK_INT >= 35) {
+            val rrmCode = resolveAppOpCode("READ_RESTRICTED_MESSAGES")
+            val rrmFastOk = if (uid > 0 && rrmCode >= 0) {
+                setAppOpCodeFast(packageName, uid, rrmCode, AppOpsManager.MODE_ALLOWED, uidModeOnly = true)
+            } else false
+            if (rrmFastOk) {
+                anyApplied = true
+            } else {
+                val r = RevDaemonSystemOps.runFixedProcess(
+                    listOf("cmd", "appops", "set", "--user", userId.toString(), "--uid", packageName, "READ_RESTRICTED_MESSAGES", "allow"),
                     6
                 )
                 if (r.first == 0) anyApplied = true
