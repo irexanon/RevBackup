@@ -771,10 +771,13 @@ class RevPhoneDataEngine(
     suspend fun backupSafFolderTree(
         treeUri: Uri,
         passphrase: String = "",
-        includeHidden: Boolean = true,
+        includeHidden: Boolean = false,
         skipCache: Boolean = true,
+        preserveTimestamps: Boolean = true,
+        compression: String = "zstd:1",
         onProgress: (Int, String, String) -> Unit = { _, _, _ -> }
-    ): Result<PathBackupRecord> = safTreeEngine.backupSafFolderTree(treeUri, passphrase, includeHidden, skipCache, true, onProgress)
+    ): Result<PathBackupRecord> =
+        safTreeEngine.backupSafFolderTree(treeUri, passphrase, includeHidden, skipCache, preserveTimestamps, compression, onProgress)
 
     suspend fun restoreSafFolderTree(
         ref: String,

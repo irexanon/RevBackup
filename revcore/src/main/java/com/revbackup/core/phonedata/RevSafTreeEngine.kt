@@ -45,6 +45,7 @@ class RevSafTreeEngine(
         includeHidden: Boolean = false,
         skipCache: Boolean = true,
         preserveTimestamps: Boolean = true,
+        compression: String = "zstd:1",
         onProgress: (Int, String, String) -> Unit
     ): Result<PathBackupRecord> = withContext(Dispatchers.IO) {
         runCatching {
@@ -80,7 +81,9 @@ class RevSafTreeEngine(
             onProgress(25, "archiving", folderName)
             var archivedFiles = 0
             var unreadableFiles = 0
+            val noComp = com.revbackup.core.model.CompressionCodec.fromApiKey(compression) == com.revbackup.core.model.CompressionCodec.NONE
             ZipOutputStream(BufferedOutputStream(FileOutputStream(zipFile))).use { zos ->
+                zos.setLevel(if (noComp) java.util.zip.Deflater.NO_COMPRESSION else java.util.zip.Deflater.BEST_SPEED)
                 if (entries.isEmpty()) {
                     val ze = ZipEntry("${folderName.trimEnd('/')}/")
                     zos.putNextEntry(ze)
@@ -158,7 +161,7 @@ class RevSafTreeEngine(
                     createdAt = created,
                     createdAtMs = nowMs,
                     mode = "base",
-                    compression = "zip-deflate",
+                    compression = if (noComp) "none" else "zip-deflate",
                     encrypted = encrypted,
                     sizeBytes = finalFile.length(),
                     parts = parts,

@@ -120,11 +120,8 @@ fun AppDetailScreen(
             BackupMode.entries.firstOrNull { it.apiKey == engineConfig.defaultBackupMode } ?: BackupMode.FULL
         )
     }
-    var codec by remember(app.packageName) {
-        mutableStateOf(
-            if (!isRooted) CompressionCodec.GZIP
-            else CompressionCodec.entries.firstOrNull { it.apiKey == engineConfig.compression } ?: CompressionCodec.ZSTD
-        )
+    var codec by remember(app.packageName, engineConfig.compression) {
+        mutableStateOf(CompressionCodec.fromApiKey(engineConfig.compression))
     }
     var selectedItems by remember(app.packageName, engineConfig.appItems) {
         val custom = engineConfig.appItems[app.packageName]
@@ -190,7 +187,8 @@ fun AppDetailScreen(
         else -> -1
     }
 
-    val hasSavedPass = passStatus.appSet || passStatus.globalSet
+    val isStandardStrategy = !engineConfig.encryptionPasswordStrategy.equals("advanced", ignoreCase = true)
+    val hasSavedPass = isStandardStrategy || passStatus.appSet || passStatus.globalSet
     val encryptionNeedsPassphrase = (encryptData || encryptApk) && passphrase.isBlank() && !hasSavedPass
 
     BackHandler(onBack = onBack)
@@ -1366,10 +1364,10 @@ fun AppDetailScreen(
 
                             AnimatedVisibility(visible = showEngineFlags || encryptionNeedsPassphrase) {
                                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    val availableCodecs = if (isRooted) CompressionCodec.entries else listOf(CompressionCodec.GZIP, CompressionCodec.NONE)
+                                    val availableCodecs = CompressionCodec.selectableLevels
                                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         items(availableCodecs) { c ->
-                                            FilterChip(selected = codec == c, onClick = { codec = c }, label = { Text(c.name) })
+                                            FilterChip(selected = codec == c, onClick = { codec = c }, label = { Text(c.summaryLabel) })
                                         }
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1393,11 +1391,13 @@ fun AppDetailScreen(
                                         SecretTextField(
                                             value = passphrase,
                                             onValueChange = { passphrase = it },
-                                            label = "Backup Password",
+                                            label = "Backup Password (Optional)",
                                             supportingText = when {
-                                                passphrase.isBlank() && hasSavedPass -> "Saved ${if (passStatus.appSet) "app" else "global"} password will be used"
-                                                passphrase.isBlank() -> "Required when encryption is enabled"
-                                                else -> "Encrypts backup with AES-256"
+                                                passphrase.isBlank() && passStatus.appSet -> "Saved app password will be used"
+                                                passphrase.isBlank() && passStatus.globalSet && !isStandardStrategy -> "Saved user password will be used"
+                                                passphrase.isBlank() && isStandardStrategy -> "Encrypted automatically with Standard portable AES-256-GCM key"
+                                                passphrase.isBlank() -> "Required when Advanced user password is not set"
+                                                else -> "Encrypts backup with custom AES-256 password"
                                             }
                                         )
                                     }
@@ -1517,6 +1517,7 @@ fun AppDetailScreen(
         SwiftRestoreBottomSheet(
             record = rec,
             isRooted = isRooted,
+            engineConfig = engineConfig,
             passStatus = passStatus,
             onDismiss = { pendingRestoreRecord = null },
             onConfirm = { req ->
@@ -1802,6 +1803,7 @@ fun AppDetailScreen(
 private fun SwiftRestoreBottomSheet(
     record: BackupRecord,
     isRooted: Boolean,
+    engineConfig: AppEngineConfig = AppEngineConfig(),
     passStatus: PassphraseStatus = PassphraseStatus(),
     onDismiss: () -> Unit,
     onConfirm: (RestoreRequest) -> Unit
@@ -1809,7 +1811,7 @@ private fun SwiftRestoreBottomSheet(
     var passphrase by remember { mutableStateOf("") }
     var testOnly by remember { mutableStateOf(false) }
     var dataOnly by remember { mutableStateOf(false) }
-    var spoofInstaller by remember { mutableStateOf(true) }
+    var spoofInstaller by remember(engineConfig.forcePlayStoreInstaller) { mutableStateOf(engineConfig.forcePlayStoreInstaller) }
     var deepSpoof by remember { mutableStateOf(false) }
     var cleanRestore by remember { mutableStateOf(false) }
     var asSystem by remember { mutableStateOf(false) }
@@ -1824,7 +1826,6 @@ private fun SwiftRestoreBottomSheet(
             record.items.mapNotNull { key -> BackupItemType.entries.firstOrNull { it.apiKey == key } }.toSet()
         )
     }
-    val hasSavedPass = passStatus.appSet || passStatus.globalSet
 
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surface) {
         Column(
@@ -1869,8 +1870,8 @@ private fun SwiftRestoreBottomSheet(
                 SecretTextField(
                     value = passphrase,
                     onValueChange = { passphrase = it },
-                    label = "Backup Password",
-                    supportingText = if (hasSavedPass && passphrase.isBlank()) "Saved password available if left blank" else null
+                    label = "Backup Password (Optional)",
+                    supportingText = if (passphrase.isBlank()) "Leave blank to unlock automatically with Standard or saved keyring passwords" else null
                 )
             }
 
@@ -1979,7 +1980,7 @@ private fun SwiftRestoreBottomSheet(
             }
 
             Button(
-                enabled = (!record.encrypted || passphrase.isNotBlank() || hasSavedPass) && selectedItems.isNotEmpty(),
+                enabled = selectedItems.isNotEmpty(),
                 onClick = {
                     onConfirm(
                         RestoreRequest(

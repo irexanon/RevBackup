@@ -615,22 +615,24 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
         val rooted = overview.value.isRooted
+        val cfg = _automateState.value.config
         val template = BackupRequest(
             packageName = "",
             userId = st.selectedUserId,
             mode = BackupMode.FULL,
-            compression = if (rooted) CompressionCodec.ZSTD else CompressionCodec.GZIP,
+            compression = CompressionCodec.fromApiKey(cfg.compression),
             items = if (rooted) setOf(BackupItemType.APK, BackupItemType.DATA, BackupItemType.PERMISSIONS) else setOf(BackupItemType.APK, BackupItemType.MEDIA),
-            verify = true
+            encryptData = cfg.encryptDataDefault,
+            encryptApk = cfg.encryptApkDefault,
+            verify = cfg.verifyByDefault
         )
-        val prefs = uiPreferences.value
         safeLaunch {
             engine.startBackup(
                 EngineBackupRequest.BatchApps(
                     apps = targets,
                     template = template,
-                    autoCloudUpload = RevFeatureFlags.isCloudEnabled && prefs.autoCloudUpload,
-                    autoCloudWifiOnly = prefs.autoCloudWifiOnly
+                    autoCloudUpload = RevFeatureFlags.isCloudEnabled && cfg.autoCloudUpload,
+                    autoCloudWifiOnly = cfg.autoCloudWifiOnly
                 )
             )
         }
@@ -661,27 +663,29 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
         val rooted = overview.value.isRooted
+        val cfg = _automateState.value.config
         val effectiveDestId = if (RevFeatureFlags.isCloudEnabled) destId else "local"
         val template = (templateOverride ?: BackupRequest(
             packageName = "",
             userId = st.selectedUserId,
             mode = BackupMode.FULL,
-            compression = if (rooted) CompressionCodec.ZSTD else CompressionCodec.GZIP,
+            compression = CompressionCodec.fromApiKey(cfg.compression),
             items = if (rooted) setOf(BackupItemType.APK, BackupItemType.DATA, BackupItemType.PERMISSIONS) else setOf(BackupItemType.APK, BackupItemType.MEDIA),
+            encryptData = cfg.encryptDataDefault,
+            encryptApk = cfg.encryptApkDefault,
             destId = effectiveDestId,
-            verify = true
+            verify = cfg.verifyByDefault
         )).copy(
             userId = st.selectedUserId,
             destId = if (RevFeatureFlags.isCloudEnabled) (templateOverride?.destId?.ifBlank { effectiveDestId } ?: effectiveDestId) else "local"
         )
-        val prefs = uiPreferences.value
         safeLaunch {
             engine.startBackup(
                 EngineBackupRequest.BatchApps(
                     apps = targets,
                     template = template,
-                    autoCloudUpload = RevFeatureFlags.isCloudEnabled && (prefs.autoCloudUpload || effectiveDestId != "local"),
-                    autoCloudWifiOnly = if (effectiveDestId != "local") false else prefs.autoCloudWifiOnly
+                    autoCloudUpload = RevFeatureFlags.isCloudEnabled && (cfg.autoCloudUpload || effectiveDestId != "local"),
+                    autoCloudWifiOnly = if (effectiveDestId != "local") false else cfg.autoCloudWifiOnly
                 )
             )
         }
@@ -1165,7 +1169,7 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
             safeLaunch { engine.startBackup(EngineBackupRequest.SafTree(Uri.parse(bookmark.uriOrPath), password)) }
             _showOpProgressOverlay.value = true
         } else {
-            startPathBackup(bookmark.uriOrPath, "zstd:1", password, mode)
+            startPathBackup(bookmark.uriOrPath, _automateState.value.config.folderCompression, password, mode)
         }
     }
 
@@ -2064,11 +2068,12 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         safeLaunch {
             val setNow = engine.vault.setGlobalPassphrase(passphrase).getOrDefault(false)
             val passStatus = engine.vault.getPassphraseStatus().getOrDefault(PassphraseStatus())
-            _automateState.update { it.copy(globalPassSet = passStatus.globalSet) }
+            val oldPwds = engine.vault.readOldPasswords().getOrDefault(emptyList())
+            _automateState.update { it.copy(globalPassSet = passStatus.globalSet, oldPasswords = oldPwds) }
             engine.emitMessage(
-                if (passphrase.isBlank()) "Cleared global default password"
-                else if (setNow) "Saved global default password"
-                else "Could not save global password"
+                if (passphrase.isBlank()) "Removed active user password"
+                else if (setNow) "Saved user password"
+                else "Could not save user password"
             )
         }
     }
@@ -2187,6 +2192,9 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         safeLaunch {
             val effective = RevFeatureFlags.isCloudEnabled && enabled
             prefsRepo.setAutoCloudUpload(effective)
+            val updated = _automateState.value.config.copy(autoCloudUpload = effective)
+            _automateState.update { it.copy(config = updated) }
+            engine.system.saveConfig(updated)
             if (RevFeatureFlags.isCloudEnabled) {
                 engine.emitMessage(if (effective) "New backups will auto-upload to cloud" else "Auto-upload paused")
             }
@@ -2194,7 +2202,12 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun setAutoCloudWifiOnly(enabled: Boolean) {
-        safeLaunch { prefsRepo.setAutoCloudWifiOnly(enabled) }
+        safeLaunch {
+            prefsRepo.setAutoCloudWifiOnly(enabled)
+            val updated = _automateState.value.config.copy(autoCloudWifiOnly = enabled)
+            _automateState.update { it.copy(config = updated) }
+            engine.system.saveConfig(updated)
+        }
     }
 
     fun saveBackupPreset(name: String, items: List<String>) {
@@ -2272,20 +2285,36 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         includeRcs: Boolean,
         portableJson: Boolean,
         maxCount: Int,
-        encrypt: Boolean
+        encrypt: Boolean = true
     ) {
         safeLaunch {
-            prefsRepo.updateMessagesBackupSettings(includeMms, includeRcs, portableJson, maxCount, encrypt)
+            prefsRepo.updateMessagesBackupSettings(includeMms, includeRcs, portableJson, maxCount, true)
+            val updated = _automateState.value.config.copy(
+                messagesIncludeMms = includeMms,
+                messagesIncludeRcs = includeRcs,
+                messagesPortableJson = portableJson,
+                messagesMaxBackups = maxCount,
+                encryptDataDefault = true
+            )
+            _automateState.update { it.copy(config = updated) }
+            engine.system.saveConfig(updated)
         }
     }
 
     fun updateCallLogsBackupSettings(
         maxCount: Int,
         includeBlocked: Boolean,
-        encrypt: Boolean
+        encrypt: Boolean = true
     ) {
         safeLaunch {
-            prefsRepo.updateCallLogsBackupSettings(maxCount, includeBlocked, encrypt)
+            prefsRepo.updateCallLogsBackupSettings(maxCount, includeBlocked, true)
+            val updated = _automateState.value.config.copy(
+                callLogsMaxBackups = maxCount,
+                callLogsIncludeBlocked = includeBlocked,
+                encryptDataDefault = true
+            )
+            _automateState.update { it.copy(config = updated) }
+            engine.system.saveConfig(updated)
         }
     }
 
@@ -2293,10 +2322,18 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
         includeHidden: Boolean,
         skipCache: Boolean,
         preserveTimestamps: Boolean,
-        encrypt: Boolean
+        encrypt: Boolean = true
     ) {
         safeLaunch {
-            prefsRepo.updateFolderBackupSettings(includeHidden, skipCache, preserveTimestamps, encrypt)
+            prefsRepo.updateFolderBackupSettings(includeHidden, skipCache, preserveTimestamps, true)
+            val updated = _automateState.value.config.copy(
+                foldersIncludeHidden = includeHidden,
+                foldersSkipCache = skipCache,
+                foldersPreserveTimestamps = preserveTimestamps,
+                encryptDataDefault = true
+            )
+            _automateState.update { it.copy(config = updated) }
+            engine.system.saveConfig(updated)
         }
     }
 
@@ -2418,6 +2455,9 @@ class RevBackupViewModel(application: Application) : AndroidViewModel(applicatio
     fun setShowSystemAppsByDefault(enabled: Boolean) {
         safeLaunch {
             prefsRepo.setShowSystemAppsByDefault(enabled)
+            val updated = _automateState.value.config.copy(showSystemApps = enabled)
+            _automateState.update { it.copy(config = updated) }
+            engine.system.saveConfig(updated)
             _appsState.update { st ->
                 val nextFilter = when {
                     enabled && st.filter == AppFilter.USER -> AppFilter.ALL

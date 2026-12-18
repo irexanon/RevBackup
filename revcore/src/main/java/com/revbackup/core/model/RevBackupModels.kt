@@ -63,12 +63,41 @@ enum class BackupMode(val apiKey: String, val label: String, val subtitle: Strin
 }
 
 enum class CompressionCodec(val apiKey: String, val label: String) {
-    ZSTD_FAST("zstd:1", "Zstd (Fast)"),
-    ZSTD("zstd:3", "Zstd (Balanced)"),
-    ZSTD_MAX("zstd:9", "Zstd (Compact)"),
-    LZ4("lz4", "LZ4 (Fastest)"),
-    GZIP("gzip", "Gzip (Universal)"),
-    NONE("none", "None (Raw)")
+    NONE("none", "No compression"),
+    ZSTD_FAST("zstd:1", "Fastest (Default)"),
+    ZSTD("zstd:3", "Fastest (Default)"),
+    ZSTD_MAX("zstd:9", "Fastest (Default)"),
+    LZ4("lz4", "Fastest (Default)"),
+    GZIP("gzip", "Fastest (Default)");
+
+    val summaryLabel: String
+        get() = if (this == NONE) "No compression" else "Fastest"
+
+    val dialogLabel: String
+        get() = if (this == NONE) "No compression" else "Fastest (Default)"
+
+    companion object {
+        /** Swift Backup parity: expose strictly No compression and Fastest (Zstd level 1). */
+        val selectableLevels: List<CompressionCodec> = listOf(NONE, ZSTD_FAST)
+
+        fun fromApiKey(raw: String?): CompressionCodec {
+            val key = raw?.trim()?.lowercase().orEmpty()
+            return when {
+                key == "none" || key == "raw" || key == "0" -> NONE
+                key == "zstd:1" || key == "fastest" || key == "1" -> ZSTD_FAST
+                else -> entries.firstOrNull { it.apiKey.equals(key, ignoreCase = true) } ?: ZSTD_FAST
+            }
+        }
+
+        fun normalizeKey(raw: String?): String =
+            if (fromApiKey(raw) == NONE) NONE.apiKey else ZSTD_FAST.apiKey
+
+        fun summaryLabel(raw: String?): String =
+            if (fromApiKey(raw) == NONE) "No compression" else "Fastest"
+
+        fun dialogLabel(codec: CompressionCodec): String =
+            if (codec == NONE) "No compression" else "Fastest (Default)"
+    }
 }
 
 data class BackupPreset(
@@ -173,9 +202,9 @@ data class BackupRequest(
     val packageName: String,
     val userId: Int = 0,
     val mode: BackupMode = BackupMode.FULL,
-    val compression: CompressionCodec = CompressionCodec.ZSTD,
+    val compression: CompressionCodec = CompressionCodec.ZSTD_FAST,
     val items: Set<BackupItemType> = setOf(BackupItemType.APK, BackupItemType.DATA),
-    val encryptData: Boolean = false,
+    val encryptData: Boolean = true,
     val encryptApk: Boolean = false,
     val passphrase: String = "",
     val destId: String = "local",
@@ -204,7 +233,7 @@ data class RestoreRequest(
     val passphrase: String = "",
     val includeSsaid: Boolean = false,
     val includeNetpolicy: Boolean = false,
-    val spoofInstaller: Boolean = true,
+    val spoofInstaller: Boolean = false,
     val deepSpoof: Boolean = false,
     val asSystem: Boolean = false,
     val dataOnly: Boolean = false,
@@ -449,11 +478,12 @@ data class AuditLogEntry(
 data class AppEngineConfig(
     val defaultBackupMode: String = "full", // full | snapshot | mirror
     val compression: String = "zstd:1",
+    val folderCompression: String = "zstd:1",
     val networkPolicy: String = "any", // any | wifi | mobile | off
     val batchAppTimeoutSec: Int = 1800,
     val thermalThrottle: Boolean = true,
     val spacePreflight: Boolean = true,
-    val spoofInstallerDefault: Boolean = true,
+    val spoofInstallerDefault: Boolean = false,
     val spoofInstallerPkg: String = "com.android.vending",
     val autoBackupOnInstall: Boolean = false,
     val autoBackupKeep: Int = 5,
@@ -463,7 +493,7 @@ data class AppEngineConfig(
     val includeSsaidDefault: Boolean = false,
     val includeNetpolicyDefault: Boolean = false,
     val localCopy: Boolean = false,
-    val encryptDataDefault: Boolean = false,
+    val encryptDataDefault: Boolean = true,
     val encryptApkDefault: Boolean = false,
     val relaunchApps: Boolean = false,
     val appItems: Map<String, List<String>> = emptyMap(),
@@ -476,17 +506,31 @@ data class AppEngineConfig(
     val appMaxSizeMb: Map<String, Int> = emptyMap(),
     val backupProfiles: List<BackupConfigProfile> = emptyList(),
     val backupsDir: String = "/sdcard/RevBackup",
-    val multipleBackupStrategy: MultipleBackupStrategy = MultipleBackupStrategy.DATED,
+    val multipleBackupStrategy: MultipleBackupStrategy = MultipleBackupStrategy.SINGLE,
     val maxBackupAgeDays: Int = 30,
     val allowBatchApkDowngrades: Boolean = false,
     val inPlaceApkDowngrades: Boolean = false,
-    val forcePlayStoreInstaller: Boolean = true,
+    val forcePlayStoreInstaller: Boolean = false,
     val includeMagiskDenyList: Boolean = false,
     val perPartSizeLimits: PerPartSizeLimits = PerPartSizeLimits(),
     val appLabelConfigs: List<AppLabelConfig> = emptyList(),
     val runtimePermissionsRestoreMode: String = "backed_up", // backed_up | all | none
     val restoreSpecialDataDefault: Boolean = true,
     val encryptionPasswordStrategy: String = "standard", // standard | advanced
+    val showSystemApps: Boolean = false,
+    val messagesIncludeMms: Boolean = true,
+    val messagesIncludeRcs: Boolean = true,
+    val messagesPortableJson: Boolean = true,
+    val messagesMaxCount: Int = 0,
+    val messagesMaxBackups: Int = 0,
+    val callLogsMaxCount: Int = 0,
+    val callLogsMaxBackups: Int = 0,
+    val callLogsIncludeBlocked: Boolean = true,
+    val foldersIncludeHidden: Boolean = false,
+    val foldersSkipCache: Boolean = true,
+    val foldersPreserveTimestamps: Boolean = true,
+    val autoCloudUpload: Boolean = false,
+    val autoCloudWifiOnly: Boolean = true,
     val testPdras: Boolean = false,
     val extraLogging: Boolean = false,
     val skipSpaceChecks: Boolean = false,
@@ -667,7 +711,7 @@ data class BackupConfigProfile(
     val compression: String = "zstd:1",
     val items: List<String> = listOf("apk", "data", "permissions"),
     val keepCount: Int = 5,
-    val encryptData: Boolean = false,
+    val encryptData: Boolean = true,
     val includeGlobs: List<String> = emptyList(),
     val excludeGlobs: List<String> = emptyList(),
     val maxSizeMb: Int = 0,

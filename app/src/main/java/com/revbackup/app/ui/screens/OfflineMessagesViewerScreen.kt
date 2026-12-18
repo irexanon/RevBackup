@@ -19,6 +19,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.revbackup.app.ui.theme.MonoFontFamily
 import com.revbackup.core.model.OfflineChatMessage
 import com.revbackup.core.model.OfflineConversationSummary
 import com.revbackup.core.model.SpecialBackupRecord
@@ -336,7 +337,7 @@ fun OfflineMessagesViewerScreen(
                                         Text(
                                             text = msg.rawJson.ifBlank { "{\"address\":\"${msg.address}\",\"type\":${msg.typeCode}}" },
                                             style = MaterialTheme.typography.labelSmall,
-                                            fontFamily = FontFamily.Monospace
+                                            fontFamily = MonoFontFamily
                                         )
                                     } else {
                                         if (msg.subject.isNotBlank()) {

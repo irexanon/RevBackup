@@ -326,7 +326,10 @@ fun HomeScreen(
                     ) {
                         Text(
                             text = "RevBackup",
-                            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
                             color = cs.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -924,8 +927,7 @@ fun HomeScreen(
                                                 text = buildAnnotatedString {
                                                     withStyle(
                                                         SpanStyle(
-                                                            fontFamily = MonoFontFamily,
-                                                            fontWeight = FontWeight.Bold,
+                                                            fontWeight = FontWeight.Medium,
                                                             fontSize = 20.sp,
                                                             color = cs.onSurface
                                                         )

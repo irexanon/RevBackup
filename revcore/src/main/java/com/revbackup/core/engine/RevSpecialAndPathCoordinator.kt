@@ -102,34 +102,32 @@ internal class RevSpecialAndPathCoordinator(
         tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "special-backup", percent = 10, phase = "exporting"))
         tracker.notifyForegroundStart(title)
         launchTrackedOp(opid, title, "special-backup", "special-backup", categories.joinToString(",")) {
-            val prefs = env.readHostPrefs()
-            val wantsEncrypt = (categories.contains("messages") && prefs.messagesEncrypt) ||
-                (categories.contains("call_logs") && prefs.callLogsEncrypt)
-            val effectivePass = password.ifBlank { if (wantsEncrypt) store.readGlobalPassphrase() else "" }
+            val cfg = store.readConfig()
+            val effectivePass = password.ifBlank { store.readGlobalPassphrase() }
             val res = phoneDataEngine.backupSpecialLocal(
                 categories = categories,
                 passphrase = effectivePass,
                 wallpaperPickUri = wallpaperPickUri,
-                includeMms = prefs.messagesIncludeMms,
-                messagesMaxCount = prefs.messagesMaxCount,
-                portableJson = portableJson && prefs.messagesPortableJson,
-                callLogsMaxCount = prefs.callLogsMaxCount,
-                callLogsIncludeBlocked = prefs.callLogsIncludeBlocked,
+                includeMms = cfg.messagesIncludeMms,
+                messagesMaxCount = cfg.messagesMaxCount,
+                portableJson = portableJson && cfg.messagesPortableJson,
+                callLogsMaxCount = cfg.callLogsMaxCount,
+                callLogsIncludeBlocked = cfg.callLogsIncludeBlocked,
                 systemManager = systemManager,
                 isRooted = isRooted
             ) { pct, phase, item ->
                 tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "special-backup", percent = pct, phase = phase, item = item))
             }
             res.onSuccess { rec ->
-                if (rec.runStatus == OperationRunStatus.SUCCESS && categories.contains("messages") && prefs.messagesMaxBackups > 0) {
+                if (rec.runStatus == OperationRunStatus.SUCCESS && categories.contains("messages") && cfg.messagesMaxBackups > 0) {
                     runCatching {
                         val existing = store.unifiedStore.listPhoneDataBackups()
                             .filter { it.categories.any { c -> c == "messages" || c == "rcs" } }
                             .sortedByDescending { it.createdAt }
                         val fullExisting = existing.filter { it.runStatus == OperationRunStatus.SUCCESS }
-                        val keepRefs = fullExisting.take(prefs.messagesMaxBackups).map { it.ref }.toSet()
+                        val keepRefs = fullExisting.take(cfg.messagesMaxBackups).map { it.ref }.toSet()
                         val newestFull = fullExisting.firstOrNull()?.ref
-                        if (fullExisting.size > prefs.messagesMaxBackups) {
+                        if (fullExisting.size > cfg.messagesMaxBackups) {
                             existing.forEach { oldRec ->
                                 val mf = store.unifiedStore.inspectBackupWithStoredKeys(File(oldRec.ref), BackupKind.PHONE_DATA)
                                 if (oldRec.ref != newestFull && oldRec.ref !in keepRefs && mf?.locked != true && mf?.pinned != true) {
@@ -139,15 +137,15 @@ internal class RevSpecialAndPathCoordinator(
                         }
                     }
                 }
-                if (rec.runStatus == OperationRunStatus.SUCCESS && categories.contains("call_logs") && prefs.callLogsMaxBackups > 0) {
+                if (rec.runStatus == OperationRunStatus.SUCCESS && categories.contains("call_logs") && cfg.callLogsMaxBackups > 0) {
                     runCatching {
                         val existing = store.unifiedStore.listPhoneDataBackups()
                             .filter { it.categories.any { c -> c == "call_logs" } }
                             .sortedByDescending { it.createdAt }
                         val fullExisting = existing.filter { it.runStatus == OperationRunStatus.SUCCESS }
-                        val keepRefs = fullExisting.take(prefs.callLogsMaxBackups).map { it.ref }.toSet()
+                        val keepRefs = fullExisting.take(cfg.callLogsMaxBackups).map { it.ref }.toSet()
                         val newestFull = fullExisting.firstOrNull()?.ref
-                        if (fullExisting.size > prefs.callLogsMaxBackups) {
+                        if (fullExisting.size > cfg.callLogsMaxBackups) {
                             existing.forEach { oldRec ->
                                 val mf = store.unifiedStore.inspectBackupWithStoredKeys(File(oldRec.ref), BackupKind.PHONE_DATA)
                                 if (oldRec.ref != newestFull && oldRec.ref !in keepRefs && mf?.locked != true && mf?.pinned != true) {
@@ -157,7 +155,7 @@ internal class RevSpecialAndPathCoordinator(
                         }
                     }
                 }
-                val uploadTarget = cloudCoordinator.resolveUploadDestination(destId, prefs.autoCloudUpload, prefs.autoCloudWifiOnly)
+                val uploadTarget = cloudCoordinator.resolveUploadDestination(destId, cfg.autoCloudUpload, cfg.autoCloudWifiOnly)
                 var cloudNote = ""
                 if (uploadTarget != null && rec.runStatus != OperationRunStatus.FAILED) {
                     tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "special-backup", percent = 92, phase = "uploading", item = uploadTarget.first.name))
@@ -269,8 +267,9 @@ internal class RevSpecialAndPathCoordinator(
         tracker.notifyForegroundStart(title)
         launchTrackedOp(opid, title, "path-backup", "path-backup", sourcePath) {
             val startMs = System.currentTimeMillis()
-            val prefs = env.readHostPrefs()
-            val effectivePass = password.ifBlank { if (prefs.foldersEncrypt) store.readGlobalPassphrase() else "" }
+            val cfg = store.readConfig()
+            val effectiveCompression = compression.ifBlank { cfg.folderCompression }
+            val effectivePass = password.ifBlank { store.readGlobalPassphrase() }
             val backend = resolveActiveDaemonBackend()
             val folderId = UnifiedManifestCodec.computeFolderId(sourcePath)
             val slug = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "folder" }
@@ -291,7 +290,7 @@ internal class RevSpecialAndPathCoordinator(
                             sourceDir = File(sourcePath),
                             repoDir = repoDir,
                             passphrase = effectivePass,
-                            excludeCache = prefs.foldersSkipCache,
+                            excludeCache = cfg.foldersSkipCache,
                             dryRun = dryRun
                         )
                         if (dryRun) {
@@ -330,9 +329,9 @@ internal class RevSpecialAndPathCoordinator(
                                         backupType = FolderBackupType.BASE,
                                         baseBackupId = outDir.name,
                                         baseRef = outDir.absolutePath,
-                                        includeHidden = prefs.foldersIncludeHidden,
-                                        skipCache = prefs.foldersSkipCache,
-                                        preserveTimestamps = prefs.foldersPreserveTimestamps,
+                                        includeHidden = cfg.foldersIncludeHidden,
+                                        skipCache = cfg.foldersSkipCache,
+                                        preserveTimestamps = cfg.foldersPreserveTimestamps,
                                         engine = "revcore-snapshot"
                                     )
                                 ),
@@ -354,7 +353,7 @@ internal class RevSpecialAndPathCoordinator(
                             backend = backend!!,
                             sourceDir = resolvedSource,
                             repoDir = repoDir.absolutePath,
-                            excludeCache = prefs.foldersSkipCache,
+                            excludeCache = cfg.foldersSkipCache,
                             passphrase = effectivePass,
                             dryRun = dryRun
                         )
@@ -397,9 +396,9 @@ internal class RevSpecialAndPathCoordinator(
                                         backupType = FolderBackupType.BASE,
                                         baseBackupId = outDir.name,
                                         baseRef = outDir.absolutePath,
-                                        includeHidden = prefs.foldersIncludeHidden,
-                                        skipCache = prefs.foldersSkipCache,
-                                        preserveTimestamps = prefs.foldersPreserveTimestamps,
+                                        includeHidden = cfg.foldersIncludeHidden,
+                                        skipCache = cfg.foldersSkipCache,
+                                        preserveTimestamps = cfg.foldersPreserveTimestamps,
                                         engine = "revcore-snapshot"
                                     )
                                 ),
@@ -424,7 +423,7 @@ internal class RevSpecialAndPathCoordinator(
                             ?.firstNotNullOfOrNull { d -> File(d, "mirror_tree").takeIf { it.isDirectory } }
                             ?: File(scopeDir, "mirror_latest")
                         val estBytes = if (canDirectRead) {
-                            RevMirrorEngine.syncTree(File(sourcePath), prevMirror, excludeCache = prefs.foldersSkipCache, dryRun = true).bytesCopied
+                            RevMirrorEngine.syncTree(File(sourcePath), prevMirror, excludeCache = cfg.foldersSkipCache, dryRun = true).bytesCopied
                         } else {
                             val resolvedSource = RevPathResolver.resolvePrivilegedPath(sourcePath, userId = 0, isRooted = (backend == RevDaemonClient.Backend.ROOT))
                             val daemonRes = RevDaemonClient.syncDaemonMirror(
@@ -432,7 +431,7 @@ internal class RevSpecialAndPathCoordinator(
                                 backend = backend!!,
                                 sourceDir = resolvedSource,
                                 mirrorDir = prevMirror.absolutePath,
-                                excludeCache = prefs.foldersSkipCache,
+                                excludeCache = cfg.foldersSkipCache,
                                 deleteExtraneous = true,
                                 dryRun = true
                             )
@@ -447,7 +446,7 @@ internal class RevSpecialAndPathCoordinator(
                         var unchangedCount = 0
                         val syncOk = runCatching {
                             if (canDirectRead) {
-                                val mir = RevMirrorEngine.syncTree(File(sourcePath), payloadMirrorDir, excludeCache = prefs.foldersSkipCache, dryRun = false)
+                                val mir = RevMirrorEngine.syncTree(File(sourcePath), payloadMirrorDir, excludeCache = cfg.foldersSkipCache, dryRun = false)
                                 changedCount = mir.copiedFiles
                                 unchangedCount = mir.skippedUnchanged
                             } else {
@@ -457,7 +456,7 @@ internal class RevSpecialAndPathCoordinator(
                                     backend = backend!!,
                                     sourceDir = resolvedSource,
                                     mirrorDir = payloadMirrorDir.absolutePath,
-                                    excludeCache = prefs.foldersSkipCache,
+                                    excludeCache = cfg.foldersSkipCache,
                                     deleteExtraneous = true,
                                     dryRun = false
                                 )
@@ -504,9 +503,9 @@ internal class RevSpecialAndPathCoordinator(
                                     baseRef = outDir.absolutePath,
                                     changedCount = changedCount,
                                     unchangedSkipped = unchangedCount,
-                                    includeHidden = prefs.foldersIncludeHidden,
-                                    skipCache = prefs.foldersSkipCache,
-                                    preserveTimestamps = prefs.foldersPreserveTimestamps,
+                                    includeHidden = cfg.foldersIncludeHidden,
+                                    skipCache = cfg.foldersSkipCache,
+                                    preserveTimestamps = cfg.foldersPreserveTimestamps,
                                     engine = "revcore-mirror"
                                 )
                             )
@@ -520,8 +519,8 @@ internal class RevSpecialAndPathCoordinator(
                         sourceDir = File(sourcePath),
                         unifiedStore = store.unifiedStore,
                         passphrase = effectivePass,
-                        includeHidden = prefs.foldersIncludeHidden,
-                        excludeCache = prefs.foldersSkipCache
+                        includeHidden = cfg.foldersIncludeHidden,
+                        excludeCache = cfg.foldersSkipCache
                     ) { pct, item ->
                         tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-backup", percent = pct, phase = "incremental", item = item))
                     }
@@ -540,7 +539,7 @@ internal class RevSpecialAndPathCoordinator(
                 backend != null && !canDirectRead -> runCatching {
                     val outDir = store.unifiedStore.allocateBackupDir(BackupKind.FOLDER, folderId)
                     val enc = effectivePass.isNotBlank()
-                    val codec = RevArchiveEngine.resolveCodecName(compression)
+                    val codec = RevArchiveEngine.resolveCodecName(effectiveCompression)
                     val ext = RevArchiveEngine.archiveExtensionForCodec(codec, enc)
                     val archiveFile = File(outDir, "path.$ext")
                     val resolvedSource = RevPathResolver.resolvePrivilegedPath(sourcePath, userId = 0, isRooted = (backend == RevDaemonClient.Backend.ROOT))
@@ -549,8 +548,9 @@ internal class RevSpecialAndPathCoordinator(
                         backend = backend,
                         sourceDir = resolvedSource,
                         outArchivePath = archiveFile.absolutePath,
-                        excludeCache = prefs.foldersSkipCache,
-                        passphrase = effectivePass
+                        excludeCache = cfg.foldersSkipCache,
+                        passphrase = effectivePass,
+                        codecSpec = effectiveCompression
                     )
                     if (!daemonRes.optBoolean("ok", false)) {
                         runCatching { outDir.deleteRecursively() }
@@ -592,9 +592,9 @@ internal class RevSpecialAndPathCoordinator(
                                 backupType = FolderBackupType.BASE,
                                 baseBackupId = outDir.name,
                                 baseRef = outDir.absolutePath,
-                                includeHidden = prefs.foldersIncludeHidden,
-                                skipCache = prefs.foldersSkipCache,
-                                preserveTimestamps = prefs.foldersPreserveTimestamps,
+                                includeHidden = cfg.foldersIncludeHidden,
+                                skipCache = cfg.foldersSkipCache,
+                                preserveTimestamps = cfg.foldersPreserveTimestamps,
                                 engine = "revcore-path"
                             )
                         ),
@@ -606,15 +606,16 @@ internal class RevSpecialAndPathCoordinator(
                 else -> browser.backupPath(
                     sourcePath = sourcePath,
                     passphrase = effectivePass,
-                    includeHidden = prefs.foldersIncludeHidden,
-                    skipCache = prefs.foldersSkipCache,
-                    preserveTimestamps = prefs.foldersPreserveTimestamps
+                    includeHidden = cfg.foldersIncludeHidden,
+                    skipCache = cfg.foldersSkipCache,
+                    preserveTimestamps = cfg.foldersPreserveTimestamps,
+                    compression = effectiveCompression
                 ) { pct, phase, item ->
                     tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-backup", percent = pct, phase = phase, item = item))
                 }
             }
             res.onSuccess { rec ->
-                val uploadTarget = cloudCoordinator.resolveUploadDestination(destId, prefs.autoCloudUpload, prefs.autoCloudWifiOnly)
+                val uploadTarget = cloudCoordinator.resolveUploadDestination(destId, cfg.autoCloudUpload, cfg.autoCloudWifiOnly)
                 var cloudNote = ""
                 if (uploadTarget != null) {
                     tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-backup", percent = 92, phase = "uploading", item = uploadTarget.first.name))
@@ -855,13 +856,20 @@ internal class RevSpecialAndPathCoordinator(
         tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-backup", percent = 8, phase = "scanning"))
         tracker.notifyForegroundStart(title)
         launchTrackedOp(opid, title, "path-backup", "saf-backup", treeUri.toString()) {
-            val prefs = env.readHostPrefs()
-            val effectivePass = password.ifBlank { if (prefs.foldersEncrypt) store.readGlobalPassphrase() else "" }
-            val res = phoneDataEngine.backupSafFolderTree(treeUri, effectivePass, prefs.foldersIncludeHidden, prefs.foldersSkipCache) { pct, phase, item ->
+            val cfg = store.readConfig()
+            val effectivePass = password.ifBlank { store.readGlobalPassphrase() }
+            val res = phoneDataEngine.backupSafFolderTree(
+                treeUri = treeUri,
+                passphrase = effectivePass,
+                includeHidden = cfg.foldersIncludeHidden,
+                skipCache = cfg.foldersSkipCache,
+                preserveTimestamps = cfg.foldersPreserveTimestamps,
+                compression = cfg.folderCompression
+            ) { pct, phase, item ->
                 tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-backup", percent = pct, phase = phase, item = item))
             }
             res.onSuccess { rec ->
-                val uploadTarget = cloudCoordinator.resolveUploadDestination(destId, prefs.autoCloudUpload, prefs.autoCloudWifiOnly)
+                val uploadTarget = cloudCoordinator.resolveUploadDestination(destId, cfg.autoCloudUpload, cfg.autoCloudWifiOnly)
                 var cloudNote = ""
                 if (uploadTarget != null) {
                     tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-backup", percent = 92, phase = "uploading", item = uploadTarget.first.name))

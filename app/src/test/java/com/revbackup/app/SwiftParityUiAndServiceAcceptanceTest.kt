@@ -137,8 +137,15 @@ class SwiftParityUiAndServiceAcceptanceTest {
         repo.setThemeStyle(com.revbackup.app.ui.theme.AppThemeStyle.REVWIND)
         assertEquals(com.revbackup.app.ui.theme.AppThemeStyle.REVWIND, repo.preferencesFlow.first().themeStyle)
 
+        assertEquals(18f, com.revbackup.app.ui.theme.SwiftTypography.titleLarge.fontSize.value, 0.01f)
         assertEquals(12f, com.revbackup.app.ui.theme.SwiftTypography.labelMedium.fontSize.value, 0.01f)
         assertEquals(16f, com.revbackup.app.ui.theme.SwiftTypography.titleMedium.fontSize.value, 0.01f)
         assertEquals(14f, com.revbackup.app.ui.theme.SwiftTypography.bodyMedium.fontSize.value, 0.01f)
+
+        assertTrue(defaultPrefs.messagesEncrypt)
+        assertTrue(defaultPrefs.callLogsEncrypt)
+        assertTrue(defaultPrefs.foldersEncrypt)
+        assertEquals(listOf(com.revbackup.app.data.preferences.AppSwipeAction.NONE), defaultPrefs.leftSwipeActions)
+        assertEquals(listOf(com.revbackup.app.data.preferences.AppSwipeAction.NONE), defaultPrefs.rightSwipeActions)
     }
 }

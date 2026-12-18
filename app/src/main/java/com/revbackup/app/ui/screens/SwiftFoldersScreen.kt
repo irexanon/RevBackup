@@ -66,6 +66,7 @@ import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -252,6 +253,7 @@ internal fun SwiftFoldersScreen(
                                     shape = CircleShape,
                                     color = cs.surfaceContainerHigh,
                                     modifier = Modifier
+                                        .minimumInteractiveComponentSize()
                                         .size(42.dp)
                                         .testTag("folder_back_button")
                                 ) {
@@ -281,6 +283,7 @@ internal fun SwiftFoldersScreen(
                                 shape = CircleShape,
                                 color = cs.surfaceContainerHigh,
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
                                     .size(40.dp)
                                     .testTag("folder_add_bookmark_button")
                             ) {
@@ -704,7 +707,7 @@ internal fun SwiftFoldersScreen(
                             onClick = {
                                 showSelOptions = false
                                 val modeArg = if (selFull) "full" else "incremental"
-                                chosen.forEach { onStartBackup(it.uriOrPath, "zstd:1", "", modeArg) }
+                                chosen.forEach { onStartBackup(it.uriOrPath, "", "", modeArg) }
                                 screenMode = FolderScreenMode.LIST
                             },
                             shape = CircleShape,
@@ -1439,7 +1442,7 @@ internal fun SwiftFoldersScreen(
                                     showBackupStrategySheet = false
                                     val dest = if (toCloud && hasCloudConnected) "auto" else "local"
                                     val modeArg = if (strategyIdx == 1) "incremental" else "full"
-                                    onStartBackup(bm.uriOrPath, "zstd:1", "", modeArg)
+                                    onStartBackup(bm.uriOrPath, "", "", modeArg)
                                 },
                                 enabled = toDevice || (toCloud && hasCloudConnected),
                                 shape = CircleShape,

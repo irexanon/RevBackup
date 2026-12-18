@@ -908,7 +908,7 @@ fun ActivityLogScreen(
                                         Text(
                                             text = "${e.timestamp}  [${e.status.uppercase()}]  ${e.op} ${e.target}".trim() +
                                                 (e.detail.ifBlank { e.code }.takeIf { it.isNotBlank() }?.let { "\n  $it" } ?: ""),
-                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace),
+                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
                                             color = if (e.status != "ok" && e.status != "skipped") vault.danger else cs.onSurface
                                         )
                                     }

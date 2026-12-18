@@ -32,15 +32,16 @@ import com.revbackup.app.ui.theme.LocalVaultColors
 import com.revbackup.core.model.*
 
 /**
- * Backup Password & Previous Passwords Keyring screen (Material 3).
- * Changing the active password automatically saves the old password so older backups still restore seamlessly.
+ * Unified "Set user password" screen matched 1:1 to Swift Backup v5.1.1 (Screenshot 8):
+ * - Active password section (`No active password` / `Active password configured` + `New password` / `Remove`)
+ * - Old passwords section (`Old passwords will be used to decrypt older backups...` + list + `Add old password`)
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EncryptionKeyringScreen(
     globalPassSet: Boolean,
     oldPasswords: List<String>,
-    config: AppEngineConfig,
+    @Suppress("UNUSED_PARAMETER") config: AppEngineConfig,
     onSetGlobalPassphrase: (String) -> Unit,
     onAddOldPassword: (String) -> Unit,
     onRemoveOldPassword: (Int) -> Unit,
@@ -50,17 +51,17 @@ fun EncryptionKeyringScreen(
 ) {
     BackHandler(onBack = onBack)
     val cs = MaterialTheme.colorScheme
-    val vault = LocalVaultColors.current
-    var newGlobalPass by remember { mutableStateOf("") }
-    var newOldPass by remember { mutableStateOf("") }
+    var showActivePassDialog by remember { mutableStateOf(false) }
+    var showAddOldPassDialog by remember { mutableStateOf(false) }
+    var confirmRemoveActive by remember { mutableStateOf(false) }
+    var revealedIndices by remember { mutableStateOf(setOf<Int>()) }
 
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     Scaffold(
         containerColor = cs.background,
         topBar = {
             SubScreenTopBar(
-                title = "Password & keyring",
-                subtitle = "Protect backups and unlock older ones",
+                title = "Set user password",
                 onBack = onBack
             )
         }
@@ -68,184 +69,109 @@ fun EncryptionKeyringScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = navBottom + 28.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(padding)
+                .testTag("set_user_password_screen"),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = navBottom + 28.dp),
+            verticalArrangement = Arrangement.spacedBy(24.dp)
         ) {
+            // 1. Active password section (Swift Screenshot 8)
             item {
-                VaultCard(containerColor = cs.surfaceContainerLow) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "Active password",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = cs.primary
+                    )
+                    Text(
+                        text = if (globalPassSet) {
+                            "Active user password configured. New backups will be encrypted with this password."
+                        } else {
+                            "No active password"
+                        },
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = if (globalPassSet) cs.onSurface else cs.onSurfaceVariant
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = { showActivePassDialog = true },
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("active_password_new_btn")
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (globalPassSet) "Change password" else "New password",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                        if (globalPassSet) {
+                            OutlinedButton(
+                                onClick = { confirmRemoveActive = true },
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("active_password_remove_btn")
+                            ) {
+                                Text("Remove", style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
+            }
+
+            // 2. Old passwords section (Swift Screenshot 8)
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(CircleShape)
-                                    .background(if (globalPassSet) vault.verifiedContainer else cs.primaryContainer),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = if (globalPassSet) Icons.Rounded.VerifiedUser else Icons.Rounded.Key,
-                                    contentDescription = null,
-                                    tint = if (globalPassSet) vault.onVerifiedContainer else cs.onPrimaryContainer
-                                )
-                            }
-                            Column {
-                                Text(
-                                    text = "Main backup password",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = if (globalPassSet) "Active · Old passwords are kept automatically" else "Not set yet",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = cs.onSurfaceVariant
-                                )
-                            }
-                        }
-                        StatusPill(
-                            text = if (globalPassSet) "Active" else "Off",
-                            color = if (globalPassSet) vault.onVerifiedContainer else cs.onSurfaceVariant,
-                            containerColor = if (globalPassSet) vault.verifiedContainer else cs.surfaceContainerHighest
+                        Text(
+                            text = "Old passwords",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = cs.primary
                         )
-                    }
-
-                    Text(
-                        text = if (globalPassSet) {
-                            "When you change your main password, your previous password is saved to the keyring below so older backups still restore without asking."
-                        } else {
-                            "Set a password to encrypt your backups with strong AES-256 protection."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.onSurfaceVariant
-                    )
-
-                    SecretTextField(
-                        value = newGlobalPass,
-                        onValueChange = { newGlobalPass = it },
-                        label = if (globalPassSet) "New backup password" else "Create backup password",
-                        supportingText = "Choose a password you can remember",
-                        modifier = Modifier.testTag("keyring_global_pass_input")
-                    )
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(
-                            onClick = {
-                                onSetGlobalPassphrase(newGlobalPass)
-                                newGlobalPass = ""
-                            },
-                            enabled = newGlobalPass.isNotBlank(),
-                            shape = CircleShape,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("keyring_save_global")
-                        ) {
-                            Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(if (globalPassSet) "Update password" else "Save password")
-                        }
-                        if (globalPassSet) {
-                            OutlinedButton(
-                                onClick = { onSetGlobalPassphrase("") },
-                                shape = CircleShape,
-                                modifier = Modifier.heightIn(min = 48.dp)
-                            ) {
-                                Text("Remove")
-                            }
-                        }
-                    }
-
-                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.45f))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                            Text(
-                                "Encrypt new app backups automatically",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Text(
-                                "Lock app data with your main password on every backup",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = cs.onSurfaceVariant
-                            )
-                        }
-                        RevBackupSwitch(
-                            checked = config.encryptDataDefault,
-                            onCheckedChange = { checked -> onUpdateConfig { it.copy(encryptDataDefault = checked) } }
-                        )
-                    }
-                }
-            }
-
-            item {
-                SectionHeader(
-                    title = "Previous passwords (${oldPasswords.size})",
-                    trailing = if (oldPasswords.isNotEmpty()) {
-                        {
+                        if (oldPasswords.size > 1) {
                             TextButton(onClick = onClearOldPasswords) {
-                                Text("Clear all")
+                                Text("Clear all", style = MaterialTheme.typography.labelLarge)
                             }
                         }
-                    } else null
-                )
-                VaultCard(containerColor = cs.surfaceContainerLow) {
+                    }
                     Text(
-                        text = "If an older backup was locked with an earlier password, RevBackup tries these automatically during restore.",
-                        style = MaterialTheme.typography.bodySmall,
+                        text = "Old passwords will be used to decrypt older backups if decryption fails with the active password.",
+                        style = MaterialTheme.typography.bodyMedium,
                         color = cs.onSurfaceVariant
                     )
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    FilledTonalButton(
+                        onClick = { showAddOldPassDialog = true },
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("keyring_add_old_btn")
                     ) {
-                        SecretTextField(
-                            value = newOldPass,
-                            onValueChange = { newOldPass = it },
-                            label = "Add an older password",
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("keyring_old_pass_input")
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Add old password",
+                            style = MaterialTheme.typography.labelLarge
                         )
-                        FilledTonalButton(
-                            onClick = {
-                                onAddOldPassword(newOldPass)
-                                newOldPass = ""
-                            },
-                            enabled = newOldPass.isNotBlank(),
-                            shape = CircleShape,
-                            modifier = Modifier
-                                .heightIn(min = 52.dp)
-                                .testTag("keyring_add_old_btn")
-                        ) {
-                            Text("Add")
-                        }
                     }
                 }
             }
 
-            if (oldPasswords.isEmpty()) {
-                item {
-                    FriendlyInfoBanner(
-                        icon = Icons.Rounded.VpnKey,
-                        title = "No older passwords saved yet",
-                        subtitle = "Whenever you update your main password, the old one will appear here automatically."
-                    )
-                }
-            } else {
+            if (oldPasswords.isNotEmpty()) {
                 itemsIndexed(oldPasswords) { index, pwd ->
+                    val revealed = index in revealedIndices
                     val pos = when {
                         oldPasswords.size == 1 -> ConnectedGroupPosition.SINGLE
                         index == 0 -> ConnectedGroupPosition.TOP
@@ -253,30 +179,147 @@ fun EncryptionKeyringScreen(
                         else -> ConnectedGroupPosition.MIDDLE
                     }
                     ConnectedGroupItem(
-                        title = "Saved password #${index + 1}",
-                        subtitle = "•••••• · ${pwd.length} characters",
-                        icon = Icons.Rounded.VpnKey,
-                        iconBg = cs.tertiaryContainer,
-                        iconTint = cs.onTertiaryContainer,
+                        title = if (revealed) pwd else "•".repeat(pwd.length.coerceIn(6, 16)),
+                        subtitle = "Old password #${index + 1} · ${pwd.length} characters",
                         position = pos,
                         trailing = {
-                            IconButton(
-                                onClick = { onRemoveOldPassword(index) },
-                                modifier = Modifier.minimumInteractiveComponentSize()
-                            ) {
-                                Icon(
-                                    Icons.Rounded.DeleteOutline,
-                                    contentDescription = "Remove saved password",
-                                    tint = cs.error
-                                )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = {
+                                        revealedIndices = if (revealed) revealedIndices - index else revealedIndices + index
+                                    },
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Icon(
+                                        imageVector = if (revealed) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                        contentDescription = if (revealed) "Hide password" else "Show password",
+                                        tint = cs.onSurfaceVariant
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onRemoveOldPassword(index) },
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Remove old password",
+                                        tint = cs.error
+                                    )
+                                }
                             }
                         }
                     )
                 }
             }
-
-            item { Spacer(Modifier.navigationBarsPadding()) }
         }
+    }
+
+    if (showActivePassDialog) {
+        var pass1 by remember { mutableStateOf("") }
+        var pass2 by remember { mutableStateOf("") }
+        val valid = pass1.length >= 4 && pass1 == pass2
+        AlertDialog(
+            onDismissRequest = { showActivePassDialog = false },
+            title = { Text(if (globalPassSet) "Change active password" else "New password") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = if (globalPassSet) {
+                            "Your previous active password will automatically move to Old passwords so older backups continue restoring seamlessly."
+                        } else {
+                            "Enter a password (at least 4 characters). Remember it carefully — you will need it to restore backups on a new phone."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = cs.onSurfaceVariant
+                    )
+                    SecretTextField(
+                        value = pass1,
+                        onValueChange = { pass1 = it },
+                        label = "Password",
+                        modifier = Modifier.testTag("keyring_global_pass_input")
+                    )
+                    SecretTextField(
+                        value = pass2,
+                        onValueChange = { pass2 = it },
+                        label = "Confirm password",
+                        supportingText = when {
+                            pass2.isNotEmpty() && pass1 != pass2 -> "Passwords do not match"
+                            pass1.isNotEmpty() && pass1.length < 4 -> "Minimum 4 characters"
+                            else -> null
+                        }
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showActivePassDialog = false }) { Text("Cancel") }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = valid,
+                    onClick = {
+                        onSetGlobalPassphrase(pass1)
+                        onUpdateConfig {
+                            it.copy(encryptionPasswordStrategy = "advanced", encryptDataDefault = true)
+                        }
+                        showActivePassDialog = false
+                    },
+                    modifier = Modifier.testTag("keyring_save_global")
+                ) {
+                    Text("Save", fontWeight = FontWeight.Medium)
+                }
+            }
+        )
+    }
+
+    if (showAddOldPassDialog) {
+        var oldPass by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showAddOldPassDialog = false },
+            title = { Text("Add old password") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Enter an older backup password so RevBackup can unlock legacy backups automatically.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = cs.onSurfaceVariant
+                    )
+                    SecretTextField(
+                        value = oldPass,
+                        onValueChange = { oldPass = it },
+                        label = "Old password",
+                        modifier = Modifier.testTag("keyring_old_pass_input")
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddOldPassDialog = false }) { Text("Cancel") }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = oldPass.isNotBlank(),
+                    onClick = {
+                        onAddOldPassword(oldPass)
+                        showAddOldPassDialog = false
+                    }
+                ) {
+                    Text("Add", fontWeight = FontWeight.Medium)
+                }
+            }
+        )
+    }
+
+    if (confirmRemoveActive) {
+        DestructiveConfirmDialog(
+            title = "Remove active password?",
+            message = "Removes your custom active password and switches back to Standard portable encryption for future backups. Your previous password is saved under Old passwords so existing backups still restore.",
+            confirmLabel = "Remove",
+            onConfirm = {
+                onSetGlobalPassphrase("")
+                onUpdateConfig { it.copy(encryptionPasswordStrategy = "standard", encryptDataDefault = true) }
+                confirmRemoveActive = false
+            },
+            onDismiss = { confirmRemoveActive = false }
+        )
     }
 }
 

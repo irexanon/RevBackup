@@ -20,6 +20,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.revbackup.app.ui.components.*
 import com.revbackup.app.ui.theme.LocalVaultColors
+import com.revbackup.app.ui.theme.MonoFontFamily
 import com.revbackup.core.model.DiagnosticLogEntry
 import com.revbackup.core.model.FgsQuotaStatus
 import com.revbackup.core.model.PersistedTaskError
@@ -282,7 +283,7 @@ fun DiagnosticLogsScreen(
                                 Text(
                                     text = entry.message,
                                     style = MaterialTheme.typography.bodySmall,
-                                    fontFamily = FontFamily.Monospace
+                                    fontFamily = MonoFontFamily
                                 )
                                 if (entry.detail.isNotBlank()) {
                                     Text(

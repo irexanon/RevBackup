@@ -89,7 +89,7 @@ fun MigrateScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     var activeTab by remember { mutableStateOf(RestoreTabSource.THIS_PHONE) }
     var newPhoneMode by remember { mutableStateOf(true) }
-    var spoofInstaller by remember { mutableStateOf(true) }
+    var spoofInstaller by remember { mutableStateOf(false) }
     var passphrase by remember { mutableStateOf("") }
     var showPasswordInput by remember { mutableStateOf(false) }
     var includeSsaid by remember { mutableStateOf(false) }

@@ -80,16 +80,13 @@ fun AppBackupSettingsScreen(
         MultipleBackupStrategy.CONDITIONAL_APK_OR_DATA -> "Conditional · APK or Data (max ${config.autoBackupKeep})"
     }
 
-    val encryptionSummary = when {
-        !config.encryptDataDefault && !config.encryptApkDefault -> "Encryption off"
-        config.encryptionPasswordStrategy.equals("standard", ignoreCase = true) ->
-            "Standard · Device-managed Argon2id + AES-256-GCM"
-        else -> "Advanced · User password"
+    val encryptionSummary = if (config.encryptionPasswordStrategy.equals("advanced", ignoreCase = true)) {
+        "Encrypted by default · Advanced (user password)"
+    } else {
+        "Encrypted by default · Standard (portable AES-256-GCM)"
     }
 
-    val compressionLabel = CompressionCodec.entries.firstOrNull {
-        it.apiKey.equals(config.compression, ignoreCase = true)
-    }?.label ?: "Fastest (LZ4)"
+    val compressionLabel = CompressionCodec.fromApiKey(config.compression).summaryLabel
 
     val runtimePermsLabel = when (config.runtimePermissionsRestoreMode.lowercase()) {
         "all" -> "Restore all permissions supported by the app"
@@ -127,14 +124,11 @@ fun AppBackupSettingsScreen(
         ) {
             // 1. General
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     SettingsSubSectionTitle("General")
                     ConnectedGroupItem(
                         title = "Show System Apps",
                         subtitle = "Include pre-installed system apps in the Apps list",
-                        icon = Icons.Rounded.Android,
-                        iconBg = cs.primaryContainer,
-                        iconTint = cs.onPrimaryContainer,
                         position = ConnectedGroupPosition.TOP,
                         toggleChecked = showSystemApps,
                         onToggleChange = onSetShowSystemApps,
@@ -143,9 +137,6 @@ fun AppBackupSettingsScreen(
                     ConnectedGroupItem(
                         title = "Swipe actions",
                         subtitle = swipeSummary,
-                        icon = Icons.Rounded.Swipe,
-                        iconBg = cs.secondaryContainer,
-                        iconTint = cs.onSecondaryContainer,
                         position = ConnectedGroupPosition.MIDDLE,
                         onClick = onOpenSwipeActions,
                         modifier = Modifier.testTag("apps_settings_swipe_actions")
@@ -153,9 +144,6 @@ fun AppBackupSettingsScreen(
                     ConnectedGroupItem(
                         title = "Manage app labels",
                         subtitle = "Create and edit custom labels",
-                        icon = Icons.Rounded.Label,
-                        iconBg = cs.tertiaryContainer,
-                        iconTint = cs.onTertiaryContainer,
                         position = ConnectedGroupPosition.MIDDLE,
                         onClick = onOpenManageLabels,
                         modifier = Modifier.testTag("apps_settings_manage_labels")
@@ -163,9 +151,6 @@ fun AppBackupSettingsScreen(
                     ConnectedGroupItem(
                         title = "Custom configurations",
                         subtitle = if (config.appLabelConfigs.isNotEmpty()) "${config.appLabelConfigs.size} rule(s) · App-specific backup and restore rules" else "App-specific backup and restore rules",
-                        icon = Icons.Rounded.Tune,
-                        iconBg = vault.verifiedContainer,
-                        iconTint = vault.onVerifiedContainer,
                         position = ConnectedGroupPosition.MIDDLE,
                         onClick = onOpenCustomConfigs,
                         modifier = Modifier.testTag("apps_settings_custom_configs")
@@ -173,9 +158,6 @@ fun AppBackupSettingsScreen(
                     ConnectedGroupItem(
                         title = "Blacklist",
                         subtitle = if (config.excludedPackages.isNotEmpty()) "${config.excludedPackages.size} app(s) excluded · Hide apps or skip in batch" else "Hide apps or back up APKs only",
-                        icon = Icons.Rounded.Block,
-                        iconBg = vault.dangerContainer,
-                        iconTint = vault.onDangerContainer,
                         position = ConnectedGroupPosition.BOTTOM,
                         onClick = onOpenBlacklist,
                         modifier = Modifier.testTag("apps_settings_blacklist")
@@ -185,14 +167,11 @@ fun AppBackupSettingsScreen(
 
             // 2. Multiple backups
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     SettingsSubSectionTitle("Multiple backups")
                     ConnectedGroupItem(
                         title = "Multiple backups strategy",
                         subtitle = multiStrategySummary,
-                        icon = Icons.Rounded.Layers,
-                        iconBg = cs.primaryContainer,
-                        iconTint = cs.onPrimaryContainer,
                         position = ConnectedGroupPosition.SINGLE,
                         onClick = onOpenMultipleBackups,
                         modifier = Modifier.testTag("apps_settings_multiple_backups")
@@ -202,24 +181,21 @@ fun AppBackupSettingsScreen(
 
             // 3. Encryption & compression
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     SettingsSubSectionTitle("Encryption & compression")
                     ConnectedGroupItem(
                         title = "Encrypt app data backups",
                         subtitle = encryptionSummary,
-                        icon = Icons.Rounded.Lock,
-                        iconBg = vault.warningContainer,
-                        iconTint = vault.onWarningContainer,
                         position = ConnectedGroupPosition.TOP,
+                        trailing = {
+                            RevBackupSwitch(checked = true, onCheckedChange = null, enabled = false)
+                        },
                         onClick = onOpenEncryption,
                         modifier = Modifier.testTag("apps_settings_encrypt")
                     )
                     ConnectedGroupItem(
                         title = "Compression level",
                         subtitle = compressionLabel,
-                        icon = Icons.Rounded.Compress,
-                        iconBg = cs.secondaryContainer,
-                        iconTint = cs.onSecondaryContainer,
                         position = ConnectedGroupPosition.BOTTOM,
                         onClick = { showCompressionDialog = true },
                         modifier = Modifier.testTag("apps_settings_compression")
@@ -229,26 +205,24 @@ fun AppBackupSettingsScreen(
 
             // 4. APK
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     SettingsSubSectionTitle("APK")
                     ConnectedGroupItem(
                         title = "Always use Play Store as installer",
                         subtitle = if (overview.isRooted) "Sets installer package to Google Play on restore"
                         else "Requires Root · Sets installer package to Google Play",
-                        icon = Icons.Rounded.Shop,
-                        iconBg = cs.primaryContainer,
-                        iconTint = cs.onPrimaryContainer,
                         position = ConnectedGroupPosition.TOP,
                         enabled = overview.isRooted,
                         toggleChecked = config.forcePlayStoreInstaller,
-                        onToggleChange = { v -> onUpdateConfig { it.copy(forcePlayStoreInstaller = v) } }
+                        onToggleChange = { v ->
+                            onUpdateConfig {
+                                it.copy(forcePlayStoreInstaller = v, spoofInstallerDefault = v)
+                            }
+                        }
                     )
                     ConnectedGroupItem(
                         title = "APK downgrades in batch restores",
                         subtitle = "Allow installing older app versions during batch restore",
-                        icon = Icons.Rounded.History,
-                        iconBg = cs.secondaryContainer,
-                        iconTint = cs.onSecondaryContainer,
                         position = ConnectedGroupPosition.MIDDLE,
                         toggleChecked = config.allowBatchApkDowngrades,
                         onToggleChange = { v -> onUpdateConfig { it.copy(allowBatchApkDowngrades = v) } }
@@ -257,9 +231,6 @@ fun AppBackupSettingsScreen(
                         title = "In-place app downgrades",
                         subtitle = if (overview.isRooted) "Downgrade installed apps without uninstalling first"
                         else "Requires Root · Downgrade apps without uninstalling first",
-                        icon = Icons.Rounded.SystemUpdateAlt,
-                        iconBg = cs.tertiaryContainer,
-                        iconTint = cs.onTertiaryContainer,
                         position = ConnectedGroupPosition.BOTTOM,
                         enabled = overview.isRooted,
                         toggleChecked = config.inPlaceApkDowngrades,
@@ -270,14 +241,11 @@ fun AppBackupSettingsScreen(
 
             // 5. App data
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     SettingsSubSectionTitle("App data")
                     ConnectedGroupItem(
                         title = "Restore runtime permissions",
                         subtitle = runtimePermsLabel,
-                        icon = Icons.Rounded.VerifiedUser,
-                        iconBg = vault.verifiedContainer,
-                        iconTint = vault.onVerifiedContainer,
                         position = ConnectedGroupPosition.TOP,
                         onClick = { showRuntimePermsDialog = true },
                         modifier = Modifier.testTag("apps_settings_runtime_perms")
@@ -285,9 +253,6 @@ fun AppBackupSettingsScreen(
                     ConnectedGroupItem(
                         title = "Restore special data",
                         subtitle = if (config.restoreSpecialDataDefault) "Enabled · Notification channels, AppOps, battery & more" else "Disabled",
-                        icon = Icons.Rounded.Tune,
-                        iconBg = cs.primaryContainer,
-                        iconTint = cs.onPrimaryContainer,
                         position = ConnectedGroupPosition.MIDDLE,
                         onClick = onOpenRestoreSpecialData,
                         modifier = Modifier.testTag("apps_settings_special_data")
@@ -296,9 +261,6 @@ fun AppBackupSettingsScreen(
                         title = "Restore app SSAIDs",
                         subtitle = if (overview.isRooted) "Preserve per-app Android ID across ROM/factory resets"
                         else "Requires Root · Preserve per-app Android ID across resets",
-                        icon = Icons.Rounded.Fingerprint,
-                        iconBg = vault.warningContainer,
-                        iconTint = vault.onWarningContainer,
                         position = ConnectedGroupPosition.MIDDLE,
                         enabled = overview.isRooted,
                         toggleChecked = config.includeSsaidDefault,
@@ -311,9 +273,6 @@ fun AppBackupSettingsScreen(
                     ConnectedGroupItem(
                         title = "App data backup size limits",
                         subtitle = sizeLimitsSummary,
-                        icon = Icons.Rounded.DataUsage,
-                        iconBg = cs.secondaryContainer,
-                        iconTint = cs.onSecondaryContainer,
                         position = ConnectedGroupPosition.MIDDLE,
                         onClick = onOpenSizeLimits,
                         modifier = Modifier.testTag("apps_settings_size_limits")
@@ -321,9 +280,6 @@ fun AppBackupSettingsScreen(
                     ConnectedGroupItem(
                         title = "Backup app cache",
                         subtitle = if (config.includeCache) "Cache folders included in app data backups" else "Cache folders skipped for faster, smaller backups",
-                        icon = Icons.Rounded.Cached,
-                        iconBg = cs.tertiaryContainer,
-                        iconTint = cs.onTertiaryContainer,
                         position = ConnectedGroupPosition.BOTTOM,
                         toggleChecked = config.includeCache,
                         onToggleChange = { includeCache -> onUpdateConfig { it.copy(includeCache = includeCache) } }
@@ -333,51 +289,19 @@ fun AppBackupSettingsScreen(
         }
     }
 
-    // Compression level dialog
+    // Swift 2-option Compression level dialog (No compression / Fastest (Default))
     if (showCompressionDialog) {
-        var picked by remember(config.compression) { mutableStateOf(config.compression) }
-        AlertDialog(
-            onDismissRequest = { showCompressionDialog = false },
-            title = { Text("Compression level") },
-            text = {
-                Column(
-                    modifier = Modifier.selectableGroup(),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    CompressionCodec.entries.forEach { codec ->
-                        val selected = picked.equals(codec.apiKey, ignoreCase = true)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .selectable(
-                                    selected = selected,
-                                    onClick = { picked = codec.apiKey },
-                                    role = Role.RadioButton
-                                )
-                                .padding(horizontal = 6.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            RadioButton(selected = selected, onClick = null)
-                            Text(codec.label, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                        }
-                    }
-                }
+        SwiftCompressionLevelDialog(
+            currentKey = config.compression,
+            onSelect = { normalized ->
+                onUpdateConfig { it.copy(compression = normalized) }
+                showCompressionDialog = false
             },
-            dismissButton = { TextButton(onClick = { showCompressionDialog = false }) { Text("Cancel") } },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onUpdateConfig { it.copy(compression = picked) }
-                        showCompressionDialog = false
-                    }
-                ) { Text("OK", fontWeight = FontWeight.SemiBold) }
-            }
+            onDismiss = { showCompressionDialog = false }
         )
     }
 
-    // Restore runtime permissions 3-radio dialog (matches screenshot 18-59-30)
+    // Restore runtime permissions 3-radio dialog
     if (showRuntimePermsDialog) {
         var selectedMode by remember(config.runtimePermissionsRestoreMode) {
             mutableStateOf(config.runtimePermissionsRestoreMode)
@@ -423,12 +347,12 @@ fun AppBackupSettingsScreen(
                         onUpdateConfig { it.copy(runtimePermissionsRestoreMode = selectedMode) }
                         showRuntimePermsDialog = false
                     }
-                ) { Text("OK", fontWeight = FontWeight.SemiBold) }
+                ) { Text("OK", fontWeight = FontWeight.Medium) }
             }
         )
     }
 
-    // SSAID Note dialog (matches screenshot 18-59-45)
+    // SSAID Note dialog
     if (showSsaidNoteDialog) {
         AlertDialog(
             onDismissRequest = { showSsaidNoteDialog = false },
@@ -442,7 +366,7 @@ fun AppBackupSettingsScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showSsaidNoteDialog = false }) {
-                    Text("OK", fontWeight = FontWeight.SemiBold)
+                    Text("OK", fontWeight = FontWeight.Medium)
                 }
             }
         )
@@ -450,11 +374,56 @@ fun AppBackupSettingsScreen(
 }
 
 @Composable
+internal fun SwiftCompressionLevelDialog(
+    currentKey: String,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var picked by remember(currentKey) { mutableStateOf(CompressionCodec.normalizeKey(currentKey)) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Compression level") },
+        text = {
+            Column(
+                modifier = Modifier.selectableGroup(),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                CompressionCodec.selectableLevels.forEach { codec ->
+                    val selected = picked.equals(codec.apiKey, ignoreCase = true)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .selectable(
+                                selected = selected,
+                                onClick = { picked = codec.apiKey },
+                                role = Role.RadioButton
+                            )
+                            .padding(horizontal = 6.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        RadioButton(selected = selected, onClick = null)
+                        Text(codec.dialogLabel, style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        confirmButton = {
+            TextButton(onClick = { onSelect(picked) }) {
+                Text("OK", fontWeight = FontWeight.Medium)
+            }
+        }
+    )
+}
+
+@Composable
 private fun SettingsSubSectionTitle(title: String) {
     Text(
         text = title,
-        style = MaterialTheme.typography.labelLarge,
-        fontWeight = FontWeight.SemiBold,
+        style = MaterialTheme.typography.titleSmall,
         color = MaterialTheme.colorScheme.primary,
         modifier = Modifier.padding(start = 6.dp, bottom = 4.dp)
     )
@@ -462,12 +431,12 @@ private fun SettingsSubSectionTitle(title: String) {
 
 @Composable
 fun EncryptionSettingsScreen(
-    isRooted: Boolean,
+    @Suppress("UNUSED_PARAMETER") isRooted: Boolean,
     config: AppEngineConfig,
     globalPassSet: Boolean,
     onUpdateConfig: ((AppEngineConfig) -> AppEngineConfig) -> Unit,
-    onSetGlobalPassphrase: (String) -> Unit,
-    onGenerateKeypair: () -> Unit,
+    @Suppress("UNUSED_PARAMETER") onSetGlobalPassphrase: (String) -> Unit,
+    @Suppress("UNUSED_PARAMETER") onGenerateKeypair: () -> Unit,
     onOpenKeyring: () -> Unit = {},
     onBack: () -> Unit
 ) {
@@ -475,7 +444,6 @@ fun EncryptionSettingsScreen(
     val cs = MaterialTheme.colorScheme
     val vault = LocalVaultColors.current
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    var showGlobalPassDialog by remember { mutableStateOf(false) }
 
     val isAdvanced = config.encryptionPasswordStrategy.equals("advanced", ignoreCase = true)
 
@@ -496,11 +464,11 @@ fun EncryptionSettingsScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = navBottom + 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Standard strategy card (matches 19-00-23)
+            // 1. Standard strategy card (Swift Screenshot 7)
             item {
                 StrategyRadioCard(
                     title = "Standard",
-                    description = "RevBackup encrypts app data and sensitive backups with Argon2id key derivation and AES-256-GCM authenticated encryption using a managed key stored on your device.",
+                    description = "All backups (App data, Messages, Call logs, and Folders) are encrypted automatically with Argon2id + AES-256-GCM using RevBackup's portable standard key, so backups remain restorable after a factory reset or on a new phone.",
                     selected = !isAdvanced,
                     onClick = {
                         onUpdateConfig {
@@ -513,11 +481,11 @@ fun EncryptionSettingsScreen(
                 )
             }
 
-            // Advanced strategy card with SET USER PASSWORD button inside (matches 19-00-23)
+            // 2. Advanced strategy card with Set user password button inside (Swift Screenshot 7)
             item {
                 StrategyRadioCard(
                     title = "Advanced",
-                    description = "Set your own encryption password. You will need this password to decrypt and restore your backups on any device or after a factory reset.",
+                    description = "Encrypt backups using your own custom user password. You will need your password to decrypt and restore backups after a factory reset or on another device.",
                     selected = isAdvanced,
                     onClick = {
                         onUpdateConfig {
@@ -528,123 +496,46 @@ fun EncryptionSettingsScreen(
                         }
                     },
                     extraContent = {
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(14.dp))
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             StatusPill(
-                                text = if (globalPassSet) "Password configured" else "No password set",
-                                color = if (globalPassSet) vault.onVerifiedContainer else vault.onWarningContainer,
-                                containerColor = if (globalPassSet) vault.verifiedContainer else vault.warningContainer
+                                text = if (globalPassSet) "Active password set" else "No active password",
+                                color = if (globalPassSet) vault.onVerifiedContainer else cs.onSurfaceVariant,
+                                containerColor = if (globalPassSet) vault.verifiedContainer else cs.surfaceContainerHighest
                             )
-                            TextButton(
-                                onClick = { showGlobalPassDialog = true },
-                                modifier = Modifier.testTag("set_user_password_button")
+                            FilledTonalButton(
+                                onClick = {
+                                    if (!isAdvanced) {
+                                        onUpdateConfig {
+                                            it.copy(
+                                                encryptionPasswordStrategy = "advanced",
+                                                encryptDataDefault = true
+                                            )
+                                        }
+                                    }
+                                    onOpenKeyring()
+                                },
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("set_user_password_button")
                             ) {
                                 Text(
-                                    text = "SET USER PASSWORD",
-                                    fontWeight = FontWeight.Bold,
-                                    color = cs.primary
+                                    text = "Set user password",
+                                    style = MaterialTheme.typography.labelLarge
                                 )
                             }
                         }
                     }
                 )
             }
-
-            // Encryption options & keyring
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    SettingsSubSectionTitle("Vault encryption options")
-                    ConnectedGroupItem(
-                        title = "Encrypt new backups by default",
-                        subtitle = if (config.encryptDataDefault) "Argon2id + AES-256-GCM active for new archives" else "Archives written unencrypted unless overridden",
-                        icon = Icons.Rounded.EnhancedEncryption,
-                        iconBg = vault.verifiedContainer,
-                        iconTint = vault.onVerifiedContainer,
-                        position = ConnectedGroupPosition.TOP,
-                        toggleChecked = config.encryptDataDefault,
-                        onToggleChange = { v -> onUpdateConfig { it.copy(encryptDataDefault = v) } }
-                    )
-                    ConnectedGroupItem(
-                        title = "Also encrypt APK installers",
-                        subtitle = "Encrypt APK bundles in addition to app data archives",
-                        icon = Icons.Rounded.Android,
-                        iconBg = cs.secondaryContainer,
-                        iconTint = cs.onSecondaryContainer,
-                        position = ConnectedGroupPosition.MIDDLE,
-                        toggleChecked = config.encryptApkDefault,
-                        onToggleChange = { v -> onUpdateConfig { it.copy(encryptApkDefault = v) } }
-                    )
-                    ConnectedGroupItem(
-                        title = "Old passwords keyring",
-                        subtitle = "Auto-unlock legacy archives created with previous passwords",
-                        icon = Icons.Rounded.VpnKey,
-                        iconBg = vault.warningContainer,
-                        iconTint = vault.onWarningContainer,
-                        position = ConnectedGroupPosition.MIDDLE,
-                        onClick = onOpenKeyring
-                    )
-                    ConnectedGroupItem(
-                        title = "Asymmetric age keypair",
-                        subtitle = if (config.agePublicKey.isNotBlank()) config.agePublicKey.take(36) + "…" else "Generate X25519 keypair for zero-prompt backups",
-                        icon = Icons.Rounded.Key,
-                        iconBg = cs.tertiaryContainer,
-                        iconTint = cs.onTertiaryContainer,
-                        position = ConnectedGroupPosition.BOTTOM,
-                        onClick = onGenerateKeypair
-                    )
-                }
-            }
         }
-    }
-
-    if (showGlobalPassDialog) {
-        var newPass by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showGlobalPassDialog = false },
-            title = { Text("Set user password") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = if (globalPassSet) "Replace or clear your saved encryption password." else "Used to encrypt and decrypt your backups automatically.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.onSurfaceVariant
-                    )
-                    SecretTextField(
-                        value = newPass,
-                        onValueChange = { newPass = it },
-                        label = "Encryption password",
-                        supportingText = "Minimum 4 characters"
-                    )
-                }
-            },
-            dismissButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (globalPassSet) {
-                        TextButton(
-                            onClick = {
-                                onSetGlobalPassphrase("")
-                                showGlobalPassDialog = false
-                            }
-                        ) { Text("Clear", color = cs.error) }
-                    }
-                    TextButton(onClick = { showGlobalPassDialog = false }) { Text("Cancel") }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = newPass.length >= 4,
-                    onClick = {
-                        onSetGlobalPassphrase(newPass)
-                        onUpdateConfig { it.copy(encryptionPasswordStrategy = "advanced", encryptDataDefault = true) }
-                        showGlobalPassDialog = false
-                    }
-                ) { Text("Save", fontWeight = FontWeight.SemiBold) }
-            }
-        )
     }
 }
 
@@ -980,7 +871,7 @@ fun ManageSpaceScreen(
                                             IconButton(
                                                 onClick = { confirmCleanCat = cat },
                                                 modifier = Modifier
-                                                    .size(32.dp)
+                                                    .minimumInteractiveComponentSize()
                                                     .testTag("manage_space_clean_${cat.id}")
                                             ) {
                                                 Icon(
@@ -1149,24 +1040,30 @@ fun MessagesBackupSettingsScreen(
     includeRcs: Boolean,
     portableJson: Boolean,
     maxCount: Int,
-    encrypt: Boolean,
-    isRooted: Boolean,
+    @Suppress("UNUSED_PARAMETER") encrypt: Boolean = true,
+    @Suppress("UNUSED_PARAMETER") isRooted: Boolean = false,
+    encryptionStrategy: String = "standard",
+    onOpenEncryption: () -> Unit = {},
     onSave: (includeMms: Boolean, includeRcs: Boolean, portableJson: Boolean, maxCount: Int, encrypt: Boolean) -> Unit,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
     val cs = MaterialTheme.colorScheme
-    val vault = LocalVaultColors.current
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     var mms by remember(includeMms) { mutableStateOf(includeMms) }
     var rcs by remember(includeRcs) { mutableStateOf(includeRcs) }
-    var json by remember(portableJson) { mutableStateOf(portableJson) }
+    val json by remember(portableJson) { mutableStateOf(portableJson) }
     var limit by remember(maxCount) { mutableIntStateOf(maxCount) }
-    var enc by remember(encrypt) { mutableStateOf(encrypt) }
     var showLimitDialog by remember { mutableStateOf(false) }
 
-    fun persist() = onSave(mms, rcs, json, limit, enc)
+    fun persist() = onSave(mms, rcs, json, limit, true)
+
+    val encSubtitle = if (encryptionStrategy.equals("advanced", ignoreCase = true)) {
+        "Encrypted with AES-256-GCM · Advanced (user password)"
+    } else {
+        "Encrypted with AES-256-GCM by default"
+    }
 
     Scaffold(
         containerColor = cs.background,
@@ -1183,15 +1080,12 @@ fun MessagesBackupSettingsScreen(
                 .padding(pad)
                 .testTag("settings_messages_screen"),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = navBottom + 28.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             item {
                 ConnectedGroupItem(
                     title = "Maximum number of backups to keep",
                     subtitle = if (limit <= 0) "No limit" else "Keep last $limit backup(s)",
-                    icon = Icons.Rounded.FilterNone,
-                    iconBg = cs.primaryContainer,
-                    iconTint = cs.onPrimaryContainer,
                     position = ConnectedGroupPosition.TOP,
                     onClick = { showLimitDialog = true }
                 )
@@ -1199,22 +1093,18 @@ fun MessagesBackupSettingsScreen(
             item {
                 ConnectedGroupItem(
                     title = "Encrypt backups",
-                    subtitle = if (enc) "Encrypted with AES-256-GCM (Argon2id) by default" else "Unencrypted (tap to enable AES-256-GCM encryption)",
-                    icon = Icons.Rounded.Lock,
-                    iconBg = vault.warningContainer,
-                    iconTint = vault.onWarningContainer,
+                    subtitle = encSubtitle,
                     position = ConnectedGroupPosition.MIDDLE,
-                    toggleChecked = enc,
-                    onToggleChange = { enc = it; persist() }
+                    trailing = {
+                        RevBackupSwitch(checked = true, onCheckedChange = null, enabled = false)
+                    },
+                    onClick = onOpenEncryption
                 )
             }
             item {
                 ConnectedGroupItem(
                     title = "MMS/RCS messages",
                     subtitle = "RCS supported with Google Messages only",
-                    icon = Icons.Rounded.Mms,
-                    iconBg = cs.secondaryContainer,
-                    iconTint = cs.onSecondaryContainer,
                     position = ConnectedGroupPosition.BOTTOM,
                     toggleChecked = mms || rcs,
                     onToggleChange = { enabled ->
@@ -1245,21 +1135,27 @@ fun MessagesBackupSettingsScreen(
 fun CallLogsBackupSettingsScreen(
     maxCount: Int,
     includeBlocked: Boolean,
-    encrypt: Boolean,
+    @Suppress("UNUSED_PARAMETER") encrypt: Boolean = true,
+    encryptionStrategy: String = "standard",
+    onOpenEncryption: () -> Unit = {},
     onSave: (maxCount: Int, includeBlocked: Boolean, encrypt: Boolean) -> Unit,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
     val cs = MaterialTheme.colorScheme
-    val vault = LocalVaultColors.current
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     var limit by remember(maxCount) { mutableIntStateOf(maxCount) }
     var blocked by remember(includeBlocked) { mutableStateOf(includeBlocked) }
-    var enc by remember(encrypt) { mutableStateOf(encrypt) }
     var showLimitDialog by remember { mutableStateOf(false) }
 
-    fun persist() = onSave(limit, blocked, enc)
+    fun persist() = onSave(limit, blocked, true)
+
+    val encSubtitle = if (encryptionStrategy.equals("advanced", ignoreCase = true)) {
+        "Encrypted with AES-256-GCM · Advanced (user password)"
+    } else {
+        "Encrypted with AES-256-GCM by default"
+    }
 
     Scaffold(
         containerColor = cs.background,
@@ -1276,15 +1172,12 @@ fun CallLogsBackupSettingsScreen(
                 .padding(pad)
                 .testTag("settings_call_logs_screen"),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = navBottom + 28.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             item {
                 ConnectedGroupItem(
                     title = "Maximum number of backups to keep",
                     subtitle = if (limit <= 0) "No limit" else "Keep last $limit backup(s)",
-                    icon = Icons.Rounded.FilterNone,
-                    iconBg = cs.primaryContainer,
-                    iconTint = cs.onPrimaryContainer,
                     position = ConnectedGroupPosition.TOP,
                     onClick = { showLimitDialog = true }
                 )
@@ -1292,22 +1185,18 @@ fun CallLogsBackupSettingsScreen(
             item {
                 ConnectedGroupItem(
                     title = "Encrypt backups",
-                    subtitle = if (enc) "Encrypted with AES-256-GCM (Argon2id) by default" else "Unencrypted (tap to enable AES-256-GCM encryption)",
-                    icon = Icons.Rounded.Lock,
-                    iconBg = vault.warningContainer,
-                    iconTint = vault.onWarningContainer,
+                    subtitle = encSubtitle,
                     position = ConnectedGroupPosition.MIDDLE,
-                    toggleChecked = enc,
-                    onToggleChange = { enc = it; persist() }
+                    trailing = {
+                        RevBackupSwitch(checked = true, onCheckedChange = null, enabled = false)
+                    },
+                    onClick = onOpenEncryption
                 )
             }
             item {
                 ConnectedGroupItem(
                     title = "Include blocked calls",
                     subtitle = "Preserve rejected and blocked call log entries",
-                    icon = Icons.Rounded.Block,
-                    iconBg = cs.secondaryContainer,
-                    iconTint = cs.onSecondaryContainer,
                     position = ConnectedGroupPosition.BOTTOM,
                     toggleChecked = blocked,
                     onToggleChange = { blocked = it; persist() }
@@ -1351,6 +1240,7 @@ private fun BackupRetentionLimitDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .selectable(
                                 selected = picked == value,
@@ -1370,7 +1260,7 @@ private fun BackupRetentionLimitDialog(
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
         confirmButton = {
             TextButton(onClick = { onSelect(picked) }) {
-                Text("OK", fontWeight = FontWeight.SemiBold)
+                Text("OK", fontWeight = FontWeight.Medium)
             }
         }
     )
@@ -1382,29 +1272,35 @@ fun FolderBackupSettingsScreen(
     includeHidden: Boolean,
     skipCache: Boolean,
     preserveTimestamps: Boolean,
-    encrypt: Boolean,
+    @Suppress("UNUSED_PARAMETER") encrypt: Boolean = true,
+    onOpenEncryption: () -> Unit = {},
     onUpdateConfig: ((AppEngineConfig) -> AppEngineConfig) -> Unit,
     onSave: (includeHidden: Boolean, skipCache: Boolean, preserveTimestamps: Boolean, encrypt: Boolean) -> Unit,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
     val cs = MaterialTheme.colorScheme
-    val vault = LocalVaultColors.current
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     var hidden by remember(includeHidden) { mutableStateOf(includeHidden) }
     var noCache by remember(skipCache) { mutableStateOf(skipCache) }
     var keepTs by remember(preserveTimestamps) { mutableStateOf(preserveTimestamps) }
-    var enc by remember(encrypt) { mutableStateOf(encrypt) }
+    var showCompressionDialog by remember { mutableStateOf(false) }
 
-    fun persist() = onSave(hidden, noCache, keepTs, enc)
+    fun persist() = onSave(hidden, noCache, keepTs, true)
+
+    val folderCompressionLabel = CompressionCodec.fromApiKey(config.folderCompression).summaryLabel
+    val encSubtitle = if (config.encryptionPasswordStrategy.equals("advanced", ignoreCase = true)) {
+        "Encrypted with AES-256-GCM · Advanced (user password)"
+    } else {
+        "Encrypted with AES-256-GCM by default"
+    }
 
     Scaffold(
         containerColor = cs.background,
         topBar = {
             SubScreenTopBar(
                 title = "Folder backups",
-                subtitle = "Compression, dotfiles, cache & encryption",
                 onBack = onBack
             )
         }
@@ -1414,69 +1310,67 @@ fun FolderBackupSettingsScreen(
                 .fillMaxSize()
                 .padding(pad)
                 .testTag("settings_folders_screen"),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = navBottom + 28.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = navBottom + 28.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             item {
-                VaultCard(contentPadding = PaddingValues(16.dp)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Archive compression", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(CompressionCodec.entries) { codec ->
-                                FilterChip(
-                                    selected = config.compression.equals(codec.apiKey, ignoreCase = true),
-                                    onClick = { onUpdateConfig { it.copy(compression = codec.apiKey) } },
-                                    label = { Text(codec.label) }
-                                )
-                            }
-                        }
-                    }
-                }
+                ConnectedGroupItem(
+                    title = "Encrypt backups",
+                    subtitle = encSubtitle,
+                    position = ConnectedGroupPosition.TOP,
+                    trailing = {
+                        RevBackupSwitch(checked = true, onCheckedChange = null, enabled = false)
+                    },
+                    onClick = onOpenEncryption
+                )
             }
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    ConnectedGroupItem(
-                        title = "Skip thumbnails & temp cache",
-                        subtitle = "Exclude .thumbnails, cache, and temp files for faster runs",
-                        icon = Icons.Rounded.CleaningServices,
-                        iconBg = vault.verifiedContainer,
-                        iconTint = vault.onVerifiedContainer,
-                        position = ConnectedGroupPosition.TOP,
-                        toggleChecked = noCache,
-                        onToggleChange = { noCache = it; persist() }
-                    )
-                    ConnectedGroupItem(
-                        title = "Include hidden files (dotfiles)",
-                        subtitle = "Back up files and folders starting with '.' (e.g. .nomedia)",
-                        icon = Icons.Rounded.Visibility,
-                        iconBg = MaterialTheme.colorScheme.tertiaryContainer,
-                        iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
-                        position = ConnectedGroupPosition.MIDDLE,
-                        toggleChecked = hidden,
-                        onToggleChange = { hidden = it; persist() }
-                    )
-                    ConnectedGroupItem(
-                        title = "Preserve file timestamps",
-                        subtitle = "Keep original modified dates on photos and documents",
-                        icon = Icons.Rounded.Schedule,
-                        iconBg = MaterialTheme.colorScheme.secondaryContainer,
-                        iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
-                        position = ConnectedGroupPosition.MIDDLE,
-                        toggleChecked = keepTs,
-                        onToggleChange = { keepTs = it; persist() }
-                    )
-                    ConnectedGroupItem(
-                        title = "Encrypt folder archives",
-                        subtitle = "Apply default encryption passphrase to folder backups",
-                        icon = Icons.Rounded.Lock,
-                        iconBg = vault.warningContainer,
-                        iconTint = vault.onWarningContainer,
-                        position = ConnectedGroupPosition.BOTTOM,
-                        toggleChecked = enc,
-                        onToggleChange = { enc = it; persist() }
-                    )
-                }
+                ConnectedGroupItem(
+                    title = "Compression level",
+                    subtitle = folderCompressionLabel,
+                    position = ConnectedGroupPosition.MIDDLE,
+                    onClick = { showCompressionDialog = true },
+                    modifier = Modifier.testTag("folders_settings_compression")
+                )
+            }
+            item {
+                ConnectedGroupItem(
+                    title = "Skip thumbnails & temp cache",
+                    subtitle = "Exclude .thumbnails, cache, and temp files for faster runs",
+                    position = ConnectedGroupPosition.MIDDLE,
+                    toggleChecked = noCache,
+                    onToggleChange = { noCache = it; persist() }
+                )
+            }
+            item {
+                ConnectedGroupItem(
+                    title = "Include hidden files",
+                    subtitle = "Back up files and folders starting with '.' (e.g. .nomedia)",
+                    position = ConnectedGroupPosition.MIDDLE,
+                    toggleChecked = hidden,
+                    onToggleChange = { hidden = it; persist() }
+                )
+            }
+            item {
+                ConnectedGroupItem(
+                    title = "Preserve file timestamps",
+                    subtitle = "Keep original modified dates on photos and documents",
+                    position = ConnectedGroupPosition.BOTTOM,
+                    toggleChecked = keepTs,
+                    onToggleChange = { keepTs = it; persist() }
+                )
             }
         }
+    }
+
+    if (showCompressionDialog) {
+        SwiftCompressionLevelDialog(
+            currentKey = config.folderCompression,
+            onSelect = { normalized ->
+                onUpdateConfig { it.copy(folderCompression = normalized) }
+                showCompressionDialog = false
+            },
+            onDismiss = { showCompressionDialog = false }
+        )
     }
 }

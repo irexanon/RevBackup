@@ -36,7 +36,7 @@ enum class MultipleBackupStrategy(
 
     companion object {
         fun fromWire(value: String?): MultipleBackupStrategy =
-            entries.firstOrNull { it.wireKey.equals(value?.trim(), ignoreCase = true) } ?: DATED
+            entries.firstOrNull { it.wireKey.equals(value?.trim(), ignoreCase = true) } ?: SINGLE
     }
 }
 
@@ -71,11 +71,11 @@ data class AppLabelConfig(
     val items: List<String> = listOf("apk", "data", "permissions"),
     val mode: String = "full",
     val compression: String = "zstd:1",
-    val multipleBackupStrategy: MultipleBackupStrategy = MultipleBackupStrategy.DATED,
+    val multipleBackupStrategy: MultipleBackupStrategy = MultipleBackupStrategy.SINGLE,
     val maxBackups: Int = 5,
     val maxAgeDays: Int = 30,
     val backupCache: Boolean = false,
-    val encryptData: Boolean = false,
+    val encryptData: Boolean = true,
     val includeRuntimePerms: Boolean = true,
     val includeSpecialData: Boolean = true,
     val includeSsaid: Boolean = false,

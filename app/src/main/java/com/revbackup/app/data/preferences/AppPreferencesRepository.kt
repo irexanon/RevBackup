@@ -72,23 +72,23 @@ data class UiPreferences(
     val messagesPortableJson: Boolean = true,
     val messagesMaxCount: Int = 0, // 0 = all
     val messagesMaxBackups: Int = 0, // 0 = no limit
-    val messagesEncrypt: Boolean = false,
+    val messagesEncrypt: Boolean = true,
     val callLogsMaxCount: Int = 0, // 0 = all
     val callLogsMaxBackups: Int = 0, // 0 = no limit
     val callLogsIncludeBlocked: Boolean = true,
-    val callLogsEncrypt: Boolean = false,
+    val callLogsEncrypt: Boolean = true,
     val foldersIncludeHidden: Boolean = false,
     val foldersSkipCache: Boolean = true,
     val foldersPreserveTimestamps: Boolean = true,
-    val foldersEncrypt: Boolean = false,
+    val foldersEncrypt: Boolean = true,
     val autoCloudUpload: Boolean = false,
     val autoCloudWifiOnly: Boolean = true,
     val folderBookmarks: List<com.revbackup.core.model.FolderBookmark> = emptyList(),
     // v2.6.0 UX preferences
     val wifiBatchNoticeDismissed: Boolean = false,
     val suppressIncompleteMessagesReminder: Boolean = false,
-    val leftSwipeActions: List<AppSwipeAction> = listOf(AppSwipeAction.BACKUP, AppSwipeAction.LABELS),
-    val rightSwipeActions: List<AppSwipeAction> = listOf(AppSwipeAction.RESTORE, AppSwipeAction.FAVORITE),
+    val leftSwipeActions: List<AppSwipeAction> = listOf(AppSwipeAction.NONE),
+    val rightSwipeActions: List<AppSwipeAction> = listOf(AppSwipeAction.NONE),
     val reduceMotion: Boolean = false,
     val hapticsEnabled: Boolean = true,
     val pinnedQuickActions: Set<String> = emptySet(),
@@ -163,10 +163,10 @@ class AppPreferencesRepository(private val context: Context) {
         val tags = prefs[Keys.APP_TAGS_JSON]?.let(::decodeAppTags) ?: emptyMap()
         val customLabels = prefs[Keys.CUSTOM_APP_LABELS_JSON]?.let(::decodeCustomLabels) ?: emptyList()
         val bookmarks = prefs[Keys.FOLDER_BOOKMARKS_JSON]?.let(::decodeFolderBookmarks) ?: emptyList()
-        val leftSwipes = prefs[Keys.LEFT_SWIPE_ACTIONS]?.let { decodeSwipeActions(it, listOf(AppSwipeAction.BACKUP, AppSwipeAction.LABELS)) }
-            ?: listOf(AppSwipeAction.BACKUP, AppSwipeAction.LABELS)
-        val rightSwipes = prefs[Keys.RIGHT_SWIPE_ACTIONS]?.let { decodeSwipeActions(it, listOf(AppSwipeAction.RESTORE, AppSwipeAction.FAVORITE)) }
-            ?: listOf(AppSwipeAction.RESTORE, AppSwipeAction.FAVORITE)
+        val leftSwipes = prefs[Keys.LEFT_SWIPE_ACTIONS]?.let { decodeSwipeActions(it, listOf(AppSwipeAction.NONE)) }
+            ?: listOf(AppSwipeAction.NONE)
+        val rightSwipes = prefs[Keys.RIGHT_SWIPE_ACTIONS]?.let { decodeSwipeActions(it, listOf(AppSwipeAction.NONE)) }
+            ?: listOf(AppSwipeAction.NONE)
         UiPreferences(
             theme = runCatching { ThemePreference.valueOf(themeName) }.getOrDefault(ThemePreference.DARK),
             themeStyle = runCatching { AppThemeStyle.valueOf(styleName) }.getOrDefault(AppThemeStyle.REVWIND),
@@ -186,15 +186,15 @@ class AppPreferencesRepository(private val context: Context) {
             messagesPortableJson = prefs[Keys.MSG_PORTABLE_JSON] ?: true,
             messagesMaxCount = prefs[Keys.MSG_MAX_COUNT] ?: 0,
             messagesMaxBackups = prefs[Keys.MSG_MAX_BACKUPS] ?: 0,
-            messagesEncrypt = prefs[Keys.MSG_ENCRYPT] ?: false,
+            messagesEncrypt = prefs[Keys.MSG_ENCRYPT] ?: true,
             callLogsMaxCount = prefs[Keys.CALL_MAX_COUNT] ?: 0,
             callLogsMaxBackups = prefs[Keys.CALL_MAX_BACKUPS] ?: 0,
             callLogsIncludeBlocked = prefs[Keys.CALL_INCLUDE_BLOCKED] ?: true,
-            callLogsEncrypt = prefs[Keys.CALL_ENCRYPT] ?: false,
+            callLogsEncrypt = prefs[Keys.CALL_ENCRYPT] ?: true,
             foldersIncludeHidden = prefs[Keys.FOLDER_INCLUDE_HIDDEN] ?: false,
             foldersSkipCache = prefs[Keys.FOLDER_SKIP_CACHE] ?: true,
             foldersPreserveTimestamps = prefs[Keys.FOLDER_PRESERVE_TS] ?: true,
-            foldersEncrypt = prefs[Keys.FOLDER_ENCRYPT] ?: false,
+            foldersEncrypt = prefs[Keys.FOLDER_ENCRYPT] ?: true,
             autoCloudUpload = prefs[Keys.AUTO_CLOUD_UPLOAD] ?: false,
             autoCloudWifiOnly = prefs[Keys.AUTO_CLOUD_WIFI_ONLY] ?: true,
             folderBookmarks = bookmarks,

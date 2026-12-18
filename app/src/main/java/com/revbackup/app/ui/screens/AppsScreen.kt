@@ -1590,7 +1590,9 @@ fun AppsScreen(
 
     if (showBatchRestoreDialog) {
         var passphrase by remember { mutableStateOf("") }
-        var spoofPlayStore by remember { mutableStateOf(engineConfig.spoofInstallerDefault) }
+        var spoofPlayStore by remember(engineConfig.forcePlayStoreInstaller, engineConfig.spoofInstallerDefault) {
+            mutableStateOf(engineConfig.forcePlayStoreInstaller || engineConfig.spoofInstallerDefault)
+        }
         var dataOnly by remember { mutableStateOf(false) }
         var includeNetpolicy by remember { mutableStateOf(false) }
         var includeSsaid by remember { mutableStateOf(false) }
@@ -1832,11 +1834,8 @@ internal fun BatchBackupOptionsSheet(
             BackupMode.entries.firstOrNull { it.apiKey == engineConfig.defaultBackupMode } ?: BackupMode.FULL
         )
     }
-    var selectedCodec by remember {
-        mutableStateOf(
-            if (!isRooted) CompressionCodec.GZIP
-            else CompressionCodec.entries.firstOrNull { it.apiKey == engineConfig.compression } ?: CompressionCodec.ZSTD
-        )
+    var selectedCodec by remember(engineConfig.compression) {
+        mutableStateOf(CompressionCodec.fromApiKey(engineConfig.compression))
     }
     var selectedItems by remember {
         mutableStateOf(
@@ -1855,7 +1854,7 @@ internal fun BatchBackupOptionsSheet(
     var destId by remember { mutableStateOf(if (!RevFeatureFlags.isCloudEnabled) "local" else initialDestId.ifBlank { destinations.firstOrNull()?.id ?: "local" }) }
     var showAdvanced by remember { mutableStateOf(false) }
 
-    val availableCodecs = if (isRooted) CompressionCodec.entries else listOf(CompressionCodec.GZIP, CompressionCodec.NONE)
+    val availableCodecs = CompressionCodec.selectableLevels
 
     var showHelp by remember { mutableStateOf(false) }
     val cs = MaterialTheme.colorScheme
@@ -2125,21 +2124,27 @@ internal fun BatchBackupOptionsSheet(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         val isEncrypting = encryptData || encryptApk
+                        val isStandardStrategy = !engineConfig.encryptionPasswordStrategy.equals("advanced", ignoreCase = true)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Lock with password", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                Text("Protects backups with AES-256", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                                Text("Encrypt backup data", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                Text(
+                                    if (isStandardStrategy) "Protected automatically with Standard portable AES-256"
+                                    else "Protected with Advanced user password (AES-256)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant
+                                )
                             }
                             RevBackupSwitch(
                                 checked = isEncrypting,
                                 onCheckedChange = { enable ->
                                     if (isRooted) {
                                         encryptData = enable
-                                        encryptApk = enable
+                                        encryptApk = false
                                     } else {
                                         encryptApk = enable
                                         encryptData = false
@@ -2148,12 +2153,16 @@ internal fun BatchBackupOptionsSheet(
                             )
                         }
 
-                        if (isEncrypting) {
+                        if (isEncrypting && (!isStandardStrategy || showAdvanced)) {
                             SecretTextField(
                                 value = passphrase,
                                 onValueChange = { passphrase = it },
-                                label = "Backup Password",
-                                supportingText = "Leave blank only if a global/app password is saved"
+                                label = "Custom Backup Password (Optional)",
+                                supportingText = if (isStandardStrategy) {
+                                    "Leave blank to use Standard portable encryption"
+                                } else {
+                                    "Leave blank to use your saved user password"
+                                }
                             )
                         }
 
@@ -2176,22 +2185,22 @@ internal fun BatchBackupOptionsSheet(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable {
-                                            val idx = availableCodecs.indexOf(selectedCodec)
+                                            val idx = availableCodecs.indexOf(selectedCodec).coerceAtLeast(0)
                                             selectedCodec = availableCodecs[(idx + 1) % availableCodecs.size]
                                         },
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column {
-                                        Text("Compression", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
-                                        Text("Tap to switch speed vs size", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                                        Text("Compression level", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                                        Text("Tap to switch Fastest vs No compression", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
                                     }
                                     Surface(
                                         shape = CircleShape,
                                         color = cs.surfaceContainerHigh
                                     ) {
                                         Text(
-                                            text = selectedCodec.label,
+                                            text = selectedCodec.summaryLabel,
                                             style = MaterialTheme.typography.labelSmall,
                                             color = cs.primary,
                                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)

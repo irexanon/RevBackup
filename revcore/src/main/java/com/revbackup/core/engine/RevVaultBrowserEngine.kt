@@ -152,6 +152,7 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
         includeHidden: Boolean = false,
         skipCache: Boolean = true,
         preserveTimestamps: Boolean = true,
+        compression: String = "zstd:1",
         onProgress: (Int, String, String) -> Unit
     ): Result<PathBackupRecord> = withContext(Dispatchers.IO) {
         runCatching {
@@ -209,7 +210,9 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
             }
 
             val startMs = System.currentTimeMillis()
+            val noComp = CompressionCodec.fromApiKey(compression) == CompressionCodec.NONE
             ZipOutputStream(BufferedOutputStream(FileOutputStream(zipFile))).use { zos ->
+                zos.setLevel(if (noComp) java.util.zip.Deflater.NO_COMPRESSION else java.util.zip.Deflater.BEST_SPEED)
                 if (files.isEmpty()) {
                     // Match Swift Backup: empty folders back up cleanly as a valid Base backup.
                     val dirEntry = ZipEntry("${src.name.trimEnd('/')}/").apply {
@@ -259,7 +262,7 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
                     createdAt = created,
                     createdAtMs = nowMs,
                     mode = "base",
-                    compression = "zip-deflate",
+                    compression = if (noComp) "none" else "zip-deflate",
                     encrypted = encrypted,
                     sizeBytes = finalFile.length(),
                     parts = listOf(

@@ -460,6 +460,10 @@ class RevAppBackupEngine(
                                 BufferedOutputStream(rawFos, 256 * 1024)
                             }
                             ZipOutputStream(baseOut).use { zos ->
+                                zos.setLevel(
+                                    if (request.compression == CompressionCodec.NONE) Deflater.NO_COMPRESSION
+                                    else Deflater.BEST_SPEED
+                                )
                                 srcDir.walkTopDown().filter { it.isFile && it.canRead() }.forEach { file ->
                                     val rel = file.relativeTo(srcDir).path.replace('\\', '/')
                                     if (excludeCache && (rel == "cache" || rel.startsWith("cache/") || rel == "code_cache" || rel.startsWith("code_cache/"))) {

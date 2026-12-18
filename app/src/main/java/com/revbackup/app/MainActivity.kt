@@ -1110,28 +1110,33 @@ private fun RevBackupAppShell(
                             onBack = { popSub() }
                         )
                         ActiveSubScreen.SETTINGS_MESSAGES -> MessagesBackupSettingsScreen(
-                            includeMms = uiPrefs.messagesIncludeMms,
-                            includeRcs = uiPrefs.messagesIncludeRcs,
-                            portableJson = uiPrefs.messagesPortableJson,
-                            maxCount = uiPrefs.messagesMaxBackups,
-                            encrypt = uiPrefs.messagesEncrypt,
+                            includeMms = automateState.config.messagesIncludeMms,
+                            includeRcs = automateState.config.messagesIncludeRcs,
+                            portableJson = automateState.config.messagesPortableJson,
+                            maxCount = automateState.config.messagesMaxBackups,
+                            encrypt = true,
                             isRooted = overview.isRooted,
+                            encryptionStrategy = automateState.config.encryptionPasswordStrategy,
+                            onOpenEncryption = { navigate(ActiveSubScreen.SETTINGS_ENCRYPTION) },
                             onSave = vm::updateMessagesBackupSettings,
                             onBack = { popSub() }
                         )
                         ActiveSubScreen.SETTINGS_CALL_LOGS -> CallLogsBackupSettingsScreen(
-                            maxCount = uiPrefs.callLogsMaxBackups,
-                            includeBlocked = uiPrefs.callLogsIncludeBlocked,
-                            encrypt = uiPrefs.callLogsEncrypt,
+                            maxCount = automateState.config.callLogsMaxBackups,
+                            includeBlocked = automateState.config.callLogsIncludeBlocked,
+                            encrypt = true,
+                            encryptionStrategy = automateState.config.encryptionPasswordStrategy,
+                            onOpenEncryption = { navigate(ActiveSubScreen.SETTINGS_ENCRYPTION) },
                             onSave = vm::updateCallLogsBackupSettings,
                             onBack = { popSub() }
                         )
                         ActiveSubScreen.SETTINGS_FOLDERS -> FolderBackupSettingsScreen(
                             config = automateState.config,
-                            includeHidden = uiPrefs.foldersIncludeHidden,
-                            skipCache = uiPrefs.foldersSkipCache,
-                            preserveTimestamps = uiPrefs.foldersPreserveTimestamps,
-                            encrypt = uiPrefs.foldersEncrypt,
+                            includeHidden = automateState.config.foldersIncludeHidden,
+                            skipCache = automateState.config.foldersSkipCache,
+                            preserveTimestamps = automateState.config.foldersPreserveTimestamps,
+                            encrypt = true,
+                            onOpenEncryption = { navigate(ActiveSubScreen.SETTINGS_ENCRYPTION) },
                             onUpdateConfig = vm::updateEngineConfig,
                             onSave = vm::updateFolderBackupSettings,
                             onBack = { popSub() }

@@ -338,8 +338,8 @@ fun FullWidthBottomNavBar(
                         Text(
                             text = tab.label,
                             style = MaterialTheme.typography.labelMedium.copy(
-                                fontSize = 12.5.sp,
-                                lineHeight = 15.sp,
+                                fontSize = 13.sp,
+                                lineHeight = 16.sp,
                                 letterSpacing = 0.05.sp,
                                 fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
                                 platformStyle = PlatformTextStyle(includeFontPadding = false)
@@ -524,7 +524,7 @@ fun GroupedListRow(
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
@@ -532,9 +532,9 @@ fun GroupedListRow(
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -605,7 +605,7 @@ fun SubScreenTopBar(
             Column {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                    style = MaterialTheme.typography.titleLarge,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

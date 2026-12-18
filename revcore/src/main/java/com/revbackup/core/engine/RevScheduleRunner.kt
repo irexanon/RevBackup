@@ -327,7 +327,7 @@ internal class RevScheduleRunner(
                     val opid = if (path.startsWith("content://")) {
                         specialCoordinator.startSafPathBackup(Uri.parse(path), "", job.destId)
                     } else {
-                        specialCoordinator.startPathBackup(path, cfg.compression, "", job.destId)
+                        specialCoordinator.startPathBackup(path, cfg.folderCompression, "", job.destId)
                     }
                     observeManualScheduleOp(job, opid, "Scheduled folder backup ($path)") {
                         if (!path.startsWith("content://") && job.keepCount > 0) {
@@ -372,12 +372,7 @@ internal class RevScheduleRunner(
             } else {
                 BackupMode.FULL
             }
-            val codec = if (backend != null) {
-                CompressionCodec.entries.firstOrNull { it.apiKey.equals(cfg.compression, ignoreCase = true) } ?: CompressionCodec.ZSTD
-            } else {
-                CompressionCodec.GZIP
-            }
-            val hasGlobalPass = store.readGlobalPassphrase().isNotBlank()
+            val codec = CompressionCodec.fromApiKey(cfg.compression)
             val opid = backupCoordinator.startBatchBackup(
                 apps = targets,
                 template = BackupRequest(
@@ -386,7 +381,7 @@ internal class RevScheduleRunner(
                     compression = codec,
                     items = items,
                     destId = job.destId,
-                    encryptData = hasGlobalPass,
+                    encryptData = cfg.encryptDataDefault,
                     verify = cfg.verifyByDefault,
                     manual = false,
                     multipleBackupStrategy = cfg.multipleBackupStrategy,
@@ -651,9 +646,10 @@ internal class RevScheduleRunner(
     }
 
     private suspend fun executeScheduledJobSync(job: ScheduleJob): ScheduledJobOutcome {
+        val cfg = store.readConfig()
         val prefs = env.readHostPrefs()
         if (job.action.equals("restore", ignoreCase = true)) {
-            return executeScheduledRestoreSync(job, prefs.appTags, store.readConfig().favoritePackages)
+            return executeScheduledRestoreSync(job, prefs.appTags, cfg.favoritePackages)
         }
         val uploadTarget = cloudCoordinator.resolveUploadDestination(job.destId, autoCloudUpload = false, autoCloudWifiOnly = true)
 
@@ -662,16 +658,15 @@ internal class RevScheduleRunner(
                 val rawCats = job.items.ifEmpty { job.specialCategories }
                     .ifEmpty { listOf("messages", "contacts", "call_logs", "calendar", "wallpaper") }
                 val cats = RevPhoneDataEngine.normalizeCategories(rawCats)
-                val wantsEnc = (cats.contains("messages") && prefs.messagesEncrypt) || (cats.contains("call_logs") && prefs.callLogsEncrypt)
-                val pass = if (wantsEnc) store.readGlobalPassphrase() else ""
+                val pass = store.readGlobalPassphrase()
                 val res = phoneDataEngine.backupSpecialLocal(
                     categories = cats,
                     passphrase = pass,
-                    includeMms = prefs.messagesIncludeMms,
-                    messagesMaxCount = prefs.messagesMaxCount,
-                    portableJson = prefs.messagesPortableJson,
-                    callLogsMaxCount = prefs.callLogsMaxCount,
-                    callLogsIncludeBlocked = prefs.callLogsIncludeBlocked,
+                    includeMms = cfg.messagesIncludeMms,
+                    messagesMaxCount = cfg.messagesMaxCount,
+                    portableJson = cfg.messagesPortableJson,
+                    callLogsMaxCount = cfg.callLogsMaxCount,
+                    callLogsIncludeBlocked = cfg.callLogsIncludeBlocked,
                     systemManager = systemManager,
                     isRooted = isRooted,
                     onProgress = { _, _, _ -> }
@@ -686,7 +681,7 @@ internal class RevScheduleRunner(
                             "Scheduled messages backup incomplete",
                             "Grant SMS permission in RevBackup so scheduled jobs can back up messages."
                         )
-                    } else if (prefs.messagesIncludeRcs && !isRooted) {
+                    } else if (cfg.messagesIncludeRcs && !isRooted) {
                         env.foregroundBridge.onIncompleteMessagesReminder(
                             "SMS backed up (encrypted RCS skipped)",
                             "Standard SMS/MMS backed up. Open RevBackup to grant restricted messages access or use Root."
@@ -861,14 +856,22 @@ internal class RevScheduleRunner(
                     val msg = "No folder path configured on '${job.name}'"
                     return ScheduledJobOutcome(OperationRunStatus.FAILED, 0, 1, msg, msg)
                 }
-                val pass = if (prefs.foldersEncrypt) store.readGlobalPassphrase() else ""
+                val pass = store.readGlobalPassphrase()
                 val res = if (path.startsWith("content://")) {
-                    phoneDataEngine.backupSafFolderTree(Uri.parse(path), pass, prefs.foldersIncludeHidden, prefs.foldersSkipCache)
+                    phoneDataEngine.backupSafFolderTree(
+                        treeUri = Uri.parse(path),
+                        passphrase = pass,
+                        includeHidden = cfg.foldersIncludeHidden,
+                        skipCache = cfg.foldersSkipCache,
+                        preserveTimestamps = cfg.foldersPreserveTimestamps,
+                        compression = cfg.folderCompression
+                    )
                 } else {
                     browser.backupPath(
                         sourcePath = path, passphrase = pass,
-                        includeHidden = prefs.foldersIncludeHidden, skipCache = prefs.foldersSkipCache,
-                        preserveTimestamps = prefs.foldersPreserveTimestamps
+                        includeHidden = cfg.foldersIncludeHidden, skipCache = cfg.foldersSkipCache,
+                        preserveTimestamps = cfg.foldersPreserveTimestamps,
+                        compression = cfg.folderCompression
                     ) { _, _, _ -> }
                 }
                 return res.fold(
@@ -908,7 +911,6 @@ internal class RevScheduleRunner(
             }
         }
 
-        val cfg = store.readConfig()
         val apps = loadAppsForSchedule(job.usersSpec)
         val targets = selectTargetApps(apps, job, prefs.appTags, cfg.favoritePackages)
         if (targets.isEmpty()) {
@@ -921,12 +923,7 @@ internal class RevScheduleRunner(
         } else {
             BackupMode.FULL
         }
-        val codec = if (backend != null) {
-            CompressionCodec.entries.firstOrNull { it.apiKey.equals(cfg.compression, ignoreCase = true) } ?: CompressionCodec.ZSTD
-        } else {
-            CompressionCodec.GZIP
-        }
-        val hasGlobalPass = store.readGlobalPassphrase().isNotBlank()
+        val codec = CompressionCodec.fromApiKey(cfg.compression)
         val opid = backupCoordinator.startBatchBackup(
             apps = targets,
             template = BackupRequest(
@@ -935,7 +932,7 @@ internal class RevScheduleRunner(
                 compression = codec,
                 items = items,
                 destId = job.destId,
-                encryptData = hasGlobalPass,
+                encryptData = cfg.encryptDataDefault,
                 verify = cfg.verifyByDefault,
                 manual = false,
                 multipleBackupStrategy = cfg.multipleBackupStrategy,
@@ -1003,20 +1000,15 @@ internal class RevScheduleRunner(
             val (apps, _) = loadAppsProvider(0)
             val targetApps = apps.filter { it.packageName in changedPkgs && it.isInstalled }
             val (privilege, backend) = PrivilegeManager.resolveProviderAndBackend(env.appContext)
-            val codec = if (backend != null) {
-                CompressionCodec.entries.firstOrNull { it.apiKey.equals(cfg.compression, ignoreCase = true) } ?: CompressionCodec.ZSTD
-            } else {
-                CompressionCodec.GZIP
-            }
+            val codec = CompressionCodec.fromApiKey(cfg.compression)
             for (app in targetApps) {
                 val configuredKeys = cfg.appItems[app.packageName].orEmpty()
                 val items = resolveItems(configuredKeys, isRooted)
-                val hasPass = store.resolvePassphrase(app.packageName).isNotBlank()
                 val req = BackupRequest(
                     packageName = app.packageName,
                     compression = codec,
                     items = items,
-                    encryptData = hasPass,
+                    encryptData = cfg.encryptDataDefault,
                     verify = cfg.verifyByDefault,
                     manual = false,
                     multipleBackupStrategy = cfg.multipleBackupStrategy,
@@ -1114,8 +1106,7 @@ internal class RevScheduleRunner(
                     if (config.includeSsaid) add(BackupItemType.SSAID)
                 }
             val mode = BackupMode.entries.firstOrNull { it.apiKey.equals(config.mode, ignoreCase = true) } ?: BackupMode.FULL
-            val codec = CompressionCodec.entries.firstOrNull { it.apiKey.equals(config.compression, ignoreCase = true) }
-                ?: CompressionCodec.ZSTD
+            val codec = CompressionCodec.fromApiKey(config.compression)
             return BackupRequest(
                 packageName = "",
                 mode = mode,

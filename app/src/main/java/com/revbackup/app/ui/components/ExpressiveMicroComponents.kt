@@ -299,9 +299,9 @@ fun Modifier.pressScale(source: MutableInteractionSource): Modifier =
 fun ConnectedGroupItem(
     title: String,
     subtitle: String? = null,
-    icon: ImageVector,
-    iconBg: Color,
-    iconTint: Color,
+    icon: ImageVector? = null,
+    iconBg: Color = Color.Transparent,
+    iconTint: Color = MaterialTheme.colorScheme.primary,
     position: ConnectedGroupPosition,
     modifier: Modifier = Modifier,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
@@ -320,7 +320,6 @@ fun ConnectedGroupItem(
     val haptics = rememberRevHaptics()
     val switchChecked = toggleChecked
     val switchCallback = onToggleChange
-    val isSwitchRow = switchChecked != null && switchCallback != null
 
     val rowContent: @Composable () -> Unit = {
         Row(
@@ -328,23 +327,25 @@ fun ConnectedGroupItem(
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = 60.dp)
                 .alpha(if (enabled) 1f else 0.52f)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 13.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(iconBg),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = iconTint,
-                    modifier = Modifier.size(20.dp)
-                )
+            if (icon != null) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(iconBg),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
             Column(
                 modifier = Modifier.weight(1f),
@@ -352,7 +353,7 @@ fun ConnectedGroupItem(
             ) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                    style = MaterialTheme.typography.titleMedium,
                     color = titleColor,
                     maxLines = titleMaxLines,
                     overflow = TextOverflow.Ellipsis
@@ -360,7 +361,7 @@ fun ConnectedGroupItem(
                 if (!subtitle.isNullOrBlank()) {
                     Text(
                         text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = subtitleColor,
                         maxLines = subtitleMaxLines,
                         overflow = TextOverflow.Ellipsis

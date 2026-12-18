@@ -144,11 +144,11 @@ fun SettingsScreen(
         ThemePreference.LIGHT -> "Light"
     }
     val encryptionSummary = when {
-        !config.encryptDataDefault && !config.encryptApkDefault -> "Encryption off"
-        config.encryptionPasswordStrategy.equals("standard", ignoreCase = true) ->
-            "Standard · Device-managed Argon2id + AES-256-GCM"
-        globalPassSet -> "Advanced · Password saved"
-        else -> "Advanced · Set password"
+        config.encryptionPasswordStrategy.equals("advanced", ignoreCase = true) && globalPassSet ->
+            "Advanced · Active user password set"
+        config.encryptionPasswordStrategy.equals("advanced", ignoreCase = true) ->
+            "Advanced · Set user password"
+        else -> "Standard · Portable AES-256-GCM"
     }
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
@@ -178,7 +178,7 @@ fun SettingsScreen(
                 }
                 Text(
                     text = "Settings",
-                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onSurface
                 )
             }
@@ -333,9 +333,12 @@ fun SettingsScreen(
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 SettingsGroupHeader("Backup content")
 
+                val appCompressionSummary = CompressionCodec.fromApiKey(config.compression).summaryLabel
+                val folderCompressionSummary = CompressionCodec.fromApiKey(config.folderCompression).summaryLabel
+
                 ConnectedGroupItem(
                     title = "App backups",
-                    subtitle = "${config.multipleBackupStrategy.label} · ${config.compression.uppercase()} · Labels, swipe & rules",
+                    subtitle = "${config.multipleBackupStrategy.label} · $appCompressionSummary · Encrypted",
                     icon = Icons.Rounded.Apps,
                     iconBg = MaterialTheme.colorScheme.primaryContainer,
                     iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -344,22 +347,22 @@ fun SettingsScreen(
                     modifier = Modifier.testTag("settings_app_backups")
                 )
                 val msgSummary = buildString {
-                    append(if (uiPreferences.messagesIncludeMms) "SMS + MMS" else "SMS only")
-                    if (uiPreferences.messagesIncludeRcs) append(" + RCS")
+                    append(if (config.messagesIncludeMms) "SMS + MMS" else "SMS only")
+                    if (config.messagesIncludeRcs) append(" + RCS")
                     append(" · ")
-                    append(if (uiPreferences.messagesMaxBackups <= 0) "No limit" else "Keep ${uiPreferences.messagesMaxBackups}")
-                    if (uiPreferences.messagesEncrypt) append(" · Encrypted")
+                    append(if (config.messagesMaxBackups <= 0) "No limit" else "Keep ${config.messagesMaxBackups}")
+                    append(" · Encrypted")
                 }
                 val callSummary = buildString {
-                    append(if (uiPreferences.callLogsMaxBackups <= 0) "No limit" else "Keep ${uiPreferences.callLogsMaxBackups}")
-                    if (uiPreferences.callLogsIncludeBlocked) append(" · Incl. blocked")
-                    if (uiPreferences.callLogsEncrypt) append(" · Encrypted")
+                    append(if (config.callLogsMaxBackups <= 0) "No limit" else "Keep ${config.callLogsMaxBackups}")
+                    if (config.callLogsIncludeBlocked) append(" · Incl. blocked")
+                    append(" · Encrypted")
                 }
                 val folderSummary = buildString {
-                    append(config.compression.uppercase())
-                    append(if (uiPreferences.foldersSkipCache) " · Skip cache" else " · Full tree")
-                    if (uiPreferences.foldersIncludeHidden) append(" · Hidden files")
-                    if (uiPreferences.foldersEncrypt) append(" · Encrypted")
+                    append(folderCompressionSummary)
+                    append(if (config.foldersSkipCache) " · Skip cache" else " · Full tree")
+                    if (config.foldersIncludeHidden) append(" · Hidden files")
+                    append(" · Encrypted")
                 }
 
                 ConnectedGroupItem(
@@ -417,7 +420,7 @@ fun SettingsScreen(
                     modifier = Modifier.testTag("settings_storage_location")
                 )
                 ConnectedGroupItem(
-                    title = "Encryption & password",
+                    title = "Encryption password strategy",
                     subtitle = encryptionSummary,
                     icon = Icons.Rounded.Lock,
                     iconBg = vault.warningContainer,
@@ -876,11 +879,7 @@ fun SettingsScreen(
 private fun SettingsGroupHeader(title: String) {
     Text(
         text = title,
-        style = MaterialTheme.typography.labelMedium.copy(
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            letterSpacing = 0.35.sp
-        ),
+        style = MaterialTheme.typography.titleSmall,
         color = MaterialTheme.colorScheme.primary,
         modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
     )

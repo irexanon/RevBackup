@@ -711,7 +711,6 @@ fun RevBackupTheme(
 
     val extendedColors = extendedColorsFor(themeStyle, useDark, useDark && amoledBlack)
     val motionBudget = if (reduceMotion) MotionBudget.Paused else MotionBudget.Full
-    val useSwiftTypo = themeStyle.usesSwiftDesign && !dynamicColor
 
     CompositionLocalProvider(
         LocalVaultColors provides extendedColors,
@@ -722,7 +721,7 @@ fun RevBackupTheme(
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = if (useSwiftTypo) SwiftTypography else Typography,
+            typography = SwiftTypography,
             shapes = RevShapes,
             content = content
         )

@@ -259,7 +259,7 @@ class RevVaultStore(val env: EngineEnvironment) {
                                 compression = po.optString("compression", "zstd:1").let { if (it == "zstd:10") "zstd:1" else it },
                                 items = pItems.ifEmpty { listOf("apk", "data", "permissions") },
                                 keepCount = po.optInt("keep_count", 5),
-                                encryptData = po.optBoolean("encrypt_data", false),
+                                encryptData = po.optBoolean("encrypt_data", true),
                                 includeGlobs = pInc,
                                 excludeGlobs = pExc,
                                 maxSizeMb = po.optInt("max_size_mb", 0),
@@ -291,12 +291,12 @@ class RevVaultStore(val env: EngineEnvironment) {
                                 labelName = co.optString("label_name"),
                                 items = cItems.ifEmpty { listOf("apk", "data", "permissions") },
                                 mode = co.optString("mode", "full"),
-                                compression = co.optString("compression", "zstd:1"),
-                                multipleBackupStrategy = MultipleBackupStrategy.fromWire(co.optString("multiple_backup_strategy", "dated")),
+                                compression = CompressionCodec.normalizeKey(co.optString("compression", "zstd:1")),
+                                multipleBackupStrategy = MultipleBackupStrategy.fromWire(co.optString("multiple_backup_strategy", "single")),
                                 maxBackups = co.optInt("max_backups", 5),
                                 maxAgeDays = co.optInt("max_age_days", 30),
                                 backupCache = co.optBoolean("backup_cache", false),
-                                encryptData = co.optBoolean("encrypt_data", false),
+                                encryptData = co.optBoolean("encrypt_data", true),
                                 includeRuntimePerms = co.optBoolean("include_runtime_perms", true),
                                 includeSpecialData = co.optBoolean("include_special_data", true),
                                 includeSsaid = co.optBoolean("include_ssaid", false),
@@ -314,13 +314,14 @@ class RevVaultStore(val env: EngineEnvironment) {
                 }
             }
             AppEngineConfig(
-                compression = o.optString("compression", "zstd:1").let { if (it == "zstd:10") "zstd:1" else it },
+                compression = CompressionCodec.normalizeKey(o.optString("compression", "zstd:1")),
+                folderCompression = CompressionCodec.normalizeKey(o.optString("folder_compression", "zstd:1")),
                 defaultBackupMode = o.optString("default_backup_mode", "full"),
                 networkPolicy = o.optString("network_policy", "any"),
                 batchAppTimeoutSec = o.optInt("batch_app_timeout", 1800),
                 thermalThrottle = o.optBoolean("thermal_throttle", true),
                 spacePreflight = o.optBoolean("space_preflight", true),
-                spoofInstallerDefault = o.optBoolean("spoof_installer", true),
+                spoofInstallerDefault = o.optBoolean("spoof_installer", false),
                 spoofInstallerPkg = o.optString("spoof_installer_pkg", "com.android.vending"),
                 autoBackupOnInstall = o.optBoolean("auto_backup_on_install", false),
                 autoBackupKeep = o.optInt("auto_backup_keep", 5),
@@ -328,7 +329,7 @@ class RevVaultStore(val env: EngineEnvironment) {
                 verifyByDefault = o.optBoolean("verify_default", true),
                 includeCache = o.optBoolean("include_cache", false),
                 localCopy = o.optBoolean("local_copy", false),
-                encryptDataDefault = o.optBoolean("encrypt_data", false),
+                encryptDataDefault = o.optBoolean("encrypt_data", true),
                 encryptApkDefault = o.optBoolean("encrypt_apk", false),
                 relaunchApps = o.optBoolean("relaunch_apps", false),
                 includeSsaidDefault = o.optBoolean("include_ssaid_default", false),
@@ -343,17 +344,31 @@ class RevVaultStore(val env: EngineEnvironment) {
                 appMaxSizeMb = maxSizeMap,
                 backupProfiles = profilesList,
                 backupsDir = o.optString("backups_dir", backupsRoot.absolutePath),
-                multipleBackupStrategy = MultipleBackupStrategy.fromWire(o.optString("multiple_backup_strategy", "dated")),
+                multipleBackupStrategy = MultipleBackupStrategy.fromWire(o.optString("multiple_backup_strategy", "single")),
                 maxBackupAgeDays = o.optInt("max_backup_age_days", 30),
                 allowBatchApkDowngrades = o.optBoolean("allow_batch_apk_downgrades", false),
                 inPlaceApkDowngrades = o.optBoolean("in_place_apk_downgrades", false),
-                forcePlayStoreInstaller = o.optBoolean("force_play_store_installer", true),
+                forcePlayStoreInstaller = o.optBoolean("force_play_store_installer", false),
                 includeMagiskDenyList = o.optBoolean("include_magisk_denylist", false),
                 perPartSizeLimits = perPartLimits,
                 appLabelConfigs = labelConfigsList,
                 runtimePermissionsRestoreMode = o.optString("runtime_permissions_restore_mode", "backed_up"),
                 restoreSpecialDataDefault = o.optBoolean("restore_special_data_default", true),
                 encryptionPasswordStrategy = o.optString("encryption_password_strategy", "standard"),
+                showSystemApps = o.optBoolean("show_system_apps", false),
+                messagesIncludeMms = o.optBoolean("messages_include_mms", true),
+                messagesIncludeRcs = o.optBoolean("messages_include_rcs", true),
+                messagesPortableJson = o.optBoolean("messages_portable_json", true),
+                messagesMaxCount = o.optInt("messages_max_count", 0),
+                messagesMaxBackups = o.optInt("messages_max_backups", 0),
+                callLogsMaxCount = o.optInt("call_logs_max_count", 0),
+                callLogsMaxBackups = o.optInt("call_logs_max_backups", 0),
+                callLogsIncludeBlocked = o.optBoolean("call_logs_include_blocked", true),
+                foldersIncludeHidden = o.optBoolean("folders_include_hidden", false),
+                foldersSkipCache = o.optBoolean("folders_skip_cache", true),
+                foldersPreserveTimestamps = o.optBoolean("folders_preserve_timestamps", true),
+                autoCloudUpload = o.optBoolean("auto_cloud_upload", false),
+                autoCloudWifiOnly = o.optBoolean("auto_cloud_wifi_only", true),
                 testPdras = o.optBoolean("test_pdras", false),
                 extraLogging = o.optBoolean("extra_logging", false),
                 skipSpaceChecks = o.optBoolean("skip_space_checks", false),
@@ -367,7 +382,8 @@ class RevVaultStore(val env: EngineEnvironment) {
             cfg.appItems.forEach { (pkg, items) -> put(pkg, JSONArray(items)) }
         }
         val obj = JSONObject().apply {
-            put("compression", cfg.compression)
+            put("compression", CompressionCodec.normalizeKey(cfg.compression))
+            put("folder_compression", CompressionCodec.normalizeKey(cfg.folderCompression))
             put("default_backup_mode", cfg.defaultBackupMode)
             put("network_policy", cfg.networkPolicy)
             put("batch_app_timeout", cfg.batchAppTimeoutSec)
@@ -406,7 +422,7 @@ class RevVaultStore(val env: EngineEnvironment) {
                         put("id", p.id)
                         put("name", p.name)
                         put("mode", p.mode)
-                        put("compression", p.compression)
+                        put("compression", CompressionCodec.normalizeKey(p.compression))
                         put("items", JSONArray(p.items))
                         put("keep_count", p.keepCount)
                         put("encrypt_data", p.encryptData)
@@ -427,6 +443,20 @@ class RevVaultStore(val env: EngineEnvironment) {
             put("runtime_permissions_restore_mode", cfg.runtimePermissionsRestoreMode)
             put("restore_special_data_default", cfg.restoreSpecialDataDefault)
             put("encryption_password_strategy", cfg.encryptionPasswordStrategy)
+            put("show_system_apps", cfg.showSystemApps)
+            put("messages_include_mms", cfg.messagesIncludeMms)
+            put("messages_include_rcs", cfg.messagesIncludeRcs)
+            put("messages_portable_json", cfg.messagesPortableJson)
+            put("messages_max_count", cfg.messagesMaxCount)
+            put("messages_max_backups", cfg.messagesMaxBackups)
+            put("call_logs_max_count", cfg.callLogsMaxCount)
+            put("call_logs_max_backups", cfg.callLogsMaxBackups)
+            put("call_logs_include_blocked", cfg.callLogsIncludeBlocked)
+            put("folders_include_hidden", cfg.foldersIncludeHidden)
+            put("folders_skip_cache", cfg.foldersSkipCache)
+            put("folders_preserve_timestamps", cfg.foldersPreserveTimestamps)
+            put("auto_cloud_upload", cfg.autoCloudUpload)
+            put("auto_cloud_wifi_only", cfg.autoCloudWifiOnly)
             put("test_pdras", cfg.testPdras)
             put("extra_logging", cfg.extraLogging)
             put("skip_space_checks", cfg.skipSpaceChecks)
@@ -722,6 +752,7 @@ class RevVaultStore(val env: EngineEnvironment) {
         val globalFile = File(localCredsDir, "pass.global")
         val globalKey = readSecretSlot(globalFile).trim()
         val extras = buildList {
+            add(STANDARD_PORTABLE_VAULT_KEY)
             if (globalKey.isNotBlank()) add(globalKey)
             if (devKey.isNotBlank()) add(devKey)
             addAll(legacyKeys)
@@ -732,6 +763,11 @@ class RevVaultStore(val env: EngineEnvironment) {
             activePassphrase = resolvePassphrase(packageName),
             oldPasswords = extras
         )
+    }
+
+    fun hasActiveUserPassword(): Boolean = synchronized(stateLock) {
+        val globalFile = File(localCredsDir, "pass.global")
+        globalFile.exists() && readSecretSlot(globalFile).trim().isNotBlank()
     }
 
     fun resolvePassphrase(packageName: String): String = synchronized(stateLock) {
@@ -746,9 +782,9 @@ class RevVaultStore(val env: EngineEnvironment) {
         val globalPass = readSecretSlot(globalFile).trim()
         val strategy = readEncryptionStrategySync()
         if (strategy.equals("advanced", ignoreCase = true)) {
-            return@synchronized globalPass
+            return@synchronized globalPass.ifBlank { STANDARD_PORTABLE_VAULT_KEY }
         }
-        globalPass.ifBlank { getOrCreateDeviceManagedKey() }
+        STANDARD_PORTABLE_VAULT_KEY
     }
 
     fun readGlobalPassphrase(): String = resolvePassphrase("")
@@ -1247,6 +1283,12 @@ class RevVaultStore(val env: EngineEnvironment) {
 
     companion object {
         const val VAULT_DEVICE_KEY_FILE = ".rev_device_key"
+        /**
+         * Portable Standard encryption vault key modeled after Swift Backup's Standard strategy:
+         * encrypts every local archive with AES-256-GCM at rest while surviving factory resets
+         * and copy-to-new-phone restores without losing device-only Keystore files.
+         */
+        const val STANDARD_PORTABLE_VAULT_KEY = "revbackup-standard-v1-portable-aes256gcm"
         fun formatBytes(bytes: Long): String = RevFormatters.formatBytes(bytes)
     }
 }

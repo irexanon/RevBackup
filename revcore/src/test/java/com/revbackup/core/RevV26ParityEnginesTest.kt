@@ -1,15 +1,22 @@
 package com.revbackup.core
 
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.revbackup.core.api.EngineEnvironment
 import com.revbackup.core.archive.RevTarWire
 import com.revbackup.core.crypto.RevPasswordKeyring
 import com.revbackup.core.crypto.RevVaultCrypto
 import com.revbackup.core.engine.DataSyncFgsRuntimeLedger
+import com.revbackup.core.engine.RevVaultStore
 import com.revbackup.core.engine.TaskErrorPersistence
+import com.revbackup.core.model.AppEngineConfig
 import com.revbackup.core.model.AppEntry
 import com.revbackup.core.model.BackupRecord
+import com.revbackup.core.model.CompressionCodec
 import com.revbackup.core.model.MultipleBackupStrategy
 import com.revbackup.core.model.PersistedTaskError
 import com.revbackup.core.store.RevMultipleBackupEngine
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -292,5 +299,100 @@ class RevV26ParityEnginesTest {
         store.clearAll()
         assertTrue(store.readAll().isEmpty())
         assertFalse(File(stateDir, TaskErrorPersistence.FILE_NAME).exists())
+    }
+
+    @Test
+    fun swiftCentralizedDefaults_andSeparateAppVsFolderCompressionPersistCleanly() = runBlocking {
+        val defaults = AppEngineConfig()
+        assertEquals(MultipleBackupStrategy.SINGLE, defaults.multipleBackupStrategy)
+        assertFalse(defaults.forcePlayStoreInstaller)
+        assertFalse(defaults.spoofInstallerDefault)
+        assertTrue(defaults.encryptDataDefault)
+        assertEquals("standard", defaults.encryptionPasswordStrategy)
+        assertEquals("zstd:1", defaults.compression)
+        assertEquals("zstd:1", defaults.folderCompression)
+        assertEquals(listOf(CompressionCodec.NONE, CompressionCodec.ZSTD_FAST), CompressionCodec.selectableLevels)
+
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val store = RevVaultStore(
+            EngineEnvironment(
+                appContext = ctx,
+                stateDir = tempFolder.newFolder("central_cfg_state"),
+                defaultBackupRoot = tempFolder.newFolder("central_cfg_vault")
+            )
+        )
+        store.writeConfig(
+            defaults.copy(
+                compression = "none",
+                folderCompression = "zstd:1",
+                messagesMaxBackups = 5,
+                callLogsMaxCount = 500,
+                foldersIncludeHidden = true
+            )
+        )
+        val reloaded = store.readConfig()
+        assertEquals("none", reloaded.compression)
+        assertEquals("zstd:1", reloaded.folderCompression)
+        assertEquals("No compression", CompressionCodec.summaryLabel(reloaded.compression))
+        assertEquals("Fastest", CompressionCodec.summaryLabel(reloaded.folderCompression))
+        assertEquals(5, reloaded.messagesMaxBackups)
+        assertEquals(500, reloaded.callLogsMaxCount)
+        assertTrue(reloaded.foldersIncludeHidden)
+    }
+
+    @Test
+    fun standardPortableEncryption_restoresOnFreshNewPhone_andAdvancedRotatesToOldPasswords() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val sharedBackupFolder = tempFolder.newFolder("copied_backup_folder")
+
+        // Phone A creates an encrypted backup using default Standard encryption
+        val storePhoneA = RevVaultStore(
+            EngineEnvironment(
+                appContext = ctx,
+                stateDir = tempFolder.newFolder("phone_a_state"),
+                defaultBackupRoot = sharedBackupFolder
+            )
+        )
+        val standardPass = storePhoneA.resolvePassphrase("com.example.demo")
+        assertEquals(RevVaultStore.STANDARD_PORTABLE_VAULT_KEY, standardPass)
+
+        val plainPayload = tempFolder.newFile("app_data.tar.zst")
+        val expectedBytes = "Swift-grade portable encrypted app data payload".repeat(64).toByteArray()
+        plainPayload.writeBytes(expectedBytes)
+        val encryptedOnPhoneA = File(sharedBackupFolder, "data.tar.zst.revenc")
+        RevVaultCrypto.encryptFile(plainPayload, encryptedOnPhoneA, standardPass)
+
+        // Phone reset / Brand-new Phone B with completely empty stateDir (different pass.device!)
+        val storePhoneB = RevVaultStore(
+            EngineEnvironment(
+                appContext = ctx,
+                stateDir = tempFolder.newFolder("phone_b_fresh_state"),
+                defaultBackupRoot = sharedBackupFolder
+            )
+        )
+        val candidatesOnPhoneB = storePhoneB.resolveCandidatePasswords(packageName = "com.example.demo")
+        assertTrue(candidatesOnPhoneB.contains(RevVaultStore.STANDARD_PORTABLE_VAULT_KEY))
+
+        val restoredOnPhoneB = tempFolder.newFile("restored_on_new_phone.tar.zst")
+        val (matchedKey, _) = RevPasswordKeyring.decryptFileWithFallback(
+            inputFile = encryptedOnPhoneA,
+            outputFile = restoredOnPhoneB,
+            primaryPassphrase = candidatesOnPhoneB.first(),
+            oldPasswords = candidatesOnPhoneB.drop(1)
+        )
+        assertEquals(RevVaultStore.STANDARD_PORTABLE_VAULT_KEY, matchedKey)
+        assertArrayEquals(expectedBytes, restoredOnPhoneB.readBytes())
+
+        // Switch Phone B to Advanced user password strategy and rotate password -> archived in Old passwords
+        storePhoneB.writeConfig(storePhoneB.readConfig().copy(encryptionPasswordStrategy = "advanced"))
+        storePhoneB.setLocalGlobalPassphrase("custom-pass-v1")
+        assertEquals("custom-pass-v1", storePhoneB.resolvePassphrase("com.example.demo"))
+
+        storePhoneB.setLocalGlobalPassphrase("custom-pass-v2")
+        assertEquals("custom-pass-v2", storePhoneB.resolvePassphrase("com.example.demo"))
+        assertTrue(storePhoneB.readOldPasswords().contains("custom-pass-v1"))
+        val advCandidates = storePhoneB.resolveCandidatePasswords(packageName = "com.example.demo")
+        assertTrue(advCandidates.contains("custom-pass-v2"))
+        assertTrue(advCandidates.contains("custom-pass-v1"))
     }
 }
