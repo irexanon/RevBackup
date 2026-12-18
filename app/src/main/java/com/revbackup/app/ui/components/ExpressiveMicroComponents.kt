@@ -37,11 +37,16 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.animation.core.animateDpAsState
+import com.revbackup.app.ui.theme.LocalIsM3Expressive
 import com.revbackup.app.ui.theme.LocalMotionBudget
+import com.revbackup.app.ui.theme.LocalRevMotionScheme
 import com.revbackup.app.ui.theme.MotionBudget
 import com.revbackup.app.ui.theme.MorphingPolygonBadge
 import com.revbackup.app.ui.theme.RevMotion
+import com.revbackup.app.ui.theme.emphasizedTypography
 import com.revbackup.app.ui.theme.pressBounce
+import com.revbackup.app.ui.theme.rememberAsymmetricPressMorphShape
 import com.revbackup.app.ui.theme.rememberRevHaptics
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -130,6 +135,26 @@ fun ExpressiveIconBadge(
     size: Dp = 40.dp,
     iconSize: Dp = 20.dp
 ) {
+    if (LocalIsM3Expressive.current) {
+        val m3Kind = when (shape) {
+            ExpressiveBadgeShape.SCALLOP_8 -> M3ShapeKind.COOKIE_9_SIDED
+            ExpressiveBadgeShape.CLOVER_4 -> M3ShapeKind.CLOVER_4_LEAF
+            ExpressiveBadgeShape.ARCH -> M3ShapeKind.ARCH
+            ExpressiveBadgeShape.LEAF -> M3ShapeKind.SOFT_BURST
+            ExpressiveBadgeShape.SQUIRCLE -> M3ShapeKind.SQUIRCLE
+            ExpressiveBadgeShape.CIRCLE -> M3ShapeKind.CIRCLE
+        }
+        M3ExpressiveShapeBadge(
+            icon = icon,
+            shapeKind = m3Kind,
+            containerColor = containerColor,
+            iconTint = iconTint,
+            modifier = modifier,
+            size = size,
+            iconSize = iconSize
+        )
+        return
+    }
     val clipShape = if (shape == ExpressiveBadgeShape.CIRCLE) CircleShape else RoundedCornerShape(12.dp)
     Box(
         modifier = modifier
@@ -316,26 +341,36 @@ fun ConnectedGroupItem(
     onToggleChange: ((Boolean) -> Unit)? = null,
     onClick: (() -> Unit)? = null
 ) {
+    val isExpressive = LocalIsM3Expressive.current
     val shape = connectedGroupShape(position)
     val haptics = rememberRevHaptics()
     val switchChecked = toggleChecked
     val switchCallback = onToggleChange
 
+    val outerR = if (isExpressive) 20.dp else 20.dp
+    val innerR = 4.dp
+    val (ts, te, bs, be) = when (position) {
+        ConnectedGroupPosition.SINGLE -> listOf(outerR, outerR, outerR, outerR)
+        ConnectedGroupPosition.TOP -> listOf(outerR, outerR, innerR, innerR)
+        ConnectedGroupPosition.MIDDLE -> listOf(innerR, innerR, innerR, innerR)
+        ConnectedGroupPosition.BOTTOM -> listOf(innerR, innerR, outerR, outerR)
+    }
+
     val rowContent: @Composable () -> Unit = {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 60.dp)
+                .defaultMinSize(minHeight = 62.dp)
                 .alpha(if (enabled) 1f else 0.52f)
-                .padding(horizontal = 16.dp, vertical = 13.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             if (icon != null) {
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(11.dp))
+                        .size(40.dp)
+                        .clip(if (isExpressive) RoundedCornerShape(14.dp) else RoundedCornerShape(11.dp))
                         .background(iconBg),
                     contentAlignment = Alignment.Center
                 ) {
@@ -353,7 +388,11 @@ fun ConnectedGroupItem(
             ) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.titleMedium,
+                    style = if (isExpressive && switchChecked == true) {
+                        MaterialTheme.emphasizedTypography.titleMedium
+                    } else {
+                        MaterialTheme.typography.titleMedium
+                    },
                     color = titleColor,
                     maxLines = titleMaxLines,
                     overflow = TextOverflow.Ellipsis
@@ -392,6 +431,9 @@ fun ConnectedGroupItem(
     when {
         switchChecked != null && switchCallback != null -> {
             val source = remember { MutableInteractionSource() }
+            val morphShape = if (isExpressive) {
+                rememberAsymmetricPressMorphShape(source, ts, te, bs, be, pressedRadius = 12.dp)
+            } else shape
             Surface(
                 checked = switchChecked,
                 onCheckedChange = { next ->
@@ -399,23 +441,26 @@ fun ConnectedGroupItem(
                     switchCallback(next)
                 },
                 enabled = enabled,
-                shape = shape,
+                shape = morphShape,
                 color = containerColor,
                 interactionSource = source,
-                modifier = modifier.pressBounce(source, 0.98f).fillMaxWidth()
+                modifier = modifier.pressBounce(source, 0.985f).fillMaxWidth()
             ) {
                 rowContent()
             }
         }
         onClick != null -> {
             val source = remember { MutableInteractionSource() }
+            val morphShape = if (isExpressive) {
+                rememberAsymmetricPressMorphShape(source, ts, te, bs, be, pressedRadius = 12.dp)
+            } else shape
             Surface(
                 onClick = {
                     haptics.click()
                     onClick()
                 },
                 enabled = enabled,
-                shape = shape,
+                shape = morphShape,
                 color = containerColor,
                 interactionSource = source,
                 modifier = modifier.pressScale(source).fillMaxWidth()
@@ -490,24 +535,36 @@ fun ConnectedSplitButtons(
     buttonHeight: Dp = 48.dp
 ) {
     val haptics = rememberRevHaptics()
+    val isExpressive = LocalIsM3Expressive.current
+    val scheme = LocalRevMotionScheme.current
     val leftInteraction = remember { MutableInteractionSource() }
     val rightInteraction = remember { MutableInteractionSource() }
     val leftPressed by leftInteraction.collectIsPressedAsState()
     val rightPressed by rightInteraction.collectIsPressedAsState()
     val leftScale by animateFloatAsState(
         targetValue = if (leftPressed) 0.968f else 1f,
-        animationSpec = RevMotion.fastSpatial(),
+        animationSpec = scheme.fastSpatial(),
         label = "split_left_scale"
     )
     val rightScale by animateFloatAsState(
         targetValue = if (rightPressed) 0.968f else 1f,
-        animationSpec = RevMotion.fastSpatial(),
+        animationSpec = scheme.fastSpatial(),
         label = "split_right_scale"
+    )
+    val leftInnerR by animateDpAsState(
+        targetValue = if (isExpressive && leftPressed) 14.dp else if (isExpressive) 8.dp else 6.dp,
+        animationSpec = scheme.fastSpatial(),
+        label = "split_left_r"
+    )
+    val rightInnerR by animateDpAsState(
+        targetValue = if (isExpressive && rightPressed) 14.dp else if (isExpressive) 8.dp else 6.dp,
+        animationSpec = scheme.fastSpatial(),
+        label = "split_right_r"
     )
 
     Row(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (isExpressive) 2.dp else 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Surface(
@@ -516,7 +573,7 @@ fun ConnectedSplitButtons(
                 onLeftClick()
             },
             interactionSource = leftInteraction,
-            shape = RoundedCornerShape(topStart = 99.dp, bottomStart = 99.dp, topEnd = 6.dp, bottomEnd = 6.dp),
+            shape = RoundedCornerShape(topStart = 99.dp, bottomStart = 99.dp, topEnd = leftInnerR, bottomEnd = leftInnerR),
             color = leftContainer,
             contentColor = leftContent,
             modifier = Modifier
@@ -530,17 +587,17 @@ fun ConnectedSplitButtons(
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 10.dp),
+                    .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center
             ) {
                 if (leftIcon != null) {
-                    Icon(leftIcon, contentDescription = null, modifier = Modifier.size(17.dp))
-                    Spacer(Modifier.width(5.dp))
+                    Icon(leftIcon, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
                 }
                 Text(
                     text = leftText,
-                    style = MaterialTheme.typography.labelLarge,
+                    style = if (isExpressive) MaterialTheme.emphasizedTypography.labelLarge else MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     softWrap = false,
@@ -555,7 +612,7 @@ fun ConnectedSplitButtons(
                 onRightClick()
             },
             interactionSource = rightInteraction,
-            shape = RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = 99.dp, bottomEnd = 99.dp),
+            shape = RoundedCornerShape(topStart = rightInnerR, bottomStart = rightInnerR, topEnd = 99.dp, bottomEnd = 99.dp),
             color = rightContainer,
             contentColor = rightContent,
             modifier = Modifier
@@ -569,17 +626,17 @@ fun ConnectedSplitButtons(
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 10.dp),
+                    .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center
             ) {
                 if (rightIcon != null) {
-                    Icon(rightIcon, contentDescription = null, modifier = Modifier.size(17.dp))
-                    Spacer(Modifier.width(5.dp))
+                    Icon(rightIcon, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
                 }
                 Text(
                     text = rightText,
-                    style = MaterialTheme.typography.labelLarge,
+                    style = if (isExpressive) MaterialTheme.emphasizedTypography.labelLarge else MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     softWrap = false,
@@ -592,6 +649,7 @@ fun ConnectedSplitButtons(
 
 /**
  * Compact circular ring gauge with smooth spring-animated sweep, center percentage and capacity subtitle.
+ * In M3 Expressive themes, renders with wavy circular progress arc.
  */
 @Composable
 fun StorageRingGauge(
@@ -606,38 +664,51 @@ fun StorageRingGauge(
     centerTextColor: Color = MaterialTheme.colorScheme.onSurface,
     subTextColor: Color = MaterialTheme.colorScheme.onSurfaceVariant
 ) {
+    val isExpressive = LocalIsM3Expressive.current
     val animatedProgress by animateFloatAsState(
         targetValue = progress.coerceIn(0.02f, 1f),
-        animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessVeryLow),
+        animationSpec = LocalRevMotionScheme.current.slowSpatial(),
         label = "storage_ring_sweep"
     )
     Box(
         modifier = modifier.size(size),
         contentAlignment = Alignment.Center
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val strokePx = strokeWidth.toPx()
-            val inset = strokePx / 2f
-            val arcSize = Size(this.size.width - strokePx, this.size.height - strokePx)
-            val topLeft = Offset(inset, inset)
-            drawArc(
-                color = trackColor,
-                startAngle = -90f,
-                sweepAngle = 360f,
-                useCenter = false,
-                topLeft = topLeft,
-                size = arcSize,
-                style = Stroke(width = strokePx, cap = StrokeCap.Round)
-            )
-            drawArc(
+        if (isExpressive) {
+            M3ExpressiveWavyCircularProgress(
+                progress = animatedProgress,
+                size = size,
                 color = activeColor,
-                startAngle = -90f,
-                sweepAngle = 360f * animatedProgress,
-                useCenter = false,
-                topLeft = topLeft,
-                size = arcSize,
-                style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                trackColor = trackColor,
+                strokeWidth = strokeWidth.coerceAtMost(5.dp),
+                amplitude = 1.6.dp,
+                wavelength = 15.dp
             )
+        } else {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val strokePx = strokeWidth.toPx()
+                val inset = strokePx / 2f
+                val arcSize = Size(this.size.width - strokePx, this.size.height - strokePx)
+                val topLeft = Offset(inset, inset)
+                drawArc(
+                    color = trackColor,
+                    startAngle = -90f,
+                    sweepAngle = 360f,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                )
+                drawArc(
+                    color = activeColor,
+                    startAngle = -90f,
+                    sweepAngle = 360f * animatedProgress,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                )
+            }
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(

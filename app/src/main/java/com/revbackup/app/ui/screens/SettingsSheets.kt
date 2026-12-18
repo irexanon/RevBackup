@@ -28,8 +28,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.revbackup.app.data.preferences.AppSwipeAction
 import com.revbackup.app.ui.components.*
+import com.revbackup.app.ui.theme.LocalIsM3Expressive
 import com.revbackup.app.ui.theme.LocalVaultColors
 import com.revbackup.app.ui.theme.MonoFontFamily
+import com.revbackup.app.ui.theme.emphasizedTypography
 import com.revbackup.core.api.RevFormatters
 import com.revbackup.core.model.*
 
@@ -323,9 +325,17 @@ fun AppBackupSettingsScreen(
             "all" to "Restore all permissions supported by the app",
             "none" to "Don't restore permissions"
         )
+        val isM3Expressive = LocalIsM3Expressive.current
         AlertDialog(
             onDismissRequest = { showRuntimePermsDialog = false },
-            title = { Text("Restore runtime permissions") },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = if (isM3Expressive) cs.surfaceContainerHigh else AlertDialogDefaults.containerColor,
+            title = {
+                Text(
+                    "Restore runtime permissions",
+                    style = if (isM3Expressive) MaterialTheme.emphasizedTypography.titleLarge else MaterialTheme.typography.headlineSmall
+                )
+            },
             text = {
                 Column(
                     modifier = Modifier.selectableGroup(),
@@ -366,9 +376,17 @@ fun AppBackupSettingsScreen(
 
     // SSAID Note dialog
     if (showSsaidNoteDialog) {
+        val isM3Expressive = LocalIsM3Expressive.current
         AlertDialog(
             onDismissRequest = { showSsaidNoteDialog = false },
-            title = { Text("Note") },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = if (isM3Expressive) cs.surfaceContainerHigh else AlertDialogDefaults.containerColor,
+            title = {
+                Text(
+                    "Note",
+                    style = if (isM3Expressive) MaterialTheme.emphasizedTypography.titleLarge else MaterialTheme.typography.headlineSmall
+                )
+            },
             text = {
                 Text(
                     "Apps can still detect a device change, factory reset or change of ROMs by many other ways. Proper data restore for such apps is not guaranteed.",
@@ -392,9 +410,18 @@ internal fun SwiftCompressionLevelDialog(
     onDismiss: () -> Unit
 ) {
     var picked by remember(currentKey) { mutableStateOf(CompressionCodec.normalizeKey(currentKey)) }
+    val isM3Expressive = LocalIsM3Expressive.current
+    val cs = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Compression level") },
+        shape = RoundedCornerShape(28.dp),
+        containerColor = if (isM3Expressive) cs.surfaceContainerHigh else AlertDialogDefaults.containerColor,
+        title = {
+            Text(
+                "Compression level",
+                style = if (isM3Expressive) MaterialTheme.emphasizedTypography.titleLarge else MaterialTheme.typography.headlineSmall
+            )
+        },
         text = {
             Column(
                 modifier = Modifier.selectableGroup(),
@@ -1244,9 +1271,18 @@ private fun BackupRetentionLimitDialog(
 ) {
     val options = listOf(0 to "No limit", 1 to "1 backup", 3 to "3 backups", 5 to "5 backups", 10 to "10 backups", 20 to "20 backups")
     var picked by remember(currentLimit) { mutableIntStateOf(currentLimit) }
+    val isM3Expressive = LocalIsM3Expressive.current
+    val cs = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
+        shape = RoundedCornerShape(28.dp),
+        containerColor = if (isM3Expressive) cs.surfaceContainerHigh else AlertDialogDefaults.containerColor,
+        title = {
+            Text(
+                title,
+                style = if (isM3Expressive) MaterialTheme.emphasizedTypography.titleLarge else MaterialTheme.typography.headlineSmall
+            )
+        },
         text = {
             Column(
                 modifier = Modifier.selectableGroup(),

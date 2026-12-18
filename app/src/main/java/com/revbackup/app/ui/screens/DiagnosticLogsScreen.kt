@@ -18,9 +18,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.ui.graphics.Color
 import com.revbackup.app.ui.components.*
+import com.revbackup.app.ui.theme.LocalIsM3Expressive
 import com.revbackup.app.ui.theme.LocalVaultColors
 import com.revbackup.app.ui.theme.MonoFontFamily
+import com.revbackup.app.ui.theme.emphasizedTypography
 import com.revbackup.core.model.DiagnosticLogEntry
 import com.revbackup.core.model.FgsQuotaStatus
 import com.revbackup.core.model.PersistedTaskError
@@ -46,6 +50,7 @@ fun DiagnosticLogsScreen(
     BackHandler(onBack = onBack)
     val cs = MaterialTheme.colorScheme
     val vault = LocalVaultColors.current
+    val isExpressive = LocalIsM3Expressive.current
     var levelFilter by rememberSaveable { mutableStateOf("ALL") }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
@@ -127,12 +132,23 @@ fun DiagnosticLogsScreen(
                                 containerColor = if (fgsQuota.exhausted) vault.dangerContainer else cs.primaryContainer
                             )
                         }
-                        LinearProgressIndicator(
-                            progress = { frac },
-                            modifier = Modifier.fillMaxWidth(),
-                            color = if (fgsQuota.exhausted) cs.error else cs.primary,
-                            trackColor = cs.surfaceContainerHighest
-                        )
+                        if (isExpressive) {
+                            M3ExpressiveWavyLinearProgress(
+                                progress = frac,
+                                color = if (fgsQuota.exhausted) cs.error else cs.primary,
+                                trackColor = cs.secondaryContainer,
+                                strokeWidth = 4.dp,
+                                amplitude = 2.5.dp,
+                                showStopIndicator = true
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                progress = { frac },
+                                modifier = Modifier.fillMaxWidth(),
+                                color = if (fgsQuota.exhausted) cs.error else cs.primary,
+                                trackColor = cs.surfaceContainerHighest
+                            )
+                        }
                         Text(
                             text = "${remMin} minutes remaining today" +
                                 if (fgsQuota.timeoutCount24h > 0) " · ${fgsQuota.timeoutCount24h} pause(s)" else "",
@@ -198,36 +214,75 @@ fun DiagnosticLogsScreen(
                 // Search & Level filter chips
                 item(key = "slog_filters") {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            placeholder = { Text("Search logs…") },
-                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                            trailingIcon = {
-                                if (searchQuery.isNotEmpty()) {
-                                    IconButton(onClick = { searchQuery = "" }) {
-                                        Icon(Icons.Rounded.Clear, contentDescription = "Clear search")
+                        if (isExpressive) {
+                            TextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                placeholder = { Text("Search logs…") },
+                                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                                trailingIcon = {
+                                    if (searchQuery.isNotEmpty()) {
+                                        IconButton(onClick = { searchQuery = "" }) {
+                                            Icon(Icons.Rounded.Clear, contentDescription = "Clear search")
+                                        }
                                     }
+                                },
+                                singleLine = true,
+                                shape = CircleShape,
+                                colors = TextFieldDefaults.colors(
+                                    focusedContainerColor = cs.surfaceContainerHighest,
+                                    unfocusedContainerColor = cs.surfaceContainerHighest,
+                                    focusedIndicatorColor = Color.Transparent,
+                                    unfocusedIndicatorColor = Color.Transparent,
+                                    disabledIndicatorColor = Color.Transparent
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("slog_search")
+                            )
+                            M3ExpressiveConnectedButtonGroup(
+                                options = listOf(
+                                    M3ConnectedOption("ALL", "All"),
+                                    M3ConnectedOption("INFO", "Info"),
+                                    M3ConnectedOption("WARN", "Warn"),
+                                    M3ConnectedOption("ERROR", "Error")
+                                ),
+                                selectedId = levelFilter,
+                                onSelect = { levelFilter = it },
+                                height = 42.dp
+                            )
+                        } else {
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                placeholder = { Text("Search logs…") },
+                                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                                trailingIcon = {
+                                    if (searchQuery.isNotEmpty()) {
+                                        IconButton(onClick = { searchQuery = "" }) {
+                                            Icon(Icons.Rounded.Clear, contentDescription = "Clear search")
+                                        }
+                                    }
+                                },
+                                singleLine = true,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("slog_search")
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(
+                                    "ALL" to "All",
+                                    "INFO" to "Info",
+                                    "WARN" to "Warnings",
+                                    "ERROR" to "Errors"
+                                ).forEach { (key, label) ->
+                                    FilterChip(
+                                        selected = levelFilter == key,
+                                        onClick = { levelFilter = key },
+                                        label = { Text(label) }
+                                    )
                                 }
-                            },
-                            singleLine = true,
-                            shape = CircleShape,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("slog_search")
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(
-                                "ALL" to "All",
-                                "INFO" to "Info",
-                                "WARN" to "Warnings",
-                                "ERROR" to "Errors"
-                            ).forEach { (key, label) ->
-                                FilterChip(
-                                    selected = levelFilter == key,
-                                    onClick = { levelFilter = key },
-                                    label = { Text(label) }
-                                )
                             }
                         }
                     }
@@ -242,14 +297,19 @@ fun DiagnosticLogsScreen(
                         )
                     }
                 } else {
-                    items(filtered, key = { it.id }) { entry ->
+                    itemsIndexed(filtered, key = { _, it -> it.id }) { idx, entry ->
                         val (pillFg, pillBg) = when (entry.level) {
                             "ERROR" -> vault.onDangerContainer to vault.dangerContainer
                             "WARN" -> vault.onWarningContainer to vault.warningContainer
                             else -> cs.onPrimaryContainer to cs.primaryContainer
                         }
+                        val rowShape = if (isExpressive) {
+                            connectedGroupShape(groupPositionFor(idx, filtered.size))
+                        } else {
+                            RoundedCornerShape(16.dp)
+                        }
                         Surface(
-                            shape = RoundedCornerShape(16.dp),
+                            shape = rowShape,
                             color = cs.surfaceContainerLow
                         ) {
                             Column(

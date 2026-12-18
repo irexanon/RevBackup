@@ -37,8 +37,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import com.revbackup.app.ui.components.AppIconBadge
+import com.revbackup.app.ui.components.M3ButtonSize
+import com.revbackup.app.ui.components.M3ExpressiveButton
+import com.revbackup.app.ui.components.M3ExpressiveSheetDragHandle
+import com.revbackup.app.ui.theme.LocalIsM3Expressive
+import com.revbackup.app.ui.theme.LocalRevMotionScheme
 import com.revbackup.app.ui.theme.LocalVaultColors
+import com.revbackup.app.ui.theme.emphasizedTypography
+import com.revbackup.app.ui.theme.pressBounce
+import com.revbackup.app.ui.theme.rememberPressMorphShape
 import com.revbackup.app.ui.viewmodel.AppFilter
 import com.revbackup.app.ui.viewmodel.AppSortOrder
 import com.revbackup.app.ui.viewmodel.AppsUiState
@@ -69,6 +80,7 @@ internal fun SwiftSortFilterBottomSheet(
 ) {
     val cs = MaterialTheme.colorScheme
     val vault = LocalVaultColors.current
+    val isExpressive = LocalIsM3Expressive.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var draftSort by remember(state.sortOrder) { mutableStateOf(state.sortOrder) }
@@ -82,9 +94,9 @@ internal fun SwiftSortFilterBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        dragHandle = null,
+        dragHandle = if (isExpressive) ({ M3ExpressiveSheetDragHandle() }) else null,
         containerColor = cs.surfaceContainerLow,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        shape = RoundedCornerShape(topStart = if (isExpressive) 28.dp else 24.dp, topEnd = if (isExpressive) 28.dp else 24.dp)
     ) {
         Column(
             modifier = Modifier
@@ -112,43 +124,54 @@ internal fun SwiftSortFilterBottomSheet(
                     )
                 }
 
-                Button(
-                    onClick = {
-                        onApply(
-                            draftFilter,
-                            draftSort,
-                            draftAsc,
-                            draftFav,
-                            draftLabelsFilter,
-                            draftSelectedLabels,
-                            draftUserId
-                        )
-                        onDismiss()
-                    },
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = cs.primary,
-                        contentColor = cs.onPrimary
-                    ),
-                    contentPadding = PaddingValues(horizontal = 22.dp, vertical = 10.dp),
-                    modifier = Modifier
-                        .heightIn(min = 44.dp)
-                        .testTag("filter_sheet_apply_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Check,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
+                val applyAction = {
+                    onApply(
+                        draftFilter,
+                        draftSort,
+                        draftAsc,
+                        draftFav,
+                        draftLabelsFilter,
+                        draftSelectedLabels,
+                        draftUserId
                     )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
+                    onDismiss()
+                }
+                if (isExpressive) {
+                    M3ExpressiveButton(
                         text = "APPLY OPTIONS",
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.5.sp
-                        )
+                        onClick = applyAction,
+                        icon = Icons.Rounded.Check,
+                        size = M3ButtonSize.DEFAULT,
+                        modifier = Modifier.testTag("filter_sheet_apply_button")
                     )
+                } else {
+                    Button(
+                        onClick = applyAction,
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = cs.primary,
+                            contentColor = cs.onPrimary
+                        ),
+                        contentPadding = PaddingValues(horizontal = 22.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 44.dp)
+                            .testTag("filter_sheet_apply_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "APPLY OPTIONS",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.5.sp
+                            )
+                        )
+                    }
                 }
             }
 
@@ -211,13 +234,26 @@ internal fun SwiftSortFilterBottomSheet(
                                     .padding(vertical = 2.dp)
                                     .testTag("sort_circle_${order.name.lowercase()}")
                             ) {
+                                val sortScheme = LocalRevMotionScheme.current
+                                val sortCorner by animateDpAsState(
+                                    targetValue = if (isExpressive) (if (selected) 27.dp else 18.dp) else 27.dp,
+                                    animationSpec = sortScheme.fastSpatial(),
+                                    label = "m3_sort_corner"
+                                )
+                                val sortShape = RoundedCornerShape(sortCorner)
                                 Box(
                                     modifier = Modifier
                                         .size(54.dp)
-                                        .clip(CircleShape)
-                                        .background(if (selected) cs.primary else cs.surfaceContainer)
+                                        .clip(sortShape)
+                                        .background(
+                                            when {
+                                                selected -> cs.primary
+                                                isExpressive -> cs.surfaceContainerHigh
+                                                else -> cs.surfaceContainer
+                                            }
+                                        )
                                         .then(
-                                            if (!selected) {
+                                            if (!selected && !isExpressive) {
                                                 Modifier.border(1.dp, cs.outlineVariant.copy(alpha = 0.65f), CircleShape)
                                             } else Modifier
                                         ),
@@ -554,6 +590,54 @@ private fun SwiftCompactFilterChip(
     modifier: Modifier = Modifier
 ) {
     val cs = MaterialTheme.colorScheme
+    val isExpressive = LocalIsM3Expressive.current
+    if (isExpressive) {
+        val scheme = LocalRevMotionScheme.current
+        val interaction = remember { MutableInteractionSource() }
+        val radius by animateDpAsState(
+            targetValue = if (selected) 20.dp else 12.dp,
+            animationSpec = scheme.fastSpatial(),
+            label = "m3_filter_chip_r"
+        )
+        val bg by animateColorAsState(
+            targetValue = if (selected) cs.primaryContainer else cs.surfaceContainerHigh,
+            animationSpec = scheme.fastEffects(),
+            label = "m3_filter_chip_bg"
+        )
+        val fg by animateColorAsState(
+            targetValue = if (selected) cs.onPrimaryContainer else cs.onSurface,
+            animationSpec = scheme.fastEffects(),
+            label = "m3_filter_chip_fg"
+        )
+        Surface(
+            onClick = onClick,
+            interactionSource = interaction,
+            shape = RoundedCornerShape(radius),
+            color = bg,
+            contentColor = fg,
+            modifier = modifier
+                .minimumInteractiveComponentSize()
+                .height(36.dp)
+                .pressBounce(interaction, 0.96f)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (selected) {
+                    Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(15.dp))
+                }
+                Text(
+                    text = label,
+                    style = if (selected) MaterialTheme.emphasizedTypography.labelLarge else MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        return
+    }
     val bg = if (selected) {
         cs.primary.copy(alpha = 0.16f).compositeOver(cs.surfaceContainerLow)
     } else {
@@ -607,6 +691,7 @@ internal fun SwiftAppRowActionSheet(
 ) {
     val cs = MaterialTheme.colorScheme
     val vault = LocalVaultColors.current
+    val isExpressive = LocalIsM3Expressive.current
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showBlacklistHelp by remember { mutableStateOf(false) }
@@ -615,16 +700,20 @@ internal fun SwiftAppRowActionSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = cs.surfaceContainerLow,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        shape = RoundedCornerShape(topStart = if (isExpressive) 28.dp else 24.dp, topEnd = if (isExpressive) 28.dp else 24.dp),
         dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(top = 12.dp, bottom = 6.dp)
-                    .width(36.dp)
-                    .height(4.dp)
-                    .clip(CircleShape)
-                    .background(cs.outlineVariant)
-            )
+            if (isExpressive) {
+                M3ExpressiveSheetDragHandle()
+            } else {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 12.dp, bottom = 6.dp)
+                        .width(36.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(cs.outlineVariant)
+                )
+            }
         }
     ) {
         Column(
@@ -882,14 +971,23 @@ private fun SwiftActionQuickPill(
     onClick: () -> Unit,
     testTag: String
 ) {
+    val isExpressive = LocalIsM3Expressive.current
+    val interaction = remember { MutableInteractionSource() }
+    val shape = if (isExpressive) {
+        rememberPressMorphShape(interaction, restRadius = 20.dp, pressedRadius = 10.dp)
+    } else {
+        CircleShape
+    }
     Surface(
         onClick = onClick,
-        shape = CircleShape,
+        interactionSource = interaction,
+        shape = shape,
         color = containerColor,
         contentColor = contentColor,
         modifier = Modifier
             .minimumInteractiveComponentSize()
             .height(40.dp)
+            .then(if (isExpressive) Modifier.pressBounce(interaction, 0.96f) else Modifier)
             .testTag(testTag)
     ) {
         Row(
@@ -905,10 +1003,14 @@ private fun SwiftActionQuickPill(
             )
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelLarge.copy(
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium
-                ),
+                style = if (isExpressive) {
+                    MaterialTheme.emphasizedTypography.labelLarge
+                } else {
+                    MaterialTheme.typography.labelLarge.copy(
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                },
                 color = contentColor,
                 maxLines = 1
             )

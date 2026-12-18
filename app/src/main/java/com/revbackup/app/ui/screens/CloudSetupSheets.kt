@@ -19,7 +19,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.revbackup.core.model.*
 import com.revbackup.app.ui.components.*
+import com.revbackup.app.ui.theme.LocalIsM3Expressive
 import com.revbackup.app.ui.theme.LocalVaultColors
+import com.revbackup.app.ui.theme.emphasizedTypography
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -36,11 +38,16 @@ internal fun GoogleDriveSetupSheet(
 ) {
     val cs = MaterialTheme.colorScheme
     val vault = LocalVaultColors.current
+    val isM3Expressive = LocalIsM3Expressive.current
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = cs.surfaceContainerLow
+        containerColor = cs.surfaceContainerLow,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = {
+            if (isM3Expressive) M3ExpressiveSheetDragHandle() else BottomSheetDefaults.DragHandle()
+        }
     ) {
         Column(
             modifier = Modifier
@@ -65,7 +72,8 @@ internal fun GoogleDriveSetupSheet(
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = "Connect Google Drive",
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                        style = if (isM3Expressive) MaterialTheme.emphasizedTypography.titleLarge
+                        else MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                     )
                     Text(
                         text = "Sign in with Google Drive OAuth or pick a synced Drive folder",
@@ -125,11 +133,15 @@ internal fun GoogleDriveSetupSheet(
                                 .testTag("gdrive_install_rclone_button")
                         ) {
                             if (isInstallingRclone) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                    color = cs.onPrimary
-                                )
+                                if (isM3Expressive) {
+                                    M3ExpressiveLoadingIndicator(size = 18.dp, indicatorColor = cs.onPrimary)
+                                } else {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = cs.onPrimary
+                                    )
+                                }
                                 Spacer(Modifier.width(8.dp))
                                 Text("Installing rclone…", fontWeight = FontWeight.SemiBold)
                             } else {
@@ -198,9 +210,14 @@ internal fun RcloneProviderSetupSheet(
         }
     }
 
+    val isM3Expressive = LocalIsM3Expressive.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = cs.surfaceContainerLow,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = {
+            if (isM3Expressive) M3ExpressiveSheetDragHandle() else BottomSheetDefaults.DragHandle()
+        },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ) {
         LazyColumn(
@@ -227,7 +244,8 @@ internal fun RcloneProviderSetupSheet(
                     Column {
                         Text(
                             text = "Connect ${option.title}",
-                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                            style = if (isM3Expressive) MaterialTheme.emphasizedTypography.titleLarge
+                            else MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                         )
                         Text(option.subtitle, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                     }
@@ -264,11 +282,15 @@ internal fun RcloneProviderSetupSheet(
                                     .testTag("rclone_sheet_install_button")
                             ) {
                                 if (isInstallingRclone) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        strokeWidth = 2.dp,
-                                        color = cs.onPrimary
-                                    )
+                                    if (isM3Expressive) {
+                                        M3ExpressiveLoadingIndicator(size = 18.dp, indicatorColor = cs.onPrimary)
+                                    } else {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = cs.onPrimary
+                                        )
+                                    }
                                     Spacer(Modifier.width(8.dp))
                                     Text("Downloading & installing…")
                                 } else {

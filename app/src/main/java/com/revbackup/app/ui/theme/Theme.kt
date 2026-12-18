@@ -640,9 +640,36 @@ private fun colorSchemeFor(style: AppThemeStyle, useDark: Boolean): ColorScheme 
     AppThemeStyle.NOIR -> if (useDark) NoirDarkColorScheme else NoirLightColorScheme
 }
 
-/** Material 3 shape scale. */
+/** Material 3 shape scale & Expressive 10-step corner tokens (tokens.md). */
 val LocalThemeStyle = staticCompositionLocalOf { AppThemeStyle.REVWIND }
 val LocalDynamicColor = staticCompositionLocalOf { false }
+val LocalIsM3Expressive = staticCompositionLocalOf { true }
+
+/**
+ * Official M3 Expressive 10-step corner radius scale (May 2025):
+ * 0 / 4 / 8 / 12 / 16 / 20 (LargeIncreased) / 28 (ExtraLarge) / 32 (ExtraLargeIncreased) / 48 (ExtraExtraLarge) / Full
+ */
+data class ExpressiveShapeTokens(
+    val none: RoundedCornerShape = RoundedCornerShape(0.dp),
+    val extraSmall: RoundedCornerShape = RoundedCornerShape(4.dp),
+    val small: RoundedCornerShape = RoundedCornerShape(8.dp),
+    val medium: RoundedCornerShape = RoundedCornerShape(12.dp),
+    val large: RoundedCornerShape = RoundedCornerShape(16.dp),
+    val largeIncreased: RoundedCornerShape = RoundedCornerShape(20.dp),
+    val extraLarge: RoundedCornerShape = RoundedCornerShape(28.dp),
+    val extraLargeTop: RoundedCornerShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+    val extraLargeIncreased: RoundedCornerShape = RoundedCornerShape(32.dp),
+    val extraExtraLarge: RoundedCornerShape = RoundedCornerShape(48.dp)
+)
+
+val LocalExpressiveShapes = staticCompositionLocalOf { ExpressiveShapeTokens() }
+
+/**
+ * Mandatory M3 Expressive optical roundness rule (shape.md):
+ * inner radius = outer radius - padding (never reuse parent corner radius on nested elements).
+ */
+fun opticalInnerRadius(outer: androidx.compose.ui.unit.Dp, padding: androidx.compose.ui.unit.Dp): androidx.compose.ui.unit.Dp =
+    (outer - padding).coerceAtLeast(4.dp)
 
 val RevShapes = Shapes(
     extraSmall = RoundedCornerShape(4.dp),
@@ -650,6 +677,14 @@ val RevShapes = Shapes(
     medium = RoundedCornerShape(12.dp),
     large = RoundedCornerShape(16.dp),
     extraLarge = RoundedCornerShape(24.dp)
+)
+
+val M3ExpressiveShapes = Shapes(
+    extraSmall = RoundedCornerShape(4.dp),
+    small = RoundedCornerShape(8.dp),
+    medium = RoundedCornerShape(12.dp),
+    large = RoundedCornerShape(16.dp),
+    extraLarge = RoundedCornerShape(28.dp)
 )
 
 @Composable
@@ -678,6 +713,7 @@ fun RevBackupTheme(
     }
 
     val isSwiftPalette = themeStyle.usesSwiftDesign && !dynamicColor
+    val isM3Expressive = !isSwiftPalette
     val colorScheme = if (useDark && amoledBlack) {
         if (isSwiftPalette) {
             baseScheme.copy(
@@ -711,18 +747,30 @@ fun RevBackupTheme(
 
     val extendedColors = extendedColorsFor(themeStyle, useDark, useDark && amoledBlack)
     val motionBudget = if (reduceMotion) MotionBudget.Paused else MotionBudget.Full
+    val motionScheme = when {
+        reduceMotion -> RevMotionScheme.Reduced
+        isM3Expressive -> RevMotionScheme.Expressive
+        else -> RevMotionScheme.Standard
+    }
+    val activeTypography = if (isM3Expressive) M3ExpressiveTypography else SwiftTypography
+    val activeEmphasizedTypography = if (isM3Expressive) M3EmphasizedTypography else SwiftTypography
+    val activeShapes = if (isM3Expressive) M3ExpressiveShapes else RevShapes
 
     CompositionLocalProvider(
         LocalVaultColors provides extendedColors,
         LocalThemeStyle provides themeStyle,
         LocalDynamicColor provides dynamicColor,
+        LocalIsM3Expressive provides isM3Expressive,
         LocalMotionBudget provides motionBudget,
+        LocalRevMotionScheme provides motionScheme,
+        LocalEmphasizedTypography provides activeEmphasizedTypography,
+        LocalExpressiveShapes provides ExpressiveShapeTokens(),
         LocalHapticsEnabled provides hapticsEnabled
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = SwiftTypography,
-            shapes = RevShapes,
+            typography = activeTypography,
+            shapes = activeShapes,
             content = content
         )
     }

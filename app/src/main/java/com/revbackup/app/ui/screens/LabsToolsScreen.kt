@@ -27,8 +27,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.revbackup.app.ui.components.*
+import com.revbackup.app.ui.theme.LocalIsM3Expressive
 import com.revbackup.app.ui.theme.LocalVaultColors
 import com.revbackup.app.ui.theme.MonoFontFamily
+import com.revbackup.app.ui.theme.emphasizedTypography
 import com.revbackup.core.api.RevFormatters
 import com.revbackup.core.model.AppEngineConfig
 import com.revbackup.core.model.AppEntry
@@ -310,9 +312,17 @@ fun LabsToolsScreen(
 
     // Visibility diagnostics dialog
     if (showVisibilityDialog && visibilityReport != null) {
+        val isM3Expressive = LocalIsM3Expressive.current
         AlertDialog(
             onDismissRequest = { showVisibilityDialog = false },
-            title = { Text("App visibility diagnostics") },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = if (isM3Expressive) cs.surfaceContainerHigh else AlertDialogDefaults.containerColor,
+            title = {
+                Text(
+                    "App visibility diagnostics",
+                    style = if (isM3Expressive) MaterialTheme.emphasizedTypography.titleLarge else MaterialTheme.typography.headlineSmall
+                )
+            },
             text = {
                 Column(
                     modifier = Modifier
@@ -360,9 +370,17 @@ fun LabsToolsScreen(
 
     // Local app backups scan report dialog
     if (localScanReport != null) {
+        val isM3Expressive = LocalIsM3Expressive.current
         AlertDialog(
             onDismissRequest = onClearLocalScanReport,
-            title = { Text("Local app backups scan") },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = if (isM3Expressive) cs.surfaceContainerHigh else AlertDialogDefaults.containerColor,
+            title = {
+                Text(
+                    "Local app backups scan",
+                    style = if (isM3Expressive) MaterialTheme.emphasizedTypography.titleLarge else MaterialTheme.typography.headlineSmall
+                )
+            },
             text = {
                 Column(
                     modifier = Modifier
@@ -405,9 +423,17 @@ fun LabsToolsScreen(
             apps.filter { it.isInstalled && (q.isEmpty() || it.label.contains(q, true) || it.packageName.contains(q, true)) }
                 .sortedBy { it.label.lowercase() }
         }
+        val isM3Expressive = LocalIsM3Expressive.current
         AlertDialog(
             onDismissRequest = { showGmsPickerSheet = false },
-            title = { Text("Delete GMS files of apps") },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = if (isM3Expressive) cs.surfaceContainerHigh else AlertDialogDefaults.containerColor,
+            title = {
+                Text(
+                    "Delete GMS files of apps",
+                    style = if (isM3Expressive) MaterialTheme.emphasizedTypography.titleLarge else MaterialTheme.typography.headlineSmall
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(

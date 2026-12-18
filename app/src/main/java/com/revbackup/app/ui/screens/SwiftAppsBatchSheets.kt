@@ -24,8 +24,18 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import com.revbackup.app.RevFeatureFlags
 import com.revbackup.app.data.preferences.CustomAppLabel
+import com.revbackup.app.ui.components.M3ButtonSize
+import com.revbackup.app.ui.components.M3ExpressiveButton
+import com.revbackup.app.ui.components.M3ExpressiveSheetDragHandle
+import com.revbackup.app.ui.theme.LocalIsM3Expressive
+import com.revbackup.app.ui.theme.LocalRevMotionScheme
+import com.revbackup.app.ui.theme.emphasizedTypography
+import com.revbackup.app.ui.theme.pressBounce
 import com.revbackup.app.ui.viewmodel.AppsScreenMode
 import com.revbackup.app.ui.viewmodel.BatchLabelUpdateMode
 import com.revbackup.core.api.RevFormatters
@@ -43,11 +53,13 @@ internal fun SwiftBatchActionsMenuSheet(
     onDismiss: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
+    val isExpressive = LocalIsM3Expressive.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = cs.surfaceContainerLow,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        shape = RoundedCornerShape(topStart = if (isExpressive) 28.dp else 24.dp, topEnd = if (isExpressive) 28.dp else 24.dp),
+        dragHandle = if (isExpressive) ({ M3ExpressiveSheetDragHandle() }) else ({ BottomSheetDefaults.DragHandle() })
     ) {
         Column(
             modifier = Modifier
@@ -57,7 +69,7 @@ internal fun SwiftBatchActionsMenuSheet(
         ) {
             Text(
                 text = "Batch actions",
-                style = MaterialTheme.typography.titleLarge,
+                style = if (isExpressive) MaterialTheme.emphasizedTypography.titleLarge else MaterialTheme.typography.titleLarge,
                 color = cs.onSurface,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)
             )
@@ -201,6 +213,7 @@ internal fun BatchBackupOptionsSheet(
     onDismiss: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
+    val isExpressive = LocalIsM3Expressive.current
     val availableParts = remember(isRooted) { swiftBatchParts(isRooted) }
     var selectedItems by remember(isRooted) {
         mutableStateOf(
@@ -220,7 +233,8 @@ internal fun BatchBackupOptionsSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = cs.surfaceContainerLow,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        shape = RoundedCornerShape(topStart = if (isExpressive) 28.dp else 24.dp, topEnd = if (isExpressive) 28.dp else 24.dp),
+        dragHandle = if (isExpressive) ({ M3ExpressiveSheetDragHandle() }) else ({ BottomSheetDefaults.DragHandle() })
     ) {
         Column(
             modifier = Modifier
@@ -286,48 +300,62 @@ internal fun BatchBackupOptionsSheet(
                 }
             }
 
-            Button(
-                enabled = selectedItems.isNotEmpty(),
-                onClick = {
-                    val finalItems = buildSet {
-                        addAll(selectedItems)
-                        if (isRooted && selectedItems.contains(BackupItemType.DATA)) {
-                            add(BackupItemType.DATA_DE)
-                            add(BackupItemType.PERMISSIONS)
-                        }
+            val doConfirmBackup = {
+                val finalItems = buildSet {
+                    addAll(selectedItems)
+                    if (isRooted && selectedItems.contains(BackupItemType.DATA)) {
+                        add(BackupItemType.DATA_DE)
+                        add(BackupItemType.PERMISSIONS)
                     }
-                    val selectedMode = BackupMode.entries.firstOrNull {
-                        it.apiKey == engineConfig.defaultBackupMode
-                    } ?: BackupMode.FULL
-                    onConfirm(
-                        BackupRequest(
-                            packageName = "",
-                            mode = selectedMode,
-                            compression = CompressionCodec.fromApiKey(engineConfig.compression),
-                            items = finalItems,
-                            encryptData = engineConfig.encryptDataDefault,
-                            encryptApk = engineConfig.encryptApkDefault,
-                            destId = destId,
-                            verify = engineConfig.verifyByDefault,
-                            includeSsaid = isRooted && engineConfig.includeSsaidDefault,
-                            includeNetpolicy = isRooted && engineConfig.includeNetpolicyDefault,
-                            manual = true
-                        )
+                }
+                val selectedMode = BackupMode.entries.firstOrNull {
+                    it.apiKey == engineConfig.defaultBackupMode
+                } ?: BackupMode.FULL
+                onConfirm(
+                    BackupRequest(
+                        packageName = "",
+                        mode = selectedMode,
+                        compression = CompressionCodec.fromApiKey(engineConfig.compression),
+                        items = finalItems,
+                        encryptData = engineConfig.encryptDataDefault,
+                        encryptApk = engineConfig.encryptApkDefault,
+                        destId = destId,
+                        verify = engineConfig.verifyByDefault,
+                        includeSsaid = isRooted && engineConfig.includeSsaidDefault,
+                        includeNetpolicy = isRooted && engineConfig.includeNetpolicyDefault,
+                        manual = true
                     )
-                },
-                shape = CircleShape,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("swift_batch_backup_confirm")
-            ) {
-                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = "BACKUP",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold
                 )
+            }
+            if (isExpressive) {
+                M3ExpressiveButton(
+                    text = "BACKUP",
+                    onClick = doConfirmBackup,
+                    icon = Icons.Rounded.Add,
+                    enabled = selectedItems.isNotEmpty(),
+                    size = M3ButtonSize.MEDIUM,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("swift_batch_backup_confirm")
+                )
+            } else {
+                Button(
+                    enabled = selectedItems.isNotEmpty(),
+                    onClick = doConfirmBackup,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("swift_batch_backup_confirm")
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "BACKUP",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
     }
@@ -342,6 +370,7 @@ internal fun SwiftBatchRestoreOptionsSheet(
     onDismiss: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
+    val isExpressive = LocalIsM3Expressive.current
     val availableParts = remember(isRooted) { swiftBatchParts(isRooted) }
     var selectedItems by remember(isRooted) {
         mutableStateOf(
@@ -355,7 +384,8 @@ internal fun SwiftBatchRestoreOptionsSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = cs.surfaceContainerLow,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        shape = RoundedCornerShape(topStart = if (isExpressive) 28.dp else 24.dp, topEnd = if (isExpressive) 28.dp else 24.dp),
+        dragHandle = if (isExpressive) ({ M3ExpressiveSheetDragHandle() }) else ({ BottomSheetDefaults.DragHandle() })
     ) {
         Column(
             modifier = Modifier
@@ -384,22 +414,35 @@ internal fun SwiftBatchRestoreOptionsSheet(
                 }
             )
 
-            Button(
-                enabled = selectedItems.isNotEmpty(),
-                onClick = { onConfirm(selectedItems) },
-                shape = CircleShape,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("swift_batch_restore_confirm")
-            ) {
-                Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(
+            if (isExpressive) {
+                M3ExpressiveButton(
                     text = "RESTORE",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold
+                    onClick = { onConfirm(selectedItems) },
+                    icon = Icons.Rounded.Restore,
+                    enabled = selectedItems.isNotEmpty(),
+                    size = M3ButtonSize.MEDIUM,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("swift_batch_restore_confirm")
                 )
+            } else {
+                Button(
+                    enabled = selectedItems.isNotEmpty(),
+                    onClick = { onConfirm(selectedItems) },
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("swift_batch_restore_confirm")
+                ) {
+                    Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "RESTORE",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
     }
@@ -495,6 +538,67 @@ private fun SwiftSelectableOptionPill(
     modifier: Modifier = Modifier
 ) {
     val cs = MaterialTheme.colorScheme
+    val isExpressive = LocalIsM3Expressive.current
+    if (isExpressive) {
+        val scheme = LocalRevMotionScheme.current
+        val interaction = remember { MutableInteractionSource() }
+        val radius by animateDpAsState(
+            targetValue = if (selected) 24.dp else 14.dp,
+            animationSpec = scheme.fastSpatial(),
+            label = "m3_batch_opt_r"
+        )
+        val bg by animateColorAsState(
+            targetValue = when {
+                !enabled -> cs.surfaceContainerHigh.copy(alpha = 0.5f)
+                selected -> cs.primaryContainer
+                else -> cs.surfaceContainerHigh
+            },
+            animationSpec = scheme.fastEffects(),
+            label = "m3_batch_opt_bg"
+        )
+        val fg by animateColorAsState(
+            targetValue = when {
+                !enabled -> cs.onSurfaceVariant.copy(alpha = 0.42f)
+                selected -> cs.onPrimaryContainer
+                else -> cs.onSurface
+            },
+            animationSpec = scheme.fastEffects(),
+            label = "m3_batch_opt_fg"
+        )
+        Surface(
+            onClick = onClick,
+            enabled = enabled,
+            interactionSource = interaction,
+            shape = RoundedCornerShape(radius),
+            color = bg,
+            contentColor = fg,
+            modifier = modifier
+                .heightIn(min = 48.dp)
+                .pressBounce(interaction, 0.96f)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = if (selected) Icons.Rounded.Check else unselectedIcon,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = label,
+                    style = if (selected) MaterialTheme.emphasizedTypography.labelLarge else MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        return
+    }
     val borderColor = when {
         !enabled -> cs.outlineVariant.copy(alpha = 0.28f)
         selected -> cs.primary
@@ -545,13 +649,15 @@ internal fun SwiftDeleteLocalBackupSheet(
     onDismiss: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
+    val isExpressive = LocalIsM3Expressive.current
     var keepLatest by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = cs.surfaceContainerLow,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        shape = RoundedCornerShape(topStart = if (isExpressive) 28.dp else 24.dp, topEnd = if (isExpressive) 28.dp else 24.dp),
+        dragHandle = if (isExpressive) ({ M3ExpressiveSheetDragHandle() }) else ({ BottomSheetDefaults.DragHandle() })
     ) {
         Column(
             modifier = Modifier
@@ -563,7 +669,7 @@ internal fun SwiftDeleteLocalBackupSheet(
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     text = "Delete local backup",
-                    style = MaterialTheme.typography.titleLarge,
+                    style = if (isExpressive) MaterialTheme.emphasizedTypography.titleLarge else MaterialTheme.typography.titleLarge,
                     color = cs.onSurface
                 )
                 Text(
@@ -575,8 +681,8 @@ internal fun SwiftDeleteLocalBackupSheet(
 
             Surface(
                 onClick = { keepLatest = !keepLatest },
-                shape = RoundedCornerShape(16.dp),
-                color = cs.surfaceContainer,
+                shape = RoundedCornerShape(if (isExpressive) 20.dp else 16.dp),
+                color = if (isExpressive) cs.surfaceContainerHigh else cs.surfaceContainer,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -605,25 +711,39 @@ internal fun SwiftDeleteLocalBackupSheet(
                 }
             }
 
-            Button(
-                onClick = { onConfirmDelete(keepLatest) },
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = cs.error,
-                    contentColor = cs.onError
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("swift_delete_local_backup_confirm")
-            ) {
-                Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(
+            if (isExpressive) {
+                M3ExpressiveButton(
                     text = "DELETE",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold
+                    onClick = { onConfirmDelete(keepLatest) },
+                    icon = Icons.Rounded.DeleteOutline,
+                    size = M3ButtonSize.MEDIUM,
+                    containerColor = cs.error,
+                    contentColor = cs.onError,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("swift_delete_local_backup_confirm")
                 )
+            } else {
+                Button(
+                    onClick = { onConfirmDelete(keepLatest) },
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = cs.error,
+                        contentColor = cs.onError
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("swift_delete_local_backup_confirm")
+                ) {
+                    Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "DELETE",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
     }
@@ -640,6 +760,7 @@ internal fun SwiftSetAppLabelsSheet(
     onDismiss: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
+    val isExpressive = LocalIsM3Expressive.current
     val anySelectedHasLabels = remember(selectedPackages, appTags) {
         selectedPackages.any { pkg -> appTags[pkg]?.isNotEmpty() == true }
     }
@@ -658,7 +779,8 @@ internal fun SwiftSetAppLabelsSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = cs.surfaceContainerLow,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        shape = RoundedCornerShape(topStart = if (isExpressive) 28.dp else 24.dp, topEnd = if (isExpressive) 28.dp else 24.dp),
+        dragHandle = if (isExpressive) ({ M3ExpressiveSheetDragHandle() }) else ({ BottomSheetDefaults.DragHandle() })
     ) {
         if (activePickerMode == null) {
             Column(
@@ -764,19 +886,30 @@ internal fun SwiftSetAppLabelsSheet(
                     (pickedLabels + typed).distinctBy { it.lowercase() }
                 }
 
-                Button(
-                    enabled = combined.isNotEmpty() || mode == BatchLabelUpdateMode.SET,
-                    onClick = { onApplyLabels(mode, combined) },
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                ) {
-                    Text(
+                if (isExpressive) {
+                    M3ExpressiveButton(
                         text = "APPLY",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold
+                        onClick = { onApplyLabels(mode, combined) },
+                        icon = Icons.Rounded.Check,
+                        enabled = combined.isNotEmpty() || mode == BatchLabelUpdateMode.SET,
+                        size = M3ButtonSize.MEDIUM,
+                        modifier = Modifier.fillMaxWidth()
                     )
+                } else {
+                    Button(
+                        enabled = combined.isNotEmpty() || mode == BatchLabelUpdateMode.SET,
+                        onClick = { onApplyLabels(mode, combined) },
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                    ) {
+                        Text(
+                            text = "APPLY",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }
@@ -791,11 +924,13 @@ internal fun SwiftEnableDisableAppsSheet(
     onDismiss: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
+    val isExpressive = LocalIsM3Expressive.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = cs.surfaceContainerLow,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        shape = RoundedCornerShape(topStart = if (isExpressive) 28.dp else 24.dp, topEnd = if (isExpressive) 28.dp else 24.dp),
+        dragHandle = if (isExpressive) ({ M3ExpressiveSheetDragHandle() }) else ({ BottomSheetDefaults.DragHandle() })
     ) {
         Column(
             modifier = Modifier
@@ -805,7 +940,7 @@ internal fun SwiftEnableDisableAppsSheet(
         ) {
             Text(
                 text = "Enable/Disable apps ($selectedCount)",
-                style = MaterialTheme.typography.titleLarge,
+                style = if (isExpressive) MaterialTheme.emphasizedTypography.titleLarge else MaterialTheme.typography.titleLarge,
                 color = cs.onSurface,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
             )
@@ -842,11 +977,13 @@ internal fun SwiftUninstallUserAppsSheet(
     onDismiss: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
+    val isExpressive = LocalIsM3Expressive.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = cs.surfaceContainerLow,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        shape = RoundedCornerShape(topStart = if (isExpressive) 28.dp else 24.dp, topEnd = if (isExpressive) 28.dp else 24.dp),
+        dragHandle = if (isExpressive) ({ M3ExpressiveSheetDragHandle() }) else ({ BottomSheetDefaults.DragHandle() })
     ) {
         Column(
             modifier = Modifier
@@ -857,7 +994,7 @@ internal fun SwiftUninstallUserAppsSheet(
         ) {
             Text(
                 text = "Uninstall user apps",
-                style = MaterialTheme.typography.titleLarge,
+                style = if (isExpressive) MaterialTheme.emphasizedTypography.titleLarge else MaterialTheme.typography.titleLarge,
                 color = cs.onSurface
             )
             Text(
@@ -865,25 +1002,39 @@ internal fun SwiftUninstallUserAppsSheet(
                 style = MaterialTheme.typography.bodyMedium,
                 color = cs.onSurfaceVariant
             )
-            Button(
-                onClick = onConfirmUninstall,
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = cs.error,
-                    contentColor = cs.onError
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("batch_uninstall_confirm")
-            ) {
-                Icon(Icons.Rounded.DeleteForever, contentDescription = null, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(
+            if (isExpressive) {
+                M3ExpressiveButton(
                     text = "UNINSTALL",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold
+                    onClick = onConfirmUninstall,
+                    icon = Icons.Rounded.DeleteForever,
+                    size = M3ButtonSize.MEDIUM,
+                    containerColor = cs.error,
+                    contentColor = cs.onError,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("batch_uninstall_confirm")
                 )
+            } else {
+                Button(
+                    onClick = onConfirmUninstall,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = cs.error,
+                        contentColor = cs.onError
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("batch_uninstall_confirm")
+                ) {
+                    Icon(Icons.Rounded.DeleteForever, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "UNINSTALL",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
     }
@@ -897,11 +1048,13 @@ internal fun SwiftExportAppsListSheet(
     onDismiss: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
+    val isExpressive = LocalIsM3Expressive.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = cs.surfaceContainerLow,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        shape = RoundedCornerShape(topStart = if (isExpressive) 28.dp else 24.dp, topEnd = if (isExpressive) 28.dp else 24.dp),
+        dragHandle = if (isExpressive) ({ M3ExpressiveSheetDragHandle() }) else ({ BottomSheetDefaults.DragHandle() })
     ) {
         Column(
             modifier = Modifier
@@ -911,7 +1064,7 @@ internal fun SwiftExportAppsListSheet(
         ) {
             Text(
                 text = "Export apps list ($selectedCount)",
-                style = MaterialTheme.typography.titleLarge,
+                style = if (isExpressive) MaterialTheme.emphasizedTypography.titleLarge else MaterialTheme.typography.titleLarge,
                 color = cs.onSurface,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)
             )

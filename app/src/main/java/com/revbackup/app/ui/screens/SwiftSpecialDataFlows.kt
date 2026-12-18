@@ -116,9 +116,13 @@ import com.revbackup.app.service.DefaultSmsRoleHelper
 import com.revbackup.app.ui.components.DefaultSmsRoleStepperSheet
 import com.revbackup.app.ui.components.DestructiveConfirmDialog
 import com.revbackup.app.ui.components.EncryptedRcsExplainerSheet
+import com.revbackup.app.ui.components.M3ExpressiveLoadingIndicator
+import com.revbackup.app.ui.components.M3ExpressiveSheetDragHandle
 import com.revbackup.app.ui.components.VaultCard
 import com.revbackup.app.ui.components.WifiBatchRestoreNoticeCard
+import com.revbackup.app.ui.theme.LocalIsM3Expressive
 import com.revbackup.app.ui.theme.LocalVaultColors
+import com.revbackup.app.ui.theme.emphasizedTypography
 import com.revbackup.core.api.RevFormatters
 import com.revbackup.core.model.CallLogPreviewItem
 import com.revbackup.core.model.MessagePreviewItem
@@ -182,6 +186,7 @@ private fun SwiftScreenTopBar(
     trailing: @Composable () -> Unit = {}
 ) {
     val cs = MaterialTheme.colorScheme
+    val isM3Expressive = LocalIsM3Expressive.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -213,7 +218,8 @@ private fun SwiftScreenTopBar(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                    style = if (isM3Expressive) MaterialTheme.emphasizedTypography.titleLarge
+                    else MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
                     color = cs.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -242,12 +248,18 @@ private fun SwiftBackupLocationSheet(
     onDismiss: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
+    val isM3Expressive = LocalIsM3Expressive.current
     var toDevice by remember { mutableStateOf(true) }
     var toCloud by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = cs.surfaceContainerLow,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = {
+            if (isM3Expressive) M3ExpressiveSheetDragHandle()
+            else androidx.compose.material3.BottomSheetDefaults.DragHandle()
+        },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ) {
         Column(
@@ -260,7 +272,8 @@ private fun SwiftBackupLocationSheet(
         ) {
             Text(
                 text = "Select backup locations",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                style = if (isM3Expressive) MaterialTheme.emphasizedTypography.titleLarge
+                else MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = cs.onSurface,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth()
@@ -801,7 +814,11 @@ internal fun SwiftMessagesFlowScreen(
                             .padding(pad),
                         contentAlignment = Alignment.Center
                     ) {
-                        CircularProgressIndicator(color = cs.primary)
+                        if (LocalIsM3Expressive.current) {
+                            M3ExpressiveLoadingIndicator(size = 48.dp, contained = true)
+                        } else {
+                            CircularProgressIndicator(color = cs.primary)
+                        }
                     }
                 } else if (threads.isEmpty()) {
                     Box(
@@ -1339,7 +1356,11 @@ internal fun SwiftCallLogsFlowScreen(
             ) { pad ->
                 if (isLoadingPreviews && callLogPreviews.isEmpty()) {
                     Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = cs.primary)
+                        if (LocalIsM3Expressive.current) {
+                            M3ExpressiveLoadingIndicator(size = 48.dp, contained = true)
+                        } else {
+                            CircularProgressIndicator(color = cs.primary)
+                        }
                     }
                 } else {
                     LazyColumn(
@@ -1630,13 +1651,16 @@ internal fun SwiftWallpapersFlowScreen(
         }
 
         if (showSetDialog) {
+            val isM3Expressive = LocalIsM3Expressive.current
             AlertDialog(
                 onDismissRequest = { showSetDialog = false },
-                containerColor = cs.surfaceContainerLow,
+                shape = RoundedCornerShape(28.dp),
+                containerColor = if (isM3Expressive) cs.surfaceContainerHigh else cs.surfaceContainerLow,
                 title = {
                     Text(
                         text = "Set wallpaper",
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
+                        style = if (isM3Expressive) MaterialTheme.emphasizedTypography.titleLarge
+                        else MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
                     )
                 },
                 text = {

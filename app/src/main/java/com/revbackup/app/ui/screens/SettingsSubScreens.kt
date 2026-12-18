@@ -27,8 +27,10 @@ import androidx.compose.ui.unit.sp
 import com.revbackup.core.api.RevFormatters
 import com.revbackup.core.model.*
 import com.revbackup.app.ui.components.*
+import com.revbackup.app.ui.theme.LocalIsM3Expressive
 import com.revbackup.app.ui.theme.LocalVaultColors
 import com.revbackup.app.ui.theme.MonoFontFamily
+import com.revbackup.app.ui.theme.emphasizedTypography
 
 /**
  * Storage Location Picker matching Stitch storage_location_picker/code.html
@@ -219,15 +221,25 @@ fun StorageLocationScreen(
                             }
 
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                LinearProgressIndicator(
-                                    progress = { usedFraction },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(8.dp)
-                                        .clip(CircleShape),
-                                    color = cs.primary,
-                                    trackColor = cs.surfaceContainerHighest
-                                )
+                                if (LocalIsM3Expressive.current) {
+                                    M3ExpressiveWavyLinearProgress(
+                                        progress = usedFraction,
+                                        color = cs.primary,
+                                        trackColor = cs.surfaceContainerHighest,
+                                        amplitude = 2.dp,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                } else {
+                                    LinearProgressIndicator(
+                                        progress = { usedFraction },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(8.dp)
+                                            .clip(CircleShape),
+                                        color = cs.primary,
+                                        trackColor = cs.surfaceContainerHighest
+                                    )
+                                }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween
@@ -603,9 +615,17 @@ fun UpdatesAboutScreen(
     }
 
     if (showToolsDialog) {
+        val isM3Expressive = LocalIsM3Expressive.current
         AlertDialog(
             onDismissRequest = { showToolsDialog = false },
-            title = { Text("Engine & Optional CLI") },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = if (isM3Expressive) MaterialTheme.colorScheme.surfaceContainerHigh else AlertDialogDefaults.containerColor,
+            title = {
+                Text(
+                    "Engine & Optional CLI",
+                    style = if (isM3Expressive) MaterialTheme.emphasizedTypography.titleLarge else MaterialTheme.typography.headlineSmall
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
@@ -691,18 +711,34 @@ fun UpdatesAboutScreen(
     }
 
     if (showProvenanceDialog) {
+        val isM3Expressive = LocalIsM3Expressive.current
         AlertDialog(
             onDismissRequest = { showProvenanceDialog = false },
-            title = { Text("Binary & Build Info") },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = if (isM3Expressive) MaterialTheme.colorScheme.surfaceContainerHigh else AlertDialogDefaults.containerColor,
+            title = {
+                Text(
+                    "Binary & Build Info",
+                    style = if (isM3Expressive) MaterialTheme.emphasizedTypography.titleLarge else MaterialTheme.typography.headlineSmall
+                )
+            },
             text = { LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) { item { Text(provenanceJson, style = MaterialTheme.typography.labelSmall, fontFamily = MonoFontFamily) } } },
             confirmButton = { TextButton(onClick = { showProvenanceDialog = false }) { Text("Close") } }
         )
     }
 
     if (showLicenseDialog) {
+        val isM3Expressive = LocalIsM3Expressive.current
         AlertDialog(
             onDismissRequest = { showLicenseDialog = false },
-            title = { Text("RevBackup & Open-Source Licenses") },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = if (isM3Expressive) MaterialTheme.colorScheme.surfaceContainerHigh else AlertDialogDefaults.containerColor,
+            title = {
+                Text(
+                    "RevBackup & Open-Source Licenses",
+                    style = if (isM3Expressive) MaterialTheme.emphasizedTypography.titleLarge else MaterialTheme.typography.headlineSmall
+                )
+            },
             text = { LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) { item { Text(licenseText.take(4000), style = MaterialTheme.typography.bodySmall) } } },
             confirmButton = { TextButton(onClick = { showLicenseDialog = false }) { Text("Close") } }
         )

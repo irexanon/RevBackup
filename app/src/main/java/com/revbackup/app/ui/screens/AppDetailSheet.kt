@@ -43,8 +43,11 @@ import androidx.compose.ui.unit.sp
 import com.revbackup.core.api.RevFormatters
 import com.revbackup.core.model.*
 import com.revbackup.app.ui.components.*
+import com.revbackup.app.ui.theme.LocalIsM3Expressive
 import com.revbackup.app.ui.theme.LocalVaultColors
 import com.revbackup.app.ui.theme.MonoFontFamily
+import com.revbackup.app.ui.theme.emphasizedTypography
+import com.revbackup.app.ui.theme.rememberPressMorphShape
 
 private fun BackupItemType.swiftShortLabel(): String = when (this) {
     BackupItemType.APK -> "APKs"
@@ -214,8 +217,11 @@ fun AppDetailScreen(
 
     val latestBackup = remember(backups) { backups.firstOrNull() }
     val cs = MaterialTheme.colorScheme
+    val isExpressive = LocalIsM3Expressive.current
+    val cardCorner = if (isExpressive) 28.dp else 24.dp
+    val cardSurface = if (isExpressive) cs.surfaceContainerLow else cs.surfaceContainer
     Scaffold(
-        containerColor = cs.surface,
+        containerColor = if (isExpressive) cs.background else cs.surface,
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             SubScreenTopBar(
@@ -232,15 +238,15 @@ fun AppDetailScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Card 1: App Overview & Backup Card (Stitch revbackup_8_ball_pool)
+            // Card 1: App Overview & Backup Card
             item {
                 val apkBytes = sizeBreakdown?.apkBytes ?: app.apkSizeBytes
                 val dataBytes = sizeBreakdown?.extraMediaAndDataBytes ?: 0L
                 val totalBytes = apkBytes + dataBytes
 
                 Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = cs.surfaceContainer,
+                    shape = RoundedCornerShape(cardCorner),
+                    color = cardSurface,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -708,27 +714,38 @@ fun AppDetailScreen(
                                 }
                             }
 
-                            // Primary (+ Backup) CTA Row (sleek Swift pill)
+                            // Primary (+ Backup) CTA Row
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.End,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Button(
-                                    onClick = { showAdvancedSheet = true },
-                                    shape = CircleShape,
-                                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .height(42.dp)
-                                        .testTag("app_start_backup_button")
-                                ) {
-                                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
+                                if (isExpressive) {
+                                    M3ExpressiveButton(
                                         text = "Backup",
-                                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                        onClick = { showAdvancedSheet = true },
+                                        icon = Icons.Rounded.Add,
+                                        style = M3ButtonStyle.FILLED,
+                                        size = M3ButtonSize.DEFAULT,
+                                        modifier = Modifier.testTag("app_start_backup_button")
                                     )
+                                } else {
+                                    Button(
+                                        onClick = { showAdvancedSheet = true },
+                                        shape = CircleShape,
+                                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .height(42.dp)
+                                            .testTag("app_start_backup_button")
+                                    ) {
+                                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = "Backup",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                        )
+                                    }
                                 }
                             }
                         } else {
@@ -742,11 +759,11 @@ fun AppDetailScreen(
                 }
             }
 
-            // Card 2: Device Backups Card (Stitch revbackup_8_ball_pool)
+            // Card 2: Device Backups Card
             item {
                 Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = cs.surfaceContainer,
+                    shape = RoundedCornerShape(cardCorner),
+                    color = cardSurface,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -787,19 +804,30 @@ fun AppDetailScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(64.dp)
-                                        .clip(CircleShape)
-                                        .background(cs.secondaryContainer),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.CreateNewFolder,
-                                        contentDescription = null,
-                                        tint = cs.primary,
-                                        modifier = Modifier.size(32.dp)
+                                if (isExpressive) {
+                                    M3ExpressiveShapeBadge(
+                                        icon = Icons.Rounded.CreateNewFolder,
+                                        shapeKind = M3ShapeKind.COOKIE_7_SIDED,
+                                        containerColor = cs.secondaryContainer,
+                                        iconTint = cs.onSecondaryContainer,
+                                        size = 68.dp,
+                                        iconSize = 30.dp
                                     )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(64.dp)
+                                            .clip(CircleShape)
+                                            .background(cs.secondaryContainer),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CreateNewFolder,
+                                            contentDescription = null,
+                                            tint = cs.primary,
+                                            modifier = Modifier.size(32.dp)
+                                        )
+                                    }
                                 }
                                 Text(
                                     text = "No local backups on device",
@@ -1045,20 +1073,31 @@ fun AppDetailScreen(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.End
                                         ) {
-                                            Button(
-                                                onClick = { pendingRestoreRecord = rec },
-                                                shape = CircleShape,
-                                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
-                                                modifier = (if (idx == 0) Modifier.testTag("app_quick_restore_button") else Modifier)
-                                                    .minimumInteractiveComponentSize()
-                                                    .height(42.dp)
-                                            ) {
-                                                Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
-                                                Spacer(Modifier.width(6.dp))
-                                                Text(
+                                            if (isExpressive) {
+                                                M3ExpressiveButton(
                                                     text = "Restore",
-                                                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                                    onClick = { pendingRestoreRecord = rec },
+                                                    icon = Icons.Rounded.Restore,
+                                                    style = M3ButtonStyle.FILLED,
+                                                    size = M3ButtonSize.DEFAULT,
+                                                    modifier = if (idx == 0) Modifier.testTag("app_quick_restore_button") else Modifier
                                                 )
+                                            } else {
+                                                Button(
+                                                    onClick = { pendingRestoreRecord = rec },
+                                                    shape = CircleShape,
+                                                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                                                    modifier = (if (idx == 0) Modifier.testTag("app_quick_restore_button") else Modifier)
+                                                        .minimumInteractiveComponentSize()
+                                                        .height(42.dp)
+                                                ) {
+                                                    Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text(
+                                                        text = "Restore",
+                                                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -1069,12 +1108,12 @@ fun AppDetailScreen(
                 }
             }
 
-            // Card 3: Cloud Backups Card (Stitch revbackup_8_ball_pool)
+            // Card 3: Cloud Backups Card
             if (RevFeatureFlags.isCloudEnabled) item {
                 val remoteDests = remember(destinations) { destinations.filter { it.id != "local" } }
                 Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = cs.surfaceContainer,
+                    shape = RoundedCornerShape(cardCorner),
+                    color = cardSurface,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -1085,7 +1124,7 @@ fun AppDetailScreen(
                     ) {
                         Text(
                             text = "Cloud backups",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            style = if (isExpressive) MaterialTheme.emphasizedTypography.titleMedium else MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = cs.onSurface,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.fillMaxWidth()
@@ -1098,19 +1137,30 @@ fun AppDetailScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(64.dp)
-                                        .clip(CircleShape)
-                                        .background(cs.secondaryContainer),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.CloudOff,
-                                        contentDescription = null,
-                                        tint = cs.primary,
-                                        modifier = Modifier.size(28.dp)
+                                if (isExpressive) {
+                                    M3ExpressiveShapeBadge(
+                                        icon = Icons.Rounded.CloudOff,
+                                        shapeKind = M3ShapeKind.CLOVER_4_LEAF,
+                                        containerColor = cs.secondaryContainer,
+                                        iconTint = cs.onSecondaryContainer,
+                                        size = 68.dp,
+                                        iconSize = 28.dp
                                     )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(64.dp)
+                                            .clip(CircleShape)
+                                            .background(cs.secondaryContainer),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CloudOff,
+                                            contentDescription = null,
+                                            tint = cs.primary,
+                                            modifier = Modifier.size(28.dp)
+                                        )
+                                    }
                                 }
                                 Text(
                                     text = "RevBackup is not connected with a cloud service",
@@ -1195,16 +1245,20 @@ fun AppDetailScreen(
             onDismissRequest = { showAdvancedSheet = false },
             sheetState = backupSheetState,
             containerColor = cs.surfaceContainerLow,
-            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            shape = RoundedCornerShape(topStart = if (isExpressive) 28.dp else 24.dp, topEnd = if (isExpressive) 28.dp else 24.dp),
             dragHandle = {
-                Box(
-                    modifier = Modifier
-                        .padding(top = 12.dp, bottom = 4.dp)
-                        .width(36.dp)
-                        .height(4.dp)
-                        .clip(CircleShape)
-                        .background(cs.outlineVariant)
-                )
+                if (isExpressive) {
+                    M3ExpressiveSheetDragHandle()
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .padding(top = 12.dp, bottom = 4.dp)
+                            .width(36.dp)
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(cs.outlineVariant)
+                    )
+                }
             }
         ) {
             Column(
@@ -1372,53 +1426,68 @@ fun AppDetailScreen(
                     }
                 }
 
-                // 4. Primary full-width Swift [+ BACKUP] button
-                Button(
-                    enabled = selectedItems.isNotEmpty(),
-                    onClick = {
-                        showAdvancedSheet = false
-                        val finalItems = buildSet {
-                            addAll(selectedItems)
-                            if (isRooted && selectedItems.contains(BackupItemType.DATA)) {
-                                add(BackupItemType.DATA_DE)
-                                add(BackupItemType.PERMISSIONS)
-                            }
+                // 4. Primary full-width Backup CTA
+                val confirmBackup: () -> Unit = {
+                    showAdvancedSheet = false
+                    val finalItems = buildSet {
+                        addAll(selectedItems)
+                        if (isRooted && selectedItems.contains(BackupItemType.DATA)) {
+                            add(BackupItemType.DATA_DE)
+                            add(BackupItemType.PERMISSIONS)
                         }
-                        onStartBackup(
-                            BackupRequest(
-                                packageName = app.packageName,
-                                userId = app.userId,
-                                mode = mode,
-                                compression = CompressionCodec.fromApiKey(engineConfig.compression),
-                                items = finalItems.ifEmpty { setOf(BackupItemType.APK) },
-                                encryptData = engineConfig.encryptDataDefault,
-                                encryptApk = engineConfig.encryptApkDefault,
-                                passphrase = "",
-                                destId = destId,
-                                verify = engineConfig.verifyByDefault,
-                                dryRun = false,
-                                includeSsaid = isRooted && engineConfig.includeSsaidDefault,
-                                includeNetpolicy = isRooted && engineConfig.includeNetpolicyDefault,
-                                note = noteText
-                            )
-                        )
-                    },
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("single_backup_confirm_button")
-                ) {
-                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "BACKUP",
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.5.sp
+                    }
+                    onStartBackup(
+                        BackupRequest(
+                            packageName = app.packageName,
+                            userId = app.userId,
+                            mode = mode,
+                            compression = CompressionCodec.fromApiKey(engineConfig.compression),
+                            items = finalItems.ifEmpty { setOf(BackupItemType.APK) },
+                            encryptData = engineConfig.encryptDataDefault,
+                            encryptApk = engineConfig.encryptApkDefault,
+                            passphrase = "",
+                            destId = destId,
+                            verify = engineConfig.verifyByDefault,
+                            dryRun = false,
+                            includeSsaid = isRooted && engineConfig.includeSsaidDefault,
+                            includeNetpolicy = isRooted && engineConfig.includeNetpolicyDefault,
+                            note = noteText
                         )
                     )
+                }
+                if (isExpressive) {
+                    M3ExpressiveButton(
+                        text = "BACKUP",
+                        onClick = confirmBackup,
+                        enabled = selectedItems.isNotEmpty(),
+                        icon = Icons.Rounded.Add,
+                        style = M3ButtonStyle.FILLED,
+                        size = M3ButtonSize.MEDIUM,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("single_backup_confirm_button")
+                    )
+                } else {
+                    Button(
+                        enabled = selectedItems.isNotEmpty(),
+                        onClick = confirmBackup,
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("single_backup_confirm_button")
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "BACKUP",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.5.sp
+                            )
+                        )
+                    }
                 }
             }
         }
@@ -1629,7 +1698,14 @@ fun AppDetailScreen(
                 inspectingBackupRef = null
                 onClearInspectedBackup()
             },
-            title = { Text("Backup Details") },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = if (isExpressive) cs.surfaceContainerHigh else AlertDialogDefaults.containerColor,
+            title = {
+                Text(
+                    text = "Backup Details",
+                    style = if (isExpressive) MaterialTheme.emphasizedTypography.headlineSmall else MaterialTheme.typography.headlineSmall
+                )
+            },
             text = {
                 val info = inspectedBackupInfo
                 val err = inspectedBackupInfoError
@@ -1640,7 +1716,13 @@ fun AppDetailScreen(
                                 .fillMaxWidth()
                                 .padding(vertical = 24.dp),
                             contentAlignment = Alignment.Center
-                        ) { CircularProgressIndicator() }
+                        ) {
+                            if (isExpressive) {
+                                M3ExpressiveLoadingIndicator(size = 48.dp, contained = true)
+                            } else {
+                                CircularProgressIndicator()
+                            }
+                        }
                     }
                     info == null -> {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1743,6 +1825,12 @@ private fun SwiftSheetPartPill(
     modifier: Modifier = Modifier
 ) {
     val cs = MaterialTheme.colorScheme
+    val isExpressive = LocalIsM3Expressive.current
+    val pillRadius by androidx.compose.animation.core.animateDpAsState(
+        targetValue = if (!isExpressive || selected) 28.dp else 16.dp,
+        animationSpec = com.revbackup.app.ui.theme.RevMotion.fastSpatial(),
+        label = "m3e_part_pill_radius"
+    )
     val borderColor = when {
         !enabled -> cs.outlineVariant.copy(alpha = 0.28f)
         selected -> cs.primary
@@ -1750,21 +1838,24 @@ private fun SwiftSheetPartPill(
     }
     val container = when {
         !enabled -> cs.surfaceContainer.copy(alpha = 0.45f)
+        selected && isExpressive -> cs.primaryContainer
         selected -> cs.primary.copy(alpha = 0.14f).compositeOver(cs.surfaceContainerLow)
+        isExpressive -> cs.surfaceContainer
         else -> Color.Transparent
     }
     val contentTint = when {
         !enabled -> cs.onSurfaceVariant.copy(alpha = 0.45f)
+        selected && isExpressive -> cs.onPrimaryContainer
         selected -> cs.primary
         else -> cs.onSurface
     }
     Surface(
         onClick = onClick,
         enabled = enabled,
-        shape = CircleShape,
+        shape = RoundedCornerShape(pillRadius),
         color = container,
         contentColor = contentTint,
-        border = BorderStroke(if (selected) 1.3.dp else 1.dp, borderColor),
+        border = if (isExpressive && selected) null else BorderStroke(if (selected) 1.3.dp else 1.dp, borderColor),
         modifier = modifier
             .minimumInteractiveComponentSize()
             .heightIn(min = if (subtitle != null) 54.dp else 46.dp)
@@ -1888,20 +1979,25 @@ private fun SwiftRestoreBottomSheet(
     val isStandardStrategy = !engineConfig.encryptionPasswordStrategy.equals("advanced", ignoreCase = true)
     val needsManualPassInput = record.encrypted && !isStandardStrategy && !passStatus.globalSet && !passStatus.appSet
 
+    val isExpressiveSheet = LocalIsM3Expressive.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = cs.surfaceContainerLow,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        shape = RoundedCornerShape(topStart = if (isExpressiveSheet) 28.dp else 24.dp, topEnd = if (isExpressiveSheet) 28.dp else 24.dp),
         dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(top = 12.dp, bottom = 4.dp)
-                    .width(36.dp)
-                    .height(4.dp)
-                    .clip(CircleShape)
-                    .background(cs.outlineVariant)
-            )
+            if (isExpressiveSheet) {
+                M3ExpressiveSheetDragHandle()
+            } else {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 12.dp, bottom = 4.dp)
+                        .width(36.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(cs.outlineVariant)
+                )
+            }
         }
     ) {
         Column(
@@ -2160,46 +2256,61 @@ private fun SwiftRestoreBottomSheet(
                 }
             }
 
-            // 3. Primary full-width Swift [↺ RESTORE] button
-            Button(
-                enabled = selectedItems.isNotEmpty(),
-                onClick = {
-                    onConfirm(
-                        RestoreRequest(
-                            ref = record.ref,
-                            packageName = record.packageName,
-                            items = selectedItems,
-                            testOnly = testOnly,
-                            passphrase = passphrase,
-                            includeSsaid = isRooted && includeSsaid,
-                            includeNetpolicy = isRooted && includeNetpolicy,
-                            spoofInstaller = isRooted && spoofInstaller,
-                            deepSpoof = isRooted && deepSpoof,
-                            asSystem = isRooted && asSystem,
-                            dataOnly = isRooted && dataOnly,
-                            cleanRestore = isRooted && cleanRestore,
-                            allowDowngrade = allowDowngrade,
-                            inPlaceDowngrade = isRooted && inPlaceDowngrade,
-                            includeMagiskDenyList = isRooted && includeMagiskDenyList
-                        )
-                    )
-                },
-                shape = CircleShape,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("single_restore_confirm_button")
-            ) {
-                Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = if (testOnly) "VERIFY SNAPSHOT" else "RESTORE",
-                    style = MaterialTheme.typography.labelLarge.copy(
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.5.sp
+            // 3. Primary full-width Restore CTA
+            val confirmRestore: () -> Unit = {
+                onConfirm(
+                    RestoreRequest(
+                        ref = record.ref,
+                        packageName = record.packageName,
+                        items = selectedItems,
+                        testOnly = testOnly,
+                        passphrase = passphrase,
+                        includeSsaid = isRooted && includeSsaid,
+                        includeNetpolicy = isRooted && includeNetpolicy,
+                        spoofInstaller = isRooted && spoofInstaller,
+                        deepSpoof = isRooted && deepSpoof,
+                        asSystem = isRooted && asSystem,
+                        dataOnly = isRooted && dataOnly,
+                        cleanRestore = isRooted && cleanRestore,
+                        allowDowngrade = allowDowngrade,
+                        inPlaceDowngrade = isRooted && inPlaceDowngrade,
+                        includeMagiskDenyList = isRooted && includeMagiskDenyList
                     )
                 )
+            }
+            if (isExpressiveSheet) {
+                M3ExpressiveButton(
+                    text = if (testOnly) "VERIFY SNAPSHOT" else "RESTORE",
+                    onClick = confirmRestore,
+                    enabled = selectedItems.isNotEmpty(),
+                    icon = Icons.Rounded.Restore,
+                    style = M3ButtonStyle.FILLED,
+                    size = M3ButtonSize.MEDIUM,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("single_restore_confirm_button")
+                )
+            } else {
+                Button(
+                    enabled = selectedItems.isNotEmpty(),
+                    onClick = confirmRestore,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("single_restore_confirm_button")
+                ) {
+                    Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (testOnly) "VERIFY SNAPSHOT" else "RESTORE",
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.5.sp
+                        )
+                    )
+                }
             }
         }
     }

@@ -26,8 +26,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.revbackup.core.model.*
 import com.revbackup.app.ui.components.*
+import com.revbackup.app.ui.theme.LocalIsM3Expressive
 import com.revbackup.app.ui.theme.LocalVaultColors
 import com.revbackup.app.ui.theme.MonoFontFamily
+import com.revbackup.app.ui.theme.emphasizedTypography
+import com.revbackup.app.ui.theme.tabular
 
 
 @Composable
@@ -44,6 +47,7 @@ fun BackupHealthScreen(
     BackHandler(onBack = onBack)
     val cs = MaterialTheme.colorScheme
     val vault = LocalVaultColors.current
+    val isExpressive = LocalIsM3Expressive.current
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     var showGuidedFix by remember { mutableStateOf(false) }
 
@@ -89,7 +93,11 @@ fun BackupHealthScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            CircularProgressIndicator(strokeWidth = 3.dp)
+                            if (isExpressive) {
+                                M3ExpressiveLoadingIndicator(contained = true, size = 56.dp)
+                            } else {
+                                CircularProgressIndicator(strokeWidth = 3.dp)
+                            }
                             Text(
                                 text = "Scanning manifests, storage & permissions…",
                                 style = MaterialTheme.typography.bodyMedium,
@@ -106,32 +114,52 @@ fun BackupHealthScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            ExpressiveIconBadge(
-                                icon = Icons.Rounded.HealthAndSafety,
-                                shape = ExpressiveBadgeShape.SCALLOP_8,
-                                containerColor = cs.primaryContainer,
-                                iconTint = cs.onPrimaryContainer,
-                                size = 56.dp,
-                                iconSize = 28.dp
-                            )
+                            if (isExpressive) {
+                                M3ExpressiveShapeBadge(
+                                    icon = Icons.Rounded.HealthAndSafety,
+                                    shapeKind = M3ShapeKind.COOKIE_9_SIDED,
+                                    containerColor = cs.primaryContainer,
+                                    iconTint = cs.onPrimaryContainer,
+                                    size = 64.dp,
+                                    iconSize = 30.dp
+                                )
+                            } else {
+                                ExpressiveIconBadge(
+                                    icon = Icons.Rounded.HealthAndSafety,
+                                    shape = ExpressiveBadgeShape.SCALLOP_8,
+                                    containerColor = cs.primaryContainer,
+                                    iconTint = cs.onPrimaryContainer,
+                                    size = 56.dp,
+                                    iconSize = 28.dp
+                                )
+                            }
                             Text(
                                 text = "Ready to inspect your vault",
-                                style = MaterialTheme.typography.titleMedium,
+                                style = if (isExpressive) MaterialTheme.emphasizedTypography.titleMedium else MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold
                             )
-                            Button(
-                                onClick = onRescan,
-                                shape = CircleShape,
-                                modifier = Modifier.height(48.dp)
-                            ) {
-                                Text("Run health check", fontWeight = FontWeight.SemiBold)
+                            if (isExpressive) {
+                                M3ExpressiveButton(
+                                    text = "Run health check",
+                                    onClick = onRescan,
+                                    icon = Icons.Rounded.HealthAndSafety,
+                                    size = M3ButtonSize.DEFAULT
+                                )
+                            } else {
+                                Button(
+                                    onClick = onRescan,
+                                    shape = CircleShape,
+                                    modifier = Modifier.height(48.dp)
+                                ) {
+                                    Text("Run health check", fontWeight = FontWeight.SemiBold)
+                                }
                             }
                         }
                     }
                 }
             } else {
                 item {
-                    VaultCard(contentPadding = PaddingValues(18.dp)) {
+                    VaultCard(contentPadding = PaddingValues(if (isExpressive) 20.dp else 18.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -140,7 +168,7 @@ fun BackupHealthScreen(
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
                                     text = "Health score: ${report.score}/100",
-                                    style = MaterialTheme.typography.titleLarge,
+                                    style = (if (isExpressive) MaterialTheme.emphasizedTypography.titleLarge else MaterialTheme.typography.titleLarge).tabular(),
                                     fontWeight = FontWeight.Bold,
                                     color = cs.onSurface
                                 )
@@ -150,23 +178,50 @@ fun BackupHealthScreen(
                                     color = cs.onSurfaceVariant
                                 )
                             }
-                            StatusPill(
-                                text = when {
-                                    report.score >= 85 -> "Healthy"
-                                    report.score >= 60 -> "Needs attention"
-                                    else -> "Action required"
-                                },
-                                color = when {
-                                    report.score >= 85 -> vault.onVerifiedContainer
-                                    report.score >= 60 -> vault.onWarningContainer
-                                    else -> vault.onDangerContainer
-                                },
-                                containerColor = when {
-                                    report.score >= 85 -> vault.verifiedContainer
-                                    report.score >= 60 -> vault.warningContainer
-                                    else -> vault.dangerContainer
+                            if (isExpressive) {
+                                val scoreTone = when {
+                                    report.score >= 85 -> vault.verified
+                                    report.score >= 60 -> vault.warning
+                                    else -> cs.error
                                 }
-                            )
+                                Box(
+                                    modifier = Modifier.size(64.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    M3ExpressiveWavyCircularProgress(
+                                        progress = (report.score / 100f).coerceIn(0.05f, 1f),
+                                        size = 64.dp,
+                                        color = scoreTone,
+                                        trackColor = cs.surfaceContainerHighest,
+                                        strokeWidth = 4.dp,
+                                        amplitude = 1.6.dp,
+                                        wavelength = 14.dp
+                                    )
+                                    Text(
+                                        text = "${report.score}",
+                                        style = MaterialTheme.emphasizedTypography.titleMedium.tabular(),
+                                        color = scoreTone
+                                    )
+                                }
+                            } else {
+                                StatusPill(
+                                    text = when {
+                                        report.score >= 85 -> "Healthy"
+                                        report.score >= 60 -> "Needs attention"
+                                        else -> "Action required"
+                                    },
+                                    color = when {
+                                        report.score >= 85 -> vault.onVerifiedContainer
+                                        report.score >= 60 -> vault.onWarningContainer
+                                        else -> vault.onDangerContainer
+                                    },
+                                    containerColor = when {
+                                        report.score >= 85 -> vault.verifiedContainer
+                                        report.score >= 60 -> vault.warningContainer
+                                        else -> vault.dangerContainer
+                                    }
+                                )
+                            }
                         }
                         if (report.issues.any { it.severity != HealthSeverity.OK }) {
                             Spacer(Modifier.height(12.dp))
@@ -174,21 +229,35 @@ fun BackupHealthScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                FilledTonalButton(
-                                    onClick = { showGuidedFix = true },
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp)
-                                        .testTag("health_guided_recovery_button")
-                                ) {
-                                    Icon(Icons.Rounded.BuildCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Guided recovery", maxLines = 1)
+                                if (isExpressive) {
+                                    M3ExpressiveButton(
+                                        text = "Guided recovery",
+                                        onClick = { showGuidedFix = true },
+                                        icon = Icons.Rounded.BuildCircle,
+                                        size = M3ButtonSize.DEFAULT,
+                                        containerColor = cs.secondaryContainer,
+                                        contentColor = cs.onSecondaryContainer,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("health_guided_recovery_button")
+                                    )
+                                } else {
+                                    FilledTonalButton(
+                                        onClick = { showGuidedFix = true },
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("health_guided_recovery_button")
+                                    ) {
+                                        Icon(Icons.Rounded.BuildCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Guided recovery", maxLines = 1)
+                                    }
                                 }
                                 OutlinedButton(
                                     onClick = onShareReport,
-                                    shape = RoundedCornerShape(14.dp),
+                                    shape = if (isExpressive) CircleShape else RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
                                         .testTag("health_share_report_button")
@@ -287,13 +356,15 @@ fun HealthScanModalSheet(
 ) {
     val cs = MaterialTheme.colorScheme
     val vault = LocalVaultColors.current
+    val isExpressive = LocalIsM3Expressive.current
     var showGuidedFix by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = cs.surfaceContainerLow,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = if (isExpressive) ({ M3ExpressiveSheetDragHandle() }) else ({ BottomSheetDefaults.DragHandle() })
     ) {
         Column(
             modifier = Modifier
@@ -359,7 +430,11 @@ fun HealthScanModalSheet(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        CircularProgressIndicator(modifier = Modifier.size(32.dp), strokeWidth = 3.dp)
+                        if (isExpressive) {
+                            M3ExpressiveLoadingIndicator(contained = true, size = 48.dp)
+                        } else {
+                            CircularProgressIndicator(modifier = Modifier.size(32.dp), strokeWidth = 3.dp)
+                        }
                         Text(
                             text = "Checking SHA-256 digests, system flags & app coverage…",
                             style = MaterialTheme.typography.bodySmall,
@@ -488,14 +563,23 @@ fun HealthScanModalSheet(
                 }
             }
 
-            Button(
-                onClick = onDismiss,
-                shape = CircleShape,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-            ) {
-                Text("Done", fontWeight = FontWeight.SemiBold)
+            if (isExpressive) {
+                M3ExpressiveButton(
+                    text = "Done",
+                    onClick = onDismiss,
+                    size = M3ButtonSize.DEFAULT,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                Button(
+                    onClick = onDismiss,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                ) {
+                    Text("Done", fontWeight = FontWeight.SemiBold)
+                }
             }
         }
     }
@@ -523,11 +607,13 @@ fun MessagePreviewBottomSheet(
     onDismiss: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
+    val isExpressive = LocalIsM3Expressive.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = cs.surfaceContainerLow,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = if (isExpressive) ({ M3ExpressiveSheetDragHandle() }) else ({ BottomSheetDefaults.DragHandle() })
     ) {
         Column(
             modifier = Modifier
@@ -539,7 +625,7 @@ fun MessagePreviewBottomSheet(
         ) {
             Text(
                 text = "Recent SMS & MMS (${messages.size})",
-                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                style = (if (isExpressive) MaterialTheme.emphasizedTypography.titleLarge else MaterialTheme.typography.titleLarge).copy(fontWeight = FontWeight.Bold)
             )
             when {
                 isLoading -> {
@@ -549,7 +635,11 @@ fun MessagePreviewBottomSheet(
                             .height(160.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        CircularProgressIndicator()
+                        if (isExpressive) {
+                            M3ExpressiveLoadingIndicator(contained = true, size = 52.dp)
+                        } else {
+                            CircularProgressIndicator()
+                        }
                     }
                 }
                 messages.isEmpty() -> {
@@ -634,11 +724,13 @@ fun CallLogPreviewBottomSheet(
 ) {
     val cs = MaterialTheme.colorScheme
     val vault = LocalVaultColors.current
+    val isExpressive = LocalIsM3Expressive.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = cs.surfaceContainerLow,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = if (isExpressive) ({ M3ExpressiveSheetDragHandle() }) else ({ BottomSheetDefaults.DragHandle() })
     ) {
         Column(
             modifier = Modifier
@@ -650,7 +742,7 @@ fun CallLogPreviewBottomSheet(
         ) {
             Text(
                 text = "Recent Call Logs (${calls.size})",
-                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                style = (if (isExpressive) MaterialTheme.emphasizedTypography.titleLarge else MaterialTheme.typography.titleLarge).copy(fontWeight = FontWeight.Bold)
             )
             when {
                 isLoading -> {
@@ -660,7 +752,11 @@ fun CallLogPreviewBottomSheet(
                             .height(160.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        CircularProgressIndicator()
+                        if (isExpressive) {
+                            M3ExpressiveLoadingIndicator(contained = true, size = 52.dp)
+                        } else {
+                            CircularProgressIndicator()
+                        }
                     }
                 }
                 calls.isEmpty() -> {
@@ -748,6 +844,7 @@ fun WifiNetworksModalSheet(
     onDismiss: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
+    val isExpressive = LocalIsM3Expressive.current
     val clipboard = LocalClipboardManager.current
     var revealedSsids by remember { mutableStateOf(emptySet<String>()) }
     var copiedSsid by remember { mutableStateOf<String?>(null) }
@@ -756,7 +853,8 @@ fun WifiNetworksModalSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = cs.surfaceContainerLow,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = if (isExpressive) ({ M3ExpressiveSheetDragHandle() }) else ({ BottomSheetDefaults.DragHandle() })
     ) {
         Column(
             modifier = Modifier
@@ -768,7 +866,7 @@ fun WifiNetworksModalSheet(
         ) {
             Text(
                 text = "Saved Wi-Fi Networks (${networks.size})",
-                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                style = (if (isExpressive) MaterialTheme.emphasizedTypography.titleLarge else MaterialTheme.typography.titleLarge).copy(fontWeight = FontWeight.Bold)
             )
             if (copiedSsid != null) {
                 Text(
@@ -785,7 +883,11 @@ fun WifiNetworksModalSheet(
                             .height(160.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        CircularProgressIndicator()
+                        if (isExpressive) {
+                            M3ExpressiveLoadingIndicator(contained = true, size = 52.dp)
+                        } else {
+                            CircularProgressIndicator()
+                        }
                     }
                 }
                 !isRooted -> {

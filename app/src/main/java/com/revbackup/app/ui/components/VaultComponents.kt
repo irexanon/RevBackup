@@ -47,10 +47,13 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.animation.core.animateDpAsState
 import com.revbackup.app.ui.theme.AppThemeStyle
 import com.revbackup.app.ui.theme.LocalDynamicColor
+import com.revbackup.app.ui.theme.LocalIsM3Expressive
 import com.revbackup.app.ui.theme.LocalMotionBudget
+import com.revbackup.app.ui.theme.LocalRevMotionScheme
 import com.revbackup.app.ui.theme.LocalThemeStyle
 import com.revbackup.app.ui.theme.MotionBudget
 import com.revbackup.app.ui.theme.RevMotion
+import com.revbackup.app.ui.theme.emphasizedTypography
 import com.revbackup.app.ui.theme.pressBounce
 import com.revbackup.app.ui.theme.rememberPressMorphShape
 import com.revbackup.app.ui.theme.rememberRevHaptics
@@ -154,86 +157,23 @@ fun WavyProgressBar(
     strokeWidth: Dp = 4.dp,
     waveAmplitude: Dp = 3.dp
 ) {
-    val clamped = progress.coerceIn(0f, 1f)
-    val smoothProgress by animateFloatAsState(
-        targetValue = clamped,
-        animationSpec = tween(durationMillis = 320),
-        label = "wavy_progress"
+    M3ExpressiveWavyLinearProgress(
+        progress = progress,
+        modifier = modifier,
+        color = waveColor,
+        trackColor = trackColor,
+        strokeWidth = strokeWidth,
+        amplitude = waveAmplitude,
+        wavelength = 40.dp,
+        showStopIndicator = LocalIsM3Expressive.current,
+        animated = animated
     )
-    val motionBudget = LocalMotionBudget.current
-    val phase = if (animated && motionBudget != MotionBudget.Paused) {
-        val infiniteTransition = rememberInfiniteTransition(label = "wavy_phase")
-        val animPhase by infiniteTransition.animateFloat(
-            initialValue = 0f,
-            targetValue = (2f * PI).toFloat(),
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1250, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "wave_shift"
-        )
-        animPhase
-    } else {
-        0f
-    }
-
-    Canvas(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(14.dp)
-    ) {
-        val strokePx = strokeWidth.toPx()
-        val ampPx = waveAmplitude.toPx().coerceAtMost(size.height / 2f - strokePx)
-        val centerY = size.height / 2f
-        val endX = size.width * smoothProgress
-        val wavelengthPx = 24.dp.toPx()
-
-        if (endX < size.width - strokePx) {
-            val trackStart = (endX + 4.dp.toPx()).coerceAtMost(size.width)
-            drawLine(
-                color = trackColor,
-                start = Offset(trackStart, centerY),
-                end = Offset(size.width, centerY),
-                strokeWidth = strokePx,
-                cap = StrokeCap.Round
-            )
-        }
-
-        if (endX > 2f) {
-            val path = Path()
-            val step = 2.dp.toPx().coerceAtLeast(2f)
-            var x = 0f
-            while (x <= endX) {
-                val edgeEnvelope = when {
-                    x < 6f -> x / 6f
-                    endX - x < 6f -> (endX - x) / 6f
-                    else -> 1f
-                }.coerceIn(0f, 1f)
-                val y = centerY + sin((x / wavelengthPx) * 2f * PI.toFloat() - phase) * ampPx * edgeEnvelope
-                if (x == 0f) {
-                    path.moveTo(x, y)
-                } else {
-                    path.lineTo(x, y)
-                }
-                x += step
-            }
-            path.lineTo(endX, centerY)
-            drawPath(
-                path = path,
-                color = waveColor,
-                style = Stroke(
-                    width = strokePx,
-                    cap = StrokeCap.Round,
-                    join = StrokeJoin.Round
-                )
-            )
-        }
-    }
 }
 
 /**
- * Full-width docked bottom navigation bar matched 1:1 to Swift Backup's exact height (69dp + navigationBars inset),
- * colors (#1A1C19 bar, #3C4B38 active pill, #C2C8BE icon/label), and 13.5sp label proportions.
+ * Full-width docked bottom navigation bar:
+ * - Swift theme: 1:1 untouched Swift Backup 69dp docked bar
+ * - M3 Expressive themes: Official May 2025 64dp shorter flexible navigation bar with fastSpatial pill overshoot & emphasized active label
  */
 @Composable
 fun FullWidthBottomNavBar(
@@ -242,6 +182,15 @@ fun FullWidthBottomNavBar(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    if (LocalIsM3Expressive.current) {
+        M3ExpressiveShortNavigationBar(
+            tabs = tabs,
+            selectedIndex = selectedIndex,
+            onSelect = onSelect,
+            modifier = modifier
+        )
+        return
+    }
     val haptics = rememberRevHaptics()
     val cs = MaterialTheme.colorScheme
     val vault = LocalVaultColors.current
@@ -364,21 +313,29 @@ fun ExpressiveCheckCircle(
     onToggle: (() -> Unit)? = null
 ) {
     val haptics = rememberRevHaptics()
+    val isExpressive = LocalIsM3Expressive.current
+    val scheme = LocalRevMotionScheme.current
     val bg by animateColorAsState(
         targetValue = if (checked) MaterialTheme.colorScheme.primary else Color.Transparent,
-        animationSpec = tween(durationMillis = 170),
+        animationSpec = scheme.fastEffects(),
         label = "check_bg"
     )
     val borderColor by animateColorAsState(
-        targetValue = if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
-        animationSpec = tween(durationMillis = 170),
+        targetValue = if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
+        animationSpec = scheme.fastEffects(),
         label = "check_border"
     )
     val circleScale by animateFloatAsState(
-        targetValue = if (checked) 1.04f else 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        targetValue = if (checked) 1.06f else 1f,
+        animationSpec = scheme.fastSpatial(),
         label = "check_scale"
     )
+    val checkCorner by animateDpAsState(
+        targetValue = if (isExpressive && checked) 8.dp else size / 2,
+        animationSpec = scheme.fastSpatial(),
+        label = "check_shape_morph"
+    )
+    val checkShape = RoundedCornerShape(checkCorner)
     val outerModifier = if (onToggle != null) {
         modifier
             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
@@ -398,18 +355,18 @@ fun ExpressiveCheckCircle(
             modifier = Modifier
                 .size(size)
                 .scale(circleScale)
-                .clip(CircleShape)
+                .clip(checkShape)
                 .background(bg)
-                .border(1.6.dp, borderColor, CircleShape),
+                .border(1.8.dp, borderColor, checkShape),
             contentAlignment = Alignment.Center
         ) {
             AnimatedVisibility(
                 visible = checked,
                 enter = scaleIn(
-                    initialScale = 0.45f,
-                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)
-                ) + fadeIn(tween(120)),
-                exit = scaleOut(targetScale = 0.5f, animationSpec = tween(100)) + fadeOut(tween(100))
+                    initialScale = 0.4f,
+                    animationSpec = scheme.fastSpatial()
+                ) + fadeIn(scheme.fastEffects()),
+                exit = scaleOut(targetScale = 0.5f, animationSpec = scheme.fastSpatial()) + fadeOut(scheme.fastEffects())
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Check,
@@ -427,15 +384,22 @@ fun VaultCard(
     modifier: Modifier = Modifier,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
     borderColor: Color? = null,
-    shape: RoundedCornerShape = RoundedCornerShape(24.dp),
+    shape: RoundedCornerShape? = null,
     onClick: (() -> Unit)? = null,
     contentPadding: PaddingValues = PaddingValues(18.dp),
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val isExpressive = LocalIsM3Expressive.current
+    val resolvedShape = shape ?: RoundedCornerShape(if (isExpressive) 28.dp else 24.dp)
     val border = borderColor?.let { BorderStroke(1.dp, it) }
     if (onClick != null) {
         val haptics = rememberRevHaptics()
         val source = remember { MutableInteractionSource() }
+        val cardShape = if (isExpressive && shape == null) {
+            rememberPressMorphShape(source, restRadius = 28.dp, pressedRadius = 18.dp)
+        } else {
+            resolvedShape
+        }
         Surface(
             onClick = {
                 haptics.click()
@@ -443,7 +407,7 @@ fun VaultCard(
             },
             interactionSource = source,
             modifier = modifier.pressScale(source).fillMaxWidth(),
-            shape = shape,
+            shape = cardShape,
             color = containerColor,
             border = border
         ) {
@@ -452,7 +416,7 @@ fun VaultCard(
     } else {
         Surface(
             modifier = modifier.fillMaxWidth(),
-            shape = shape,
+            shape = resolvedShape,
             color = containerColor,
             border = border
         ) {
@@ -563,15 +527,28 @@ fun CircularIconButton(
     contentColor: Color = iconTint,
     size: Dp = 40.dp
 ) {
+    val isExpressive = LocalIsM3Expressive.current
     val isTinted = containerColor != Color.Transparent
     if (isTinted) {
+        val source = remember { MutableInteractionSource() }
+        val haptics = rememberRevHaptics()
+        val shape = if (isExpressive) {
+            rememberPressMorphShape(source, restRadius = size / 2, pressedRadius = 10.dp)
+        } else {
+            CircleShape
+        }
         Surface(
-            onClick = onClick,
-            shape = CircleShape,
+            onClick = {
+                haptics.click()
+                onClick()
+            },
+            interactionSource = source,
+            shape = shape,
             color = containerColor,
             modifier = modifier
                 .minimumInteractiveComponentSize()
                 .size(size)
+                .then(if (isExpressive) Modifier.pressBounce(source, 0.92f) else Modifier)
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
@@ -601,16 +578,23 @@ fun SubScreenTopBar(
     actions: @Composable RowScope.() -> Unit = {}
 ) {
     val cs = MaterialTheme.colorScheme
+    val isExpressive = LocalIsM3Expressive.current
+    val haptics = rememberRevHaptics()
+    val backSource = remember { MutableInteractionSource() }
     TopAppBar(
         title = {
             Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.titleLarge.copy(
-                        fontSize = 18.sp,
-                        lineHeight = 22.sp,
-                        fontWeight = FontWeight.Medium
-                    ),
+                    style = if (isExpressive) {
+                        MaterialTheme.emphasizedTypography.titleLarge
+                    } else {
+                        MaterialTheme.typography.titleLarge.copy(
+                            fontSize = 18.sp,
+                            lineHeight = 22.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    },
                     color = cs.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -618,10 +602,14 @@ fun SubScreenTopBar(
                 if (!subtitle.isNullOrBlank()) {
                     Text(
                         text = subtitle,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontSize = 13.sp,
-                            lineHeight = 16.sp
-                        ),
+                        style = if (isExpressive) {
+                            MaterialTheme.typography.bodySmall
+                        } else {
+                            MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 13.sp,
+                                lineHeight = 16.sp
+                            )
+                        },
                         color = cs.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -632,16 +620,25 @@ fun SubScreenTopBar(
         navigationIcon = {
             Box(
                 modifier = Modifier
-                    .padding(start = 6.dp)
+                    .padding(start = 8.dp, end = 4.dp)
                     .minimumInteractiveComponentSize(),
                 contentAlignment = Alignment.Center
             ) {
                 Surface(
-                    onClick = onBack,
-                    shape = CircleShape,
+                    onClick = {
+                        haptics.click()
+                        onBack()
+                    },
+                    interactionSource = backSource,
+                    shape = if (isExpressive) {
+                        rememberPressMorphShape(backSource, restRadius = 20.dp, pressedRadius = 10.dp)
+                    } else {
+                        CircleShape
+                    },
                     color = cs.surfaceContainerHigh,
                     modifier = Modifier
                         .size(40.dp)
+                        .then(if (isExpressive) Modifier.pressBounce(backSource, 0.92f) else Modifier)
                         .testTag("subscreen_back_button")
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -657,7 +654,7 @@ fun SubScreenTopBar(
         },
         actions = actions,
         colors = TopAppBarDefaults.topAppBarColors(
-            containerColor = cs.background
+            containerColor = if (isExpressive) cs.surface else cs.background
         )
     )
 }
@@ -671,6 +668,18 @@ fun SwiftTonalPillButton(
     tint: Color = MaterialTheme.colorScheme.onPrimary,
     containerColor: Color = MaterialTheme.colorScheme.primary
 ) {
+    if (LocalIsM3Expressive.current) {
+        M3ExpressiveButton(
+            text = text,
+            onClick = onClick,
+            modifier = modifier,
+            icon = icon,
+            size = M3ButtonSize.DEFAULT,
+            containerColor = containerColor,
+            contentColor = tint
+        )
+        return
+    }
     val haptics = rememberRevHaptics()
     val interaction = remember { MutableInteractionSource() }
     Surface(
@@ -716,26 +725,36 @@ fun SwiftSelectablePartPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val container = if (selected) {
-        MaterialTheme.colorScheme.primaryContainer
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh
-    }
-    val fg = if (selected) {
-        MaterialTheme.colorScheme.onPrimaryContainer
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    }
+    val isExpressive = LocalIsM3Expressive.current
+    val scheme = LocalRevMotionScheme.current
+    val cs = MaterialTheme.colorScheme
+    val container by animateColorAsState(
+        targetValue = if (selected) cs.primaryContainer else cs.surfaceContainerHigh,
+        animationSpec = scheme.fastEffects(),
+        label = "part_pill_bg"
+    )
+    val fg by animateColorAsState(
+        targetValue = if (selected) cs.onPrimaryContainer else cs.onSurfaceVariant,
+        animationSpec = scheme.fastEffects(),
+        label = "part_pill_fg"
+    )
 
     val haptics = rememberRevHaptics()
     val source = remember { MutableInteractionSource() }
+    // M3 Expressive toggle button shape morph: round pill when unselected -> rounded square (14dp) when selected
+    val targetRestRadius = if (isExpressive && selected) 14.dp else 22.dp
+    val shape = rememberPressMorphShape(
+        source = source,
+        restRadius = targetRestRadius,
+        pressedRadius = if (isExpressive) 8.dp else 14.dp
+    )
     Surface(
         onClick = {
             haptics.tick()
             onClick()
         },
         interactionSource = source,
-        shape = rememberPressMorphShape(source, restRadius = 22.dp, pressedRadius = 14.dp),
+        shape = shape,
         color = container,
         modifier = modifier
             .defaultMinSize(minHeight = 44.dp)
@@ -750,14 +769,14 @@ fun SwiftSelectablePartPill(
                 imageVector = if (selected) Icons.Rounded.Check else icon,
                 contentDescription = null,
                 tint = fg,
-                modifier = Modifier.size(17.dp)
+                modifier = Modifier.size(18.dp)
             )
             Column {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-                    fontWeight = FontWeight.SemiBold,
+                    style = if (isExpressive && selected) MaterialTheme.emphasizedTypography.labelLarge else MaterialTheme.typography.labelLarge,
+                    color = if (selected) cs.onPrimaryContainer else cs.onSurface,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -765,7 +784,7 @@ fun SwiftSelectablePartPill(
                     Text(
                         text = subtitle,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = cs.onSurfaceVariant,
                         maxLines = 1
                     )
                 }
@@ -782,24 +801,27 @@ fun StatusPill(
     icon: ImageVector? = null,
     modifier: Modifier = Modifier
 ) {
+    val isExpressive = LocalIsM3Expressive.current
+    val scheme = LocalRevMotionScheme.current
+    val bg by animateColorAsState(containerColor, scheme.defaultEffects(), label = "status_pill_bg")
+    val fg by animateColorAsState(color, scheme.defaultEffects(), label = "status_pill_fg")
     Surface(
         modifier = modifier,
         shape = CircleShape,
-        color = containerColor
+        color = bg
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             if (icon != null) {
-                Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(13.dp))
+                Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(14.dp))
             }
             Text(
                 text = text,
-                style = MaterialTheme.typography.labelMedium,
-                color = color,
-                fontWeight = FontWeight.SemiBold,
+                style = if (isExpressive) MaterialTheme.emphasizedTypography.labelMedium else MaterialTheme.typography.labelMedium,
+                color = fg,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -815,10 +837,12 @@ fun SectionHeader(
     trailing: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val isExpressive = LocalIsM3Expressive.current
+    val cs = MaterialTheme.colorScheme
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(top = 4.dp, bottom = 2.dp),
+            .padding(top = 6.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
@@ -828,23 +852,32 @@ fun SectionHeader(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (icon != null) {
-                Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (isExpressive) cs.primary else cs.onSurfaceVariant,
+                    modifier = Modifier.size(if (isExpressive) 18.dp else 16.dp)
+                )
             }
             Column {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontSize = 12.sp,
-                        letterSpacing = 0.4.sp,
-                        fontWeight = FontWeight.Medium
-                    ),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    style = if (isExpressive) {
+                        MaterialTheme.emphasizedTypography.titleSmall
+                    } else {
+                        MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 12.sp,
+                            letterSpacing = 0.4.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    },
+                    color = if (isExpressive) cs.primary else cs.onSurfaceVariant
                 )
                 if (!subtitle.isNullOrBlank()) {
                     Text(
                         text = subtitle,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = cs.onSurfaceVariant
                     )
                 }
             }
@@ -895,6 +928,7 @@ fun ActiveOperationsBanner(
     modifier: Modifier = Modifier
 ) {
     val vault = LocalVaultColors.current
+    val isExpressive = LocalIsM3Expressive.current
     AnimatedVisibility(visible = ops.isNotEmpty(), modifier = modifier) {
         Column(
             modifier = Modifier
@@ -918,15 +952,16 @@ fun ActiveOperationsBanner(
                 }
                 val progressFraction = (op.percent.coerceIn(0, 100)) / 100f
                 Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shape = RoundedCornerShape(if (isExpressive) 28.dp else 24.dp),
+                    color = if (isExpressive) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainer,
+                    tonalElevation = if (isExpressive) 2.dp else 0.dp,
                     modifier = Modifier.then(
                         if (onInspectProgress != null) Modifier.clickable(onClick = onInspectProgress) else Modifier
                     )
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -938,36 +973,60 @@ fun ActiveOperationsBanner(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(38.dp)
-                                        .clip(CircleShape)
-                                        .background(accentBg),
-                                    contentAlignment = Alignment.Center
-                                ) {
+                                if (isExpressive) {
                                     if (!op.done) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(18.dp),
-                                            strokeWidth = 2.2.dp,
-                                            color = accent
+                                        M3ExpressiveLoadingIndicator(
+                                            contained = true,
+                                            size = 44.dp,
+                                            indicatorColor = accent,
+                                            containerColor = accentBg
                                         )
                                     } else {
-                                        Icon(
-                                            imageVector = when {
+                                        M3ExpressiveShapeBadge(
+                                            icon = when {
                                                 hasWarnings -> Icons.Rounded.WarningAmber
                                                 op.ok -> Icons.Rounded.Check
                                                 else -> Icons.Rounded.ErrorOutline
                                             },
-                                            contentDescription = null,
-                                            tint = accent,
-                                            modifier = Modifier.size(18.dp)
+                                            shapeKind = if (op.ok) M3ShapeKind.COOKIE_9_SIDED else M3ShapeKind.SOFT_BURST,
+                                            containerColor = accentBg,
+                                            iconTint = accent,
+                                            size = 44.dp,
+                                            iconSize = 20.dp
                                         )
+                                    }
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(accentBg),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (!op.done) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(18.dp),
+                                                strokeWidth = 2.2.dp,
+                                                color = accent
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = when {
+                                                    hasWarnings -> Icons.Rounded.WarningAmber
+                                                    op.ok -> Icons.Rounded.Check
+                                                    else -> Icons.Rounded.ErrorOutline
+                                                },
+                                                contentDescription = null,
+                                                tint = accent,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
                                     }
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = op.title,
-                                        style = MaterialTheme.typography.titleSmall,
+                                        style = if (isExpressive) MaterialTheme.emphasizedTypography.titleSmall else MaterialTheme.typography.titleSmall,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -985,7 +1044,7 @@ fun ActiveOperationsBanner(
                                     }
                                     Text(
                                         text = meta,
-                                        style = MaterialTheme.typography.bodySmall,
+                                        style = MaterialTheme.typography.bodySmall.tabular(),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -993,8 +1052,18 @@ fun ActiveOperationsBanner(
                                 }
                             }
                             if (!op.done) {
-                                TextButton(onClick = { onCancel(op.opid) }) {
-                                    Text("Cancel", color = vault.danger)
+                                if (isExpressive) {
+                                    M3ExpressiveButton(
+                                        text = "Cancel",
+                                        onClick = { onCancel(op.opid) },
+                                        size = M3ButtonSize.SMALL,
+                                        containerColor = vault.dangerContainer,
+                                        contentColor = vault.onDangerContainer
+                                    )
+                                } else {
+                                    TextButton(onClick = { onCancel(op.opid) }) {
+                                        Text("Cancel", color = vault.danger)
+                                    }
                                 }
                             } else {
                                 IconButton(
@@ -1006,9 +1075,9 @@ fun ActiveOperationsBanner(
                             }
                         }
                         if (!op.done) {
-                            WavyProgressBar(
-                                progress = progressFraction,
-                                waveColor = accent,
+                            M3ExpressiveWavyLinearProgress(
+                                progress = if (op.percent in 1..99) progressFraction else null,
+                                color = accent,
                                 trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                                 animated = true
                             )
@@ -1059,9 +1128,10 @@ fun FriendlyInfoBanner(
     onAction: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val isExpressive = LocalIsM3Expressive.current
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(if (isExpressive) 28.dp else 24.dp),
         color = tint.copy(alpha = 0.14f).compositeOver(MaterialTheme.colorScheme.surfaceContainerHigh)
     ) {
         Row(
@@ -1069,21 +1139,46 @@ fun FriendlyInfoBanner(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(tint.copy(alpha = 0.22f).compositeOver(MaterialTheme.colorScheme.surfaceContainerHighest)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+            if (isExpressive) {
+                M3ExpressiveShapeBadge(
+                    icon = icon,
+                    shapeKind = M3ShapeKind.SOFT_BURST,
+                    containerColor = tint.copy(alpha = 0.22f).compositeOver(MaterialTheme.colorScheme.surfaceContainerHighest),
+                    iconTint = tint,
+                    size = 44.dp,
+                    iconSize = 20.dp
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(tint.copy(alpha = 0.22f).compositeOver(MaterialTheme.colorScheme.surfaceContainerHighest)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+                }
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                Text(
+                    text = title,
+                    style = if (isExpressive) MaterialTheme.emphasizedTypography.titleSmall else MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (actionLabel != null && onAction != null) {
-                TextButton(onClick = onAction) { Text(actionLabel, color = tint) }
+                if (isExpressive) {
+                    M3ExpressiveButton(
+                        text = actionLabel,
+                        onClick = onAction,
+                        size = M3ButtonSize.SMALL,
+                        containerColor = tint.copy(alpha = 0.2f).compositeOver(MaterialTheme.colorScheme.surfaceContainerHighest),
+                        contentColor = tint
+                    )
+                } else {
+                    TextButton(onClick = onAction) { Text(actionLabel, color = tint) }
+                }
             }
         }
     }
@@ -1097,26 +1192,42 @@ fun EmptyVaultState(
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null
 ) {
+    val isExpressive = LocalIsM3Expressive.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 28.dp),
+            .padding(horizontal = 24.dp, vertical = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(64.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primaryContainer),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(28.dp))
+        if (isExpressive) {
+            M3ExpressiveShapeBadge(
+                icon = icon,
+                shapeKind = M3ShapeKind.COOKIE_12_SIDED,
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                size = 80.dp,
+                iconSize = 34.dp
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(64.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(28.dp))
+            }
         }
-        Text(text = title, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+        Text(
+            text = title,
+            style = if (isExpressive) MaterialTheme.emphasizedTypography.titleLarge else MaterialTheme.typography.titleMedium,
+            textAlign = TextAlign.Center
+        )
         Text(
             text = subtitle,
-            style = MaterialTheme.typography.bodySmall,
+            style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
         )
@@ -1136,6 +1247,23 @@ fun DestructiveConfirmDialog(
     onDismiss: () -> Unit
 ) {
     val vault = LocalVaultColors.current
+    if (LocalIsM3Expressive.current) {
+        M3ExpressiveDialog(
+            title = title,
+            onDismiss = onDismiss,
+            icon = Icons.Rounded.WarningAmber,
+            iconShape = M3ShapeKind.SOFT_BURST,
+            iconContainerColor = MaterialTheme.colorScheme.errorContainer,
+            iconTint = MaterialTheme.colorScheme.onErrorContainer,
+            confirmLabel = confirmLabel,
+            onConfirm = onConfirm,
+            confirmDestructive = true,
+            confirmTag = "confirm_destructive_button"
+        ) {
+            Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        return
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = { Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = vault.danger) },
@@ -1171,6 +1299,19 @@ fun VaultModeSegmentedBar(
     backupTag: String = "mode_tab_backup",
     restoreTag: String = "mode_tab_restore"
 ) {
+    if (LocalIsM3Expressive.current) {
+        M3ExpressiveConnectedButtonGroup(
+            options = listOf(
+                M3ConnectedOption("0", backupLabel, Icons.Rounded.CloudUpload, backupTag),
+                M3ConnectedOption("1", restoreLabel, Icons.Rounded.Restore, restoreTag)
+            ),
+            selectedId = selectedIndex.toString(),
+            onSelect = { id -> onSelect(id.toIntOrNull() ?: 0) },
+            modifier = modifier,
+            height = 46.dp
+        )
+        return
+    }
     val cs = MaterialTheme.colorScheme
     val haptics = rememberRevHaptics()
     val options = listOf(

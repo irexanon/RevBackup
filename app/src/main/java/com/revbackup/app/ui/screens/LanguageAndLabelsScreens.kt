@@ -33,6 +33,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.revbackup.app.data.preferences.CustomAppLabel
 import com.revbackup.app.ui.components.*
+import com.revbackup.app.ui.theme.LocalIsM3Expressive
+import com.revbackup.app.ui.theme.emphasizedTypography
 import com.revbackup.core.model.AppEntry
 import java.util.UUID
 
@@ -263,9 +265,17 @@ fun ManageAppLabelsScreen(
     }
 
     if (confirmDeleteAll) {
+        val isM3Expressive = LocalIsM3Expressive.current
         AlertDialog(
             onDismissRequest = { confirmDeleteAll = false },
-            title = { Text("Delete all labels?") },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = if (isM3Expressive) cs.surfaceContainerHigh else AlertDialogDefaults.containerColor,
+            title = {
+                Text(
+                    "Delete all labels?",
+                    style = if (isM3Expressive) MaterialTheme.emphasizedTypography.titleLarge else MaterialTheme.typography.headlineSmall
+                )
+            },
             text = { Text("This removes all custom labels and unassigns them from your apps.") },
             confirmButton = {
                 TextButton(
@@ -553,9 +563,17 @@ private fun CreateEditLabelScreen(
                         .thenBy { it.label.lowercase() }
                 )
         }
+        val isM3Expressive = LocalIsM3Expressive.current
         AlertDialog(
             onDismissRequest = { showAssignAppsDialog = false },
-            title = { Text("Assign apps (${assignedPackages.size})") },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = if (isM3Expressive) cs.surfaceContainerHigh else AlertDialogDefaults.containerColor,
+            title = {
+                Text(
+                    "Assign apps (${assignedPackages.size})",
+                    style = if (isM3Expressive) MaterialTheme.emphasizedTypography.titleLarge else MaterialTheme.typography.headlineSmall
+                )
+            },
             text = {
                 Column(
                     modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),

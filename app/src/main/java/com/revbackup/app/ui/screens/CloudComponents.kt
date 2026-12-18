@@ -21,6 +21,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.revbackup.core.model.*
 import com.revbackup.app.ui.components.*
+import com.revbackup.app.ui.theme.LocalIsM3Expressive
 import com.revbackup.app.ui.theme.LocalVaultColors
 
 internal enum class CloudProviderFlow {
@@ -374,11 +375,15 @@ internal fun CloudEnginesCard(
                         .testTag("cloud_fetch_binaries_button")
                 ) {
                     if (isInstallingRclone) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = cs.onPrimary
-                        )
+                        if (LocalIsM3Expressive.current) {
+                            M3ExpressiveLoadingIndicator(size = 18.dp, indicatorColor = cs.onPrimary)
+                        } else {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = cs.onPrimary
+                            )
+                        }
                         Spacer(Modifier.width(8.dp))
                         Text("Installing rclone…", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     } else {

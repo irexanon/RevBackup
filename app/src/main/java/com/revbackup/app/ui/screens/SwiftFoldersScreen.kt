@@ -87,9 +87,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.revbackup.app.ui.components.DestructiveConfirmDialog
+import com.revbackup.app.ui.components.M3ExpressiveSheetDragHandle
 import com.revbackup.app.ui.components.RevNativeFolderPickerDialog
 import com.revbackup.app.ui.components.VaultCard
+import com.revbackup.app.ui.theme.LocalIsM3Expressive
 import com.revbackup.app.ui.theme.LocalVaultColors
+import com.revbackup.app.ui.theme.emphasizedTypography
 import com.revbackup.core.api.RevFormatters
 import com.revbackup.core.model.DirectoryEntry
 import com.revbackup.core.model.FolderBookmark
@@ -655,16 +658,28 @@ internal fun SwiftFoldersScreen(
             }
 
             if (showSelOptions) {
+                val isM3Expressive = LocalIsM3Expressive.current
                 ModalBottomSheet(
                     onDismissRequest = { showSelOptions = false },
                     containerColor = cs.surfaceContainer,
+                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                    dragHandle = {
+                        if (isM3Expressive) M3ExpressiveSheetDragHandle()
+                        else androidx.compose.material3.BottomSheetDefaults.DragHandle()
+                    },
                     sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
                 ) {
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Text("Backup strategy", style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold), color = cs.onSurface, modifier = Modifier.align(Alignment.CenterHorizontally))
+                        Text(
+                            "Backup strategy",
+                            style = if (isM3Expressive) MaterialTheme.emphasizedTypography.titleLarge
+                            else MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = cs.onSurface,
+                            modifier = Modifier.align(Alignment.CenterHorizontally)
+                        )
                         Surface(
                             onClick = { selFull = true },
                             shape = RoundedCornerShape(18.dp),
@@ -723,9 +738,17 @@ internal fun SwiftFoldersScreen(
             }
             if (confirmSel) {
                 val isDelete = selectAction == 2
+                val isM3Expressive = LocalIsM3Expressive.current
                 androidx.compose.material3.AlertDialog(
                     onDismissRequest = { confirmSel = false },
-                    title = { Text(if (isDelete) "Delete local backups?" else "Restore latest backups?") },
+                    shape = RoundedCornerShape(28.dp),
+                    containerColor = if (isM3Expressive) cs.surfaceContainerHigh else androidx.compose.material3.AlertDialogDefaults.containerColor,
+                    title = {
+                        Text(
+                            if (isDelete) "Delete local backups?" else "Restore latest backups?",
+                            style = if (isM3Expressive) MaterialTheme.emphasizedTypography.titleLarge else MaterialTheme.typography.headlineSmall
+                        )
+                    },
                     text = {
                         Text(
                             if (isDelete) "All local backups of ${chosen.size} selected folder setup(s) will be permanently deleted."
@@ -1305,9 +1328,15 @@ internal fun SwiftFoldersScreen(
                     var toDevice by remember { mutableStateOf(true) }
                     var toCloud by remember { mutableStateOf(false) }
 
+                    val isM3Expressive = LocalIsM3Expressive.current
                     ModalBottomSheet(
                         onDismissRequest = { showBackupStrategySheet = false },
                         containerColor = cs.surfaceContainerLow,
+                        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                        dragHandle = {
+                            if (isM3Expressive) M3ExpressiveSheetDragHandle()
+                            else androidx.compose.material3.BottomSheetDefaults.DragHandle()
+                        },
                         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
                     ) {
                         Column(
@@ -1320,7 +1349,8 @@ internal fun SwiftFoldersScreen(
                         ) {
                             Text(
                                 text = "Backup strategy",
-                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                                style = if (isM3Expressive) MaterialTheme.emphasizedTypography.titleLarge
+                                else MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
                                 color = cs.onSurface,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.fillMaxWidth()
@@ -1460,9 +1490,15 @@ internal fun SwiftFoldersScreen(
                 // Swift Restore Strategy Bottom Sheet (21-47-31-36)
                 pendingRestoreRecord?.let { rec ->
                     var restoreStrategyIdx by remember { mutableIntStateOf(0) }
+                    val isM3Expressive = LocalIsM3Expressive.current
                     ModalBottomSheet(
                         onDismissRequest = { pendingRestoreRecord = null },
                         containerColor = cs.surfaceContainerLow,
+                        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                        dragHandle = {
+                            if (isM3Expressive) M3ExpressiveSheetDragHandle()
+                            else androidx.compose.material3.BottomSheetDefaults.DragHandle()
+                        },
                         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
                     ) {
                         Column(
@@ -1475,7 +1511,8 @@ internal fun SwiftFoldersScreen(
                         ) {
                             Text(
                                 text = "Restore strategy",
-                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                                style = if (isM3Expressive) MaterialTheme.emphasizedTypography.titleLarge
+                                else MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
                                 color = cs.onSurface,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.fillMaxWidth()
@@ -1621,13 +1658,25 @@ internal fun SwiftFoldersScreen(
     }
 
     if (showQuickSheet) {
+        val isM3Expressive = LocalIsM3Expressive.current
         ModalBottomSheet(
             onDismissRequest = { showQuickSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = cs.surfaceContainer
+            containerColor = cs.surfaceContainer,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            dragHandle = {
+                if (isM3Expressive) M3ExpressiveSheetDragHandle()
+                else androidx.compose.material3.BottomSheetDefaults.DragHandle()
+            }
         ) {
             Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Quick actions", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = cs.onSurface, modifier = Modifier.padding(bottom = 8.dp))
+                Text(
+                    "Quick actions",
+                    style = if (isM3Expressive) MaterialTheme.emphasizedTypography.titleLarge
+                    else MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = cs.onSurface,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
                 @Composable
                 fun QRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
                     Row(

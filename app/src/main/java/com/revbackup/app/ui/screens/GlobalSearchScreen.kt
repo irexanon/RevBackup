@@ -31,8 +31,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.revbackup.core.api.RevFormatters
 import com.revbackup.core.model.*
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import com.revbackup.app.ui.components.*
+import com.revbackup.app.ui.theme.LocalIsM3Expressive
+import com.revbackup.app.ui.theme.LocalRevMotionScheme
 import com.revbackup.app.ui.theme.LocalVaultColors
+import com.revbackup.app.ui.theme.emphasizedTypography
+import com.revbackup.app.ui.theme.pressBounce
 
 private enum class GlobalSearchFilter(val label: String) {
     ALL("All"),
@@ -72,6 +79,8 @@ fun GlobalSearchScreen(
     onOpenSchedules: () -> Unit
 ) {
     val vault = LocalVaultColors.current
+    val isExpressive = LocalIsM3Expressive.current
+    val groupGap = if (isExpressive) 2.dp else 5.dp
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(GlobalSearchFilter.ALL) }
     val focusRequester = remember { FocusRequester() }
@@ -256,10 +265,10 @@ fun GlobalSearchScreen(
 
                     Surface(
                         shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        color = if (isExpressive) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.surfaceContainerHigh,
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp)
+                            .height(if (isExpressive) 52.dp else 48.dp)
                             .testTag("global_search_input")
                     ) {
                         Row(
@@ -323,20 +332,39 @@ fun GlobalSearchScreen(
                 ) {
                     items(GlobalSearchFilter.entries) { f ->
                         val selected = filter == f
+                        val chipScheme = LocalRevMotionScheme.current
+                        val chipSource = remember { MutableInteractionSource() }
+                        val chipRadius by animateDpAsState(
+                            targetValue = if (isExpressive) (if (selected) 20.dp else 12.dp) else 20.dp,
+                            animationSpec = chipScheme.fastSpatial(),
+                            label = "gs_chip_r_${f.name}"
+                        )
+                        val chipBg by animateColorAsState(
+                            targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer else if (isExpressive) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer,
+                            animationSpec = chipScheme.fastEffects(),
+                            label = "gs_chip_bg_${f.name}"
+                        )
                         Surface(
                             onClick = { filter = f },
-                            shape = CircleShape,
-                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                            interactionSource = chipSource,
+                            shape = RoundedCornerShape(chipRadius),
+                            color = chipBg,
                             contentColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.defaultMinSize(minHeight = 38.dp)
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 38.dp)
+                                .then(if (isExpressive) Modifier.pressBounce(chipSource, 0.96f) else Modifier)
                         ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 modifier = Modifier.padding(horizontal = 15.dp, vertical = 8.dp)
                             ) {
+                                if (isExpressive && selected) {
+                                    Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(15.dp))
+                                }
                                 Text(
                                     text = f.label,
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = if (isExpressive && selected) MaterialTheme.emphasizedTypography.labelMedium else MaterialTheme.typography.labelMedium,
                                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
                                 )
                             }
@@ -366,7 +394,7 @@ fun GlobalSearchScreen(
 
                     if (matchedQuickActions.isNotEmpty()) {
                         item {
-                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(groupGap)) {
                                 SectionHeader(title = "Quick actions")
                                 matchedQuickActions.forEachIndexed { idx, act ->
                                     ConnectedGroupItem(
@@ -385,7 +413,7 @@ fun GlobalSearchScreen(
 
                     if (matchedApps.isNotEmpty()) {
                         item {
-                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(groupGap)) {
                                 SectionHeader(
                                     title = if (q.isEmpty()) "Apps" else "Apps (${matchedApps.size})",
                                     trailing = {
@@ -451,7 +479,7 @@ fun GlobalSearchScreen(
 
                     if (matchedBackups.isNotEmpty()) {
                         item {
-                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(groupGap)) {
                                 SectionHeader(title = "Saved snapshots (${matchedBackups.size})")
                                 matchedBackups.forEachIndexed { idx, rec ->
                                     ConnectedGroupItem(
@@ -478,7 +506,7 @@ fun GlobalSearchScreen(
 
                     if (matchedTools.isNotEmpty()) {
                         item {
-                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(groupGap)) {
                                 SectionHeader(title = "Phone data & tools")
                                 matchedTools.forEachIndexed { idx, tool ->
                                     ConnectedGroupItem(
@@ -504,7 +532,7 @@ fun GlobalSearchScreen(
 
                     if (matchedCloud.isNotEmpty()) {
                         item {
-                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(groupGap)) {
                                 SectionHeader(title = "Cloud destinations")
                                 matchedCloud.forEachIndexed { idx, dest ->
                                     ConnectedGroupItem(
@@ -523,7 +551,7 @@ fun GlobalSearchScreen(
 
                     if (matchedPathBackups.isNotEmpty()) {
                         item {
-                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(groupGap)) {
                                 SectionHeader(title = "Saved folder backups (${matchedPathBackups.size})")
                                 matchedPathBackups.forEachIndexed { idx, rec ->
                                     ConnectedGroupItem(
@@ -542,7 +570,7 @@ fun GlobalSearchScreen(
 
                     if (matchedSpecialBackups.isNotEmpty()) {
                         item {
-                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(groupGap)) {
                                 SectionHeader(title = "Saved phone data (${matchedSpecialBackups.size})")
                                 matchedSpecialBackups.forEachIndexed { idx, rec ->
                                     val isMsg = rec.categories.any { it == "messages" || it == "rcs" }
@@ -566,7 +594,7 @@ fun GlobalSearchScreen(
 
                     if (matchedSchedules.isNotEmpty()) {
                         item {
-                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(groupGap)) {
                                 SectionHeader(title = "Schedules")
                                 matchedSchedules.forEachIndexed { idx, job ->
                                     val destLabel = destinations.firstOrNull { it.id == job.destId }?.name

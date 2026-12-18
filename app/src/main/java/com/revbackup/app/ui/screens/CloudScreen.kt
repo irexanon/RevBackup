@@ -30,7 +30,9 @@ import androidx.compose.ui.unit.sp
 import com.revbackup.core.api.RevFormatters
 import com.revbackup.core.model.*
 import com.revbackup.app.ui.components.*
+import com.revbackup.app.ui.theme.LocalIsM3Expressive
 import com.revbackup.app.ui.theme.LocalVaultColors
+import com.revbackup.app.ui.theme.emphasizedTypography
 import com.revbackup.app.ui.viewmodel.CloudUiState
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -78,6 +80,7 @@ fun CloudScreen(
 ) {
     val vault = LocalVaultColors.current
     val cs = MaterialTheme.colorScheme
+    val isExpressive = LocalIsM3Expressive.current
     var showProviderGallery by remember { mutableStateOf(false) }
     var activeProviderSetup by remember { mutableStateOf<CloudProviderOption?>(null) }
     var editingDestination by remember { mutableStateOf<DestinationConfig?>(null) }
@@ -115,8 +118,7 @@ fun CloudScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Cloud",
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        style = if (isExpressive) MaterialTheme.emphasizedTypography.headlineMedium else MaterialTheme.typography.titleLarge.copy(fontSize = 22.sp, fontWeight = FontWeight.SemiBold),
                         color = cs.onSurface
                     )
                     Text(
@@ -128,12 +130,24 @@ fun CloudScreen(
                     )
                 }
                 Spacer(Modifier.width(8.dp))
-                SwiftTonalPillButton(
-                    text = "Add",
-                    icon = Icons.Rounded.Add,
-                    onClick = { showProviderGallery = true },
-                    modifier = Modifier.testTag("cloud_add_button")
-                )
+                if (isExpressive) {
+                    M3ExpressiveButton(
+                        text = "Add",
+                        onClick = { showProviderGallery = true },
+                        icon = Icons.Rounded.Add,
+                        size = M3ButtonSize.SMALL,
+                        containerColor = cs.primaryContainer,
+                        contentColor = cs.onPrimaryContainer,
+                        modifier = Modifier.testTag("cloud_add_button")
+                    )
+                } else {
+                    SwiftTonalPillButton(
+                        text = "Add",
+                        icon = Icons.Rounded.Add,
+                        onClick = { showProviderGallery = true },
+                        modifier = Modifier.testTag("cloud_add_button")
+                    )
+                }
             }
         }
 
@@ -150,7 +164,7 @@ fun CloudScreen(
                     else -> vault.onVerifiedContainer
                 }
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(if (isExpressive) 28.dp else 20.dp),
                     color = bg,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -168,11 +182,19 @@ fun CloudScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             if (state.cloudBusy) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.2.dp,
-                                    color = fg
-                                )
+                                if (isExpressive) {
+                                    M3ExpressiveLoadingIndicator(
+                                        contained = false,
+                                        size = 24.dp,
+                                        indicatorColor = fg
+                                    )
+                                } else {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.2.dp,
+                                        color = fg
+                                    )
+                                }
                             } else {
                                 Icon(
                                     imageVector = if (state.cloudStatusIsError) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
@@ -190,7 +212,7 @@ fun CloudScreen(
                             if (!state.cloudBusy) {
                                 IconButton(
                                     onClick = onClearCloudStatus,
-                                    modifier = Modifier.size(32.dp)
+                                    modifier = Modifier.minimumInteractiveComponentSize()
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Close,
@@ -202,14 +224,24 @@ fun CloudScreen(
                             }
                         }
                         if (state.cloudBusy) {
-                            LinearProgressIndicator(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(4.dp)
-                                    .clip(CircleShape),
-                                color = fg,
-                                trackColor = fg.copy(alpha = 0.2f)
-                            )
+                            if (isExpressive) {
+                                M3ExpressiveWavyLinearProgress(
+                                    progress = null,
+                                    color = fg,
+                                    trackColor = fg.copy(alpha = 0.22f),
+                                    strokeWidth = 3.5.dp,
+                                    amplitude = 2.5.dp
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(4.dp)
+                                        .clip(CircleShape),
+                                    color = fg,
+                                    trackColor = fg.copy(alpha = 0.2f)
+                                )
+                            }
                         }
                     }
                 }
@@ -219,8 +251,8 @@ fun CloudScreen(
         if (!hasAnyCloud) {
             item {
                 Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = cs.surfaceContainer,
+                    shape = RoundedCornerShape(if (isExpressive) 28.dp else 22.dp),
+                    color = if (isExpressive) cs.surfaceContainerLow else cs.surfaceContainer,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -230,23 +262,34 @@ fun CloudScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(60.dp)
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(cs.secondaryContainer),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.CloudOff,
-                                contentDescription = null,
-                                tint = cs.onSecondaryContainer,
-                                modifier = Modifier.size(30.dp)
+                        if (isExpressive) {
+                            M3ExpressiveShapeBadge(
+                                icon = Icons.Rounded.CloudOff,
+                                shapeKind = M3ShapeKind.COOKIE_9_SIDED,
+                                containerColor = cs.secondaryContainer,
+                                iconTint = cs.onSecondaryContainer,
+                                size = 76.dp,
+                                iconSize = 34.dp
                             )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(60.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(cs.secondaryContainer),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CloudOff,
+                                    contentDescription = null,
+                                    tint = cs.onSecondaryContainer,
+                                    modifier = Modifier.size(30.dp)
+                                )
+                            }
                         }
                         Text(
                             text = "Not connected",
-                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                            style = if (isExpressive) MaterialTheme.emphasizedTypography.headlineSmall else MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
                             color = cs.onSurface
                         )
                         Text(
@@ -256,17 +299,29 @@ fun CloudScreen(
                             textAlign = TextAlign.Center
                         )
                         Spacer(Modifier.height(4.dp))
-                        Button(
-                            onClick = { showProviderGallery = true },
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("cloud_empty_add_button")
-                        ) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Add cloud service", fontWeight = FontWeight.SemiBold)
+                        if (isExpressive) {
+                            M3ExpressiveButton(
+                                text = "Add cloud service",
+                                onClick = { showProviderGallery = true },
+                                icon = Icons.Rounded.Add,
+                                size = M3ButtonSize.MEDIUM,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("cloud_empty_add_button")
+                            )
+                        } else {
+                            Button(
+                                onClick = { showProviderGallery = true },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("cloud_empty_add_button")
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Add cloud service", fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
                 }
@@ -277,14 +332,14 @@ fun CloudScreen(
                 item {
                     val totalSyncedEntries = state.rcloneBackups.size + state.gdriveBackups.size + state.telegramBackups.size
                     Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = cs.surfaceContainer,
+                        shape = RoundedCornerShape(if (isExpressive) 28.dp else 18.dp),
+                        color = if (isExpressive) cs.surfaceContainerLow else cs.surfaceContainer,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(16.dp),
+                                .padding(if (isExpressive) 20.dp else 16.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
                             Row(
@@ -297,24 +352,35 @@ fun CloudScreen(
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(44.dp)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(cs.primaryContainer),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = destinationIcon(primaryCloud.type),
-                                            contentDescription = null,
-                                            tint = cs.onPrimaryContainer,
-                                            modifier = Modifier.size(22.dp)
+                                    if (isExpressive) {
+                                        M3ExpressiveShapeBadge(
+                                            icon = destinationIcon(primaryCloud.type),
+                                            shapeKind = M3ShapeKind.COOKIE_7_SIDED,
+                                            containerColor = cs.primaryContainer,
+                                            iconTint = cs.onPrimaryContainer,
+                                            size = 48.dp,
+                                            iconSize = 22.dp
                                         )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(44.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(cs.primaryContainer),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = destinationIcon(primaryCloud.type),
+                                                contentDescription = null,
+                                                tint = cs.onPrimaryContainer,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        }
                                     }
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = primaryCloud.name,
-                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            style = if (isExpressive) MaterialTheme.emphasizedTypography.titleMedium else MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                             color = cs.onSurface,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -342,40 +408,60 @@ fun CloudScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Button(
-                                    onClick = { onTestDestination(primaryCloud.id) },
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(44.dp)
-                                ) {
-                                    Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Test")
+                                val browseAction = {
+                                    val isGdrive = primaryCloud.type in listOf("gdrive", "drive")
+                                    if (isGdrive && state.binaryStatus.companionInstalled) {
+                                        onListGdriveBackups(primaryCloud.id)
+                                    } else if (primaryCloud.type in listOf("rclone", "gdrive", "drive", "s3", "webdav", "saf")) {
+                                        onListRcloneBackups(primaryCloud.id)
+                                    } else {
+                                        onTestDestination(primaryCloud.id)
+                                    }
                                 }
-                                FilledTonalButton(
-                                    onClick = {
-                                        val isGdrive = primaryCloud.type in listOf("gdrive", "drive")
-                                        if (isGdrive && state.binaryStatus.companionInstalled) {
-                                            onListGdriveBackups(primaryCloud.id)
-                                        } else if (primaryCloud.type in listOf("rclone", "gdrive", "drive", "s3", "webdav", "saf")) {
-                                            onListRcloneBackups(primaryCloud.id)
-                                        } else {
-                                            onTestDestination(primaryCloud.id)
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.filledTonalButtonColors(
-                                        containerColor = cs.surfaceContainerHigh,
-                                        contentColor = cs.onSurface
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(44.dp)
-                                ) {
-                                    Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Browse")
+                                if (isExpressive) {
+                                    M3ExpressiveButton(
+                                        text = "Test",
+                                        onClick = { onTestDestination(primaryCloud.id) },
+                                        icon = Icons.Rounded.Sync,
+                                        size = M3ButtonSize.DEFAULT,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    M3ExpressiveButton(
+                                        text = "Browse",
+                                        onClick = browseAction,
+                                        icon = Icons.Rounded.FolderOpen,
+                                        size = M3ButtonSize.DEFAULT,
+                                        containerColor = cs.secondaryContainer,
+                                        contentColor = cs.onSecondaryContainer,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                } else {
+                                    Button(
+                                        onClick = { onTestDestination(primaryCloud.id) },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(44.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Test")
+                                    }
+                                    FilledTonalButton(
+                                        onClick = browseAction,
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = cs.surfaceContainerHigh,
+                                            contentColor = cs.onSurface
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(44.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Browse")
+                                    }
                                 }
                             }
                         }
@@ -784,7 +870,11 @@ fun CloudScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                 modifier = Modifier.padding(horizontal = 8.dp)
                                             ) {
-                                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                                if (isExpressive) {
+                                                    M3ExpressiveLoadingIndicator(size = 20.dp)
+                                                } else {
+                                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                                }
                                                 Text(
                                                     text = if (isRestoring) "Restoring…" else "Downloading…",
                                                     style = MaterialTheme.typography.labelMedium,

@@ -40,10 +40,14 @@ import com.revbackup.core.api.RevFormatters
 import com.revbackup.core.model.*
 import com.revbackup.app.data.preferences.UiPreferences
 import com.revbackup.app.ui.components.*
+import androidx.compose.animation.core.animateDpAsState
 import com.revbackup.app.ui.theme.AppThemeStyle
+import com.revbackup.app.ui.theme.LocalIsM3Expressive
+import com.revbackup.app.ui.theme.LocalRevMotionScheme
 import com.revbackup.app.ui.theme.LocalVaultColors
 import com.revbackup.app.ui.theme.MonoFontFamily
 import com.revbackup.app.ui.theme.ThemePreference
+import com.revbackup.app.ui.theme.emphasizedTypography
 import com.revbackup.app.ui.theme.pressBounce
 import com.revbackup.app.ui.theme.rememberRevHaptics
 
@@ -125,6 +129,8 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val vault = LocalVaultColors.current
+    val isExpressive = LocalIsM3Expressive.current
+    val groupGap = if (isExpressive) 2.dp else 5.dp
     val systemDark = isSystemInDarkTheme()
     val previewDark = when (uiPreferences.theme) {
         ThemePreference.DARK -> true
@@ -178,7 +184,7 @@ fun SettingsScreen(
                 }
                 Text(
                     text = "Settings",
-                    style = MaterialTheme.typography.titleLarge,
+                    style = if (isExpressive) MaterialTheme.emphasizedTypography.headlineMedium else MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onSurface
                 )
             }
@@ -192,7 +198,7 @@ fun SettingsScreen(
             val curP3 = if (uiPreferences.dynamicColor) MaterialTheme.colorScheme.tertiary else if (previewDark) activeStyle.previewTertiaryDark else activeStyle.previewTertiaryLight
             val curSurface = if (uiPreferences.dynamicColor) MaterialTheme.colorScheme.surfaceContainerHigh else if (previewDark) activeStyle.previewSurfaceDark else activeStyle.previewSurfaceLight
 
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(groupGap)) {
                 SettingsGroupHeader("Appearance")
 
                 ConnectedGroupItem(
@@ -293,7 +299,7 @@ fun SettingsScreen(
                 else -> "Auto"
             }
             val needsShizukuGrant = shizukuStatus.running && !shizukuStatus.permissionGranted
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(groupGap)) {
                 SettingsGroupHeader("Access & privileges")
 
                 ConnectedGroupItem(
@@ -330,7 +336,7 @@ fun SettingsScreen(
 
         // 3. Backup content
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(groupGap)) {
                 SettingsGroupHeader("Backup content")
 
                 val appCompressionSummary = CompressionCodec.fromApiKey(config.compression).summaryLabel
@@ -400,7 +406,7 @@ fun SettingsScreen(
 
         // 3. Storage and security
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(groupGap)) {
                 SettingsGroupHeader("Storage and security")
 
                 val effectiveBackupDir = config.backupsDir.ifBlank { overview.backupsDirectory.ifBlank { "/sdcard/RevBackup" } }
@@ -444,7 +450,7 @@ fun SettingsScreen(
 
         // 4. Notifications
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(groupGap)) {
                 SettingsGroupHeader("Notifications")
 
                 ConnectedGroupItem(
@@ -485,7 +491,7 @@ fun SettingsScreen(
 
         // 5. Tools & diagnostics
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(groupGap)) {
                 SettingsGroupHeader("Tools & diagnostics")
 
                 ConnectedGroupItem(
@@ -571,7 +577,7 @@ fun SettingsScreen(
 
         // 6. Contact & info
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(groupGap)) {
                 SettingsGroupHeader("Contact & info")
 
                 ConnectedGroupItem(
@@ -616,7 +622,9 @@ fun SettingsScreen(
         ModalBottomSheet(
             onDismissRequest = { showColorThemeSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = RoundedCornerShape(topStart = if (isExpressive) 28.dp else 24.dp, topEnd = if (isExpressive) 28.dp else 24.dp),
+            dragHandle = if (isExpressive) ({ M3ExpressiveSheetDragHandle() }) else ({ BottomSheetDefaults.DragHandle() })
         ) {
             Column(
                 modifier = Modifier
@@ -630,7 +638,7 @@ fun SettingsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = "Color theme",
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                        style = if (isExpressive) MaterialTheme.emphasizedTypography.headlineSmall else MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                     )
                     Text(
                         text = "Pick a palette across Home, Apps, Schedules & Settings",
@@ -651,6 +659,12 @@ fun SettingsScreen(
                             val p3 = if (previewDark) style.previewTertiaryDark else style.previewTertiaryLight
                             val pSurface = if (previewDark) style.previewSurfaceDark else style.previewSurfaceLight
                             val cardSource = remember { MutableInteractionSource() }
+                            val scheme = LocalRevMotionScheme.current
+                            val cardRadius by animateDpAsState(
+                                targetValue = if (isExpressive) (if (selected) 28.dp else 20.dp) else 22.dp,
+                                animationSpec = scheme.fastSpatial(),
+                                label = "theme_card_r_${style.name}"
+                            )
                             Surface(
                                 onClick = {
                                     haptics.confirm()
@@ -658,9 +672,9 @@ fun SettingsScreen(
                                     showColorThemeSheet = false
                                 },
                                 interactionSource = cardSource,
-                                shape = RoundedCornerShape(22.dp),
+                                shape = RoundedCornerShape(cardRadius),
                                 color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                border = if (selected) BorderStroke(1.8.dp, MaterialTheme.colorScheme.primary)
+                                border = if (isExpressive) null else if (selected) BorderStroke(1.8.dp, MaterialTheme.colorScheme.primary)
                                 else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
                                 modifier = Modifier
                                     .weight(1f)
@@ -744,7 +758,26 @@ fun SettingsScreen(
     if (showThemeModeDialog) {
         AlertDialog(
             onDismissRequest = { showThemeModeDialog = false },
-            title = { Text("App theme mode") },
+            shape = RoundedCornerShape(if (isExpressive) 28.dp else 24.dp),
+            containerColor = if (isExpressive) MaterialTheme.colorScheme.surfaceContainerHigh else AlertDialogDefaults.containerColor,
+            icon = if (isExpressive) {
+                {
+                    M3ExpressiveShapeBadge(
+                        icon = Icons.Rounded.BrightnessMedium,
+                        shapeKind = M3ShapeKind.COOKIE_7_SIDED,
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        size = 48.dp,
+                        iconSize = 22.dp
+                    )
+                }
+            } else null,
+            title = {
+                Text(
+                    "App theme mode",
+                    style = if (isExpressive) MaterialTheme.emphasizedTypography.headlineSmall else MaterialTheme.typography.headlineSmall
+                )
+            },
             text = {
                 Column(
                     modifier = Modifier.selectableGroup(),
@@ -754,7 +787,7 @@ fun SettingsScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(14.dp))
                                 .selectable(
                                     selected = uiPreferences.theme == pref,
                                     onClick = {
@@ -793,7 +826,26 @@ fun SettingsScreen(
         )
         AlertDialog(
             onDismissRequest = { showAccessModeDialog = false },
-            title = { Text("Operation mode") },
+            shape = RoundedCornerShape(if (isExpressive) 28.dp else 24.dp),
+            containerColor = if (isExpressive) MaterialTheme.colorScheme.surfaceContainerHigh else AlertDialogDefaults.containerColor,
+            icon = if (isExpressive) {
+                {
+                    M3ExpressiveShapeBadge(
+                        icon = Icons.Rounded.AdminPanelSettings,
+                        shapeKind = M3ShapeKind.COOKIE_12_SIDED,
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        size = 48.dp,
+                        iconSize = 22.dp
+                    )
+                }
+            } else null,
+            title = {
+                Text(
+                    "Operation mode",
+                    style = if (isExpressive) MaterialTheme.emphasizedTypography.headlineSmall else MaterialTheme.typography.headlineSmall
+                )
+            },
             text = {
                 Column(
                     modifier = Modifier.selectableGroup(),
@@ -804,7 +856,7 @@ fun SettingsScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(14.dp))
                                 .selectable(
                                     selected = selected,
                                     onClick = {
@@ -835,7 +887,26 @@ fun SettingsScreen(
         var pass by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showConfigPortabilityDialog = false },
-            title = { Text("Encrypted settings backup") },
+            shape = RoundedCornerShape(if (isExpressive) 28.dp else 24.dp),
+            containerColor = if (isExpressive) MaterialTheme.colorScheme.surfaceContainerHigh else AlertDialogDefaults.containerColor,
+            icon = if (isExpressive) {
+                {
+                    M3ExpressiveShapeBadge(
+                        icon = Icons.Rounded.ImportExport,
+                        shapeKind = M3ShapeKind.SOFT_BURST,
+                        containerColor = vault.verifiedContainer,
+                        iconTint = vault.onVerifiedContainer,
+                        size = 48.dp,
+                        iconSize = 22.dp
+                    )
+                }
+            } else null,
+            title = {
+                Text(
+                    "Encrypted settings backup",
+                    style = if (isExpressive) MaterialTheme.emphasizedTypography.headlineSmall else MaterialTheme.typography.headlineSmall
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SecretTextField(
@@ -844,13 +915,23 @@ fun SettingsScreen(
                         label = "Settings passphrase",
                         supportingText = "Minimum 4 characters"
                     )
-                    Button(
-                        onClick = { onExportConfig(pass) },
-                        enabled = pass.length >= 4,
-                        shape = CircleShape,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Export current settings")
+                    if (isExpressive) {
+                        M3ExpressiveButton(
+                            text = "Export current settings",
+                            onClick = { onExportConfig(pass) },
+                            enabled = pass.length >= 4,
+                            size = M3ButtonSize.DEFAULT,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        Button(
+                            onClick = { onExportConfig(pass) },
+                            enabled = pass.length >= 4,
+                            shape = CircleShape,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Export current settings")
+                        }
                     }
                     if (configExports.isNotEmpty()) {
                         HorizontalDivider()
@@ -878,9 +959,10 @@ fun SettingsScreen(
 
 @Composable
 private fun SettingsGroupHeader(title: String) {
+    val isExpressive = LocalIsM3Expressive.current
     Text(
         text = title,
-        style = MaterialTheme.typography.titleSmall,
+        style = if (isExpressive) MaterialTheme.emphasizedTypography.titleSmall else MaterialTheme.typography.titleSmall,
         color = MaterialTheme.colorScheme.primary,
         modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
     )

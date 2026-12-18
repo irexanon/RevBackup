@@ -53,9 +53,16 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import com.revbackup.app.R
 import com.revbackup.app.ui.components.*
+import com.revbackup.app.ui.theme.LocalIsM3Expressive
+import com.revbackup.app.ui.theme.LocalRevMotionScheme
 import com.revbackup.app.ui.theme.LocalVaultColors
+import com.revbackup.app.ui.theme.emphasizedTypography
+import com.revbackup.app.ui.theme.pressBounce
 import com.revbackup.core.model.EnvironmentOverview
 import com.revbackup.core.model.ShizukuStatus
 import kotlinx.coroutines.delay
@@ -158,9 +165,10 @@ fun SplashScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    val isExpSplash = LocalIsM3Expressive.current
                     Text(
                         text = "RevBackup",
-                        style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.ExtraBold),
+                        style = if (isExpSplash) MaterialTheme.emphasizedTypography.displaySmall else MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.ExtraBold),
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
@@ -177,13 +185,23 @@ fun SplashScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.alpha(alpha)
             ) {
-                WavyProgressBar(
-                    progress = 0.68f,
-                    waveColor = primary,
-                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    animated = true,
-                    modifier = Modifier.width(148.dp)
-                )
+                if (LocalIsM3Expressive.current) {
+                    M3ExpressiveWavyLinearProgress(
+                        progress = 0.68f,
+                        color = primary,
+                        trackColor = MaterialTheme.colorScheme.secondaryContainer,
+                        showStopIndicator = false,
+                        modifier = Modifier.width(156.dp)
+                    )
+                } else {
+                    WavyProgressBar(
+                        progress = 0.68f,
+                        waveColor = primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        animated = true,
+                        modifier = Modifier.width(148.dp)
+                    )
+                }
                 Text(
                     text = "RevBackup Vault",
                     style = MaterialTheme.typography.labelSmall,
@@ -206,6 +224,7 @@ fun GettingStartedScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val cs = MaterialTheme.colorScheme
     val vault = LocalVaultColors.current
+    val isExpressive = LocalIsM3Expressive.current
     var resumeTick by remember { mutableIntStateOf(0) }
 
     var hasNotifications by remember {
@@ -275,26 +294,39 @@ fun GettingStartedScreen(
                     .padding(horizontal = 20.dp, vertical = 14.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Button(
-                    onClick = onGetStarted,
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .widthIn(max = 560.dp)
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .testTag("onboarding_get_started_button")
-                ) {
-                    Text(
+                if (isExpressive) {
+                    M3ExpressiveButton(
                         text = "Continue",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
+                        onClick = onGetStarted,
+                        icon = Icons.AutoMirrored.Rounded.ArrowForward,
+                        size = M3ButtonSize.MEDIUM,
+                        modifier = Modifier
+                            .widthIn(max = 560.dp)
+                            .fillMaxWidth()
+                            .testTag("onboarding_get_started_button")
                     )
-                    Spacer(Modifier.width(8.dp))
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
+                } else {
+                    Button(
+                        onClick = onGetStarted,
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .widthIn(max = 560.dp)
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("onboarding_get_started_button")
+                    ) {
+                        Text(
+                            text = "Continue",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
         }
@@ -360,8 +392,8 @@ fun GettingStartedScreen(
 
                 // Clean Welcome Card
                 Surface(
-                    shape = RoundedCornerShape(26.dp),
-                    color = cs.surfaceContainer,
+                    shape = RoundedCornerShape(if (isExpressive) 28.dp else 26.dp),
+                    color = if (isExpressive) cs.surfaceContainerLow else cs.surfaceContainer,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -389,7 +421,7 @@ fun GettingStartedScreen(
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
                                     text = "Welcome to RevBackup",
-                                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                    style = if (isExpressive) MaterialTheme.emphasizedTypography.headlineSmall else MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                                     color = cs.onSurface
                                 )
                                 Text(
@@ -403,7 +435,7 @@ fun GettingStartedScreen(
                 }
 
                 // Permissions Section right inside Setup Step 1
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(if (isExpressive) 2.dp else 6.dp)) {
                     Text(
                         text = "Permissions",
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
@@ -544,6 +576,7 @@ fun AccessModeVerificationScreen(
 ) {
     val cs = MaterialTheme.colorScheme
     val vault = LocalVaultColors.current
+    val isExpressive = LocalIsM3Expressive.current
     val scope = rememberCoroutineScope()
 
     var selectedMode by rememberSaveable { mutableStateOf<String?>("auto") }
@@ -603,38 +636,56 @@ fun AccessModeVerificationScreen(
                     selectedMode == "shizuku" && !shizukuReady -> "Shizuku not ready"
                     else -> "Finish setup"
                 }
-                Button(
-                    onClick = {
-                        selectedMode?.let { onComplete(it) }
-                    },
-                    enabled = ctaEnabled,
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .widthIn(max = 560.dp)
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .testTag("onboarding_complete_button")
-                ) {
-                    if (isDetecting) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = cs.onPrimary
-                        )
-                        Spacer(Modifier.width(10.dp))
-                    }
-                    Text(
+                if (isExpressive && !isDetecting) {
+                    M3ExpressiveButton(
                         text = ctaLabel,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
+                        onClick = { selectedMode?.let { onComplete(it) } },
+                        icon = if (ctaEnabled) Icons.Rounded.Check else null,
+                        enabled = ctaEnabled,
+                        size = M3ButtonSize.MEDIUM,
+                        modifier = Modifier
+                            .widthIn(max = 560.dp)
+                            .fillMaxWidth()
+                            .testTag("onboarding_complete_button")
                     )
-                    if (ctaEnabled) {
-                        Spacer(Modifier.width(8.dp))
-                        Icon(
-                            imageVector = Icons.Rounded.Check,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
+                } else {
+                    Button(
+                        onClick = {
+                            selectedMode?.let { onComplete(it) }
+                        },
+                        enabled = ctaEnabled,
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .widthIn(max = 560.dp)
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("onboarding_complete_button")
+                    ) {
+                        if (isDetecting) {
+                            if (isExpressive) {
+                                M3ExpressiveLoadingIndicator(size = 20.dp, indicatorColor = cs.onPrimary)
+                            } else {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = cs.onPrimary
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                        }
+                        Text(
+                            text = ctaLabel,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
                         )
+                        if (ctaEnabled) {
+                            Spacer(Modifier.width(8.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -785,11 +836,15 @@ fun AccessModeVerificationScreen(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 if (isDetecting) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(22.dp),
-                                        strokeWidth = 2.4.dp,
-                                        color = cs.primary
-                                    )
+                                    if (isExpressive) {
+                                        M3ExpressiveLoadingIndicator(size = 26.dp, indicatorColor = cs.primary)
+                                    } else {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(22.dp),
+                                            strokeWidth = 2.4.dp,
+                                            color = cs.primary
+                                        )
+                                    }
                                 } else {
                                     Icon(
                                         imageVector = if (modeReady) Icons.Rounded.CheckCircle else Icons.Rounded.Info,
@@ -913,20 +968,46 @@ private fun ModeSelectionCard(
     testTag: String
 ) {
     val cs = MaterialTheme.colorScheme
-    val border = if (selected) {
+    val isExpressive = LocalIsM3Expressive.current
+    val scheme = LocalRevMotionScheme.current
+    val interaction = remember { MutableInteractionSource() }
+    val cardRadius by animateDpAsState(
+        targetValue = if (isExpressive) (if (selected) 28.dp else 20.dp) else 20.dp,
+        animationSpec = scheme.fastSpatial(),
+        label = "mode_card_r"
+    )
+    val border = if (isExpressive) {
+        null
+    } else if (selected) {
         BorderStroke(1.8.dp, cs.primary)
     } else {
         BorderStroke(1.dp, cs.outlineVariant)
     }
-    val container = if (selected) cs.secondaryContainer else cs.surfaceContainer
+    val container by animateColorAsState(
+        targetValue = when {
+            selected -> cs.secondaryContainer
+            isExpressive -> cs.surfaceContainerLow
+            else -> cs.surfaceContainer
+        },
+        animationSpec = scheme.fastEffects(),
+        label = "mode_card_bg"
+    )
+    val shapeKind = when (testTag) {
+        "mode_option_auto" -> M3ShapeKind.COOKIE_12_SIDED
+        "mode_option_root" -> M3ShapeKind.SOFT_BURST
+        "mode_option_shizuku" -> M3ShapeKind.SUNNY
+        else -> M3ShapeKind.CLOVER_4_LEAF
+    }
 
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(20.dp),
+        interactionSource = interaction,
+        shape = RoundedCornerShape(cardRadius),
         color = container,
         border = border,
         modifier = Modifier
             .fillMaxWidth()
+            .then(if (isExpressive) Modifier.pressBounce(interaction, 0.98f) else Modifier)
             .testTag(testTag)
     ) {
         Column(
@@ -940,19 +1021,31 @@ private fun ModeSelectionCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (selected) cs.primary else cs.surfaceContainerHigh),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = if (selected) cs.onPrimary else cs.primary,
-                        modifier = Modifier.size(20.dp)
+                if (isExpressive) {
+                    M3ExpressiveShapeBadge(
+                        icon = icon,
+                        shapeKind = shapeKind,
+                        containerColor = if (selected) cs.primary else cs.surfaceContainerHigh,
+                        iconTint = if (selected) cs.onPrimary else cs.primary,
+                        size = 44.dp,
+                        iconSize = 20.dp,
+                        morphed = selected
                     )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (selected) cs.primary else cs.surfaceContainerHigh),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = if (selected) cs.onPrimary else cs.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
                 Column(
                     modifier = Modifier.weight(1f),
@@ -960,7 +1053,7 @@ private fun ModeSelectionCard(
                 ) {
                     Text(
                         text = title,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        style = if (isExpressive) MaterialTheme.emphasizedTypography.titleMedium else MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = if (selected) cs.onSecondaryContainer else cs.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis

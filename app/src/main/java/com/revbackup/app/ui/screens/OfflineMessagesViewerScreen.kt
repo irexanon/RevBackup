@@ -19,6 +19,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.revbackup.app.ui.components.M3ExpressiveLoadingIndicator
+import com.revbackup.app.ui.theme.LocalIsM3Expressive
 import com.revbackup.app.ui.theme.MonoFontFamily
 import com.revbackup.core.model.OfflineChatMessage
 import com.revbackup.core.model.OfflineConversationSummary
@@ -233,7 +235,11 @@ fun OfflineMessagesViewerScreen(
 
                 if (isLoading) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator()
+                        if (LocalIsM3Expressive.current) {
+                            M3ExpressiveLoadingIndicator(size = 48.dp, contained = true)
+                        } else {
+                            CircularProgressIndicator()
+                        }
                     }
                 } else {
                     val q = searchQuery.trim()

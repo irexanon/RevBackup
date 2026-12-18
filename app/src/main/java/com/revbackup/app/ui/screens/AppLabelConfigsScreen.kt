@@ -21,7 +21,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.revbackup.app.ShortcutsActivity
 import com.revbackup.app.ui.components.*
+import com.revbackup.app.ui.theme.LocalIsM3Expressive
 import com.revbackup.app.ui.theme.LocalVaultColors
+import com.revbackup.app.ui.theme.emphasizedTypography
 import com.revbackup.core.model.AppLabelConfig
 import com.revbackup.core.model.MultipleBackupStrategy
 import com.revbackup.core.model.PerPartSizeLimits
@@ -275,11 +277,15 @@ private fun AppLabelConfigEditorSheet(
         listOf("apk", "media")
     }
 
+    val isM3Expressive = LocalIsM3Expressive.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = cs.surfaceContainerLow,
-        dragHandle = { BottomSheetDefaults.DragHandle() }
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = {
+            if (isM3Expressive) M3ExpressiveSheetDragHandle() else BottomSheetDefaults.DragHandle()
+        }
     ) {
         LazyColumn(
             modifier = Modifier
@@ -292,7 +298,7 @@ private fun AppLabelConfigEditorSheet(
             item {
                 Text(
                     text = if (initial.name.isBlank()) "New label rule" else "Edit label rule",
-                    style = MaterialTheme.typography.titleLarge,
+                    style = if (isM3Expressive) MaterialTheme.emphasizedTypography.titleLarge else MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold
                 )
             }

@@ -49,9 +49,17 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.revbackup.app.ui.components.ActiveOperationsBanner
 import com.revbackup.app.ui.components.FloatingNavTab
 import com.revbackup.app.ui.components.FullWidthBottomNavBar
+import com.revbackup.app.ui.components.M3ButtonSize
+import com.revbackup.app.ui.components.M3ButtonStyle
+import com.revbackup.app.ui.components.M3ExpressiveButton
+import com.revbackup.app.ui.components.M3ExpressiveShapeBadge
+import com.revbackup.app.ui.components.M3ExpressiveSnackbarHost
+import com.revbackup.app.ui.components.M3ShapeKind
 import com.revbackup.app.ui.screens.*
+import com.revbackup.app.ui.theme.LocalIsM3Expressive
 import com.revbackup.app.ui.theme.ThemePreference
 import com.revbackup.app.ui.theme.RevBackupTheme
+import com.revbackup.app.ui.theme.emphasizedTypography
 import com.revbackup.app.ui.viewmodel.AppFilter
 import com.revbackup.app.ui.viewmodel.AppsScreenMode
 import com.revbackup.app.ui.viewmodel.RevBackupViewModel
@@ -142,25 +150,40 @@ class MainActivity : ComponentActivity() {
                                 .statusBarsPadding()
                                 .navigationBarsPadding()
                                 .padding(20.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            Text(
-                                text = "RevBackup recovered from a crash",
-                                style = MaterialTheme.typography.headlineSmall,
-                                color = MaterialTheme.colorScheme.error
-                            )
-                            Text(
-                                text = "Copy this error log to report the issue, or continue launching RevBackup.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                M3ExpressiveShapeBadge(
+                                    icon = androidx.compose.material.icons.Icons.Rounded.Settings,
+                                    shapeKind = M3ShapeKind.SOFT_BURST,
+                                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                                    iconTint = MaterialTheme.colorScheme.onErrorContainer,
+                                    size = 52.dp,
+                                    iconSize = 24.dp
+                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "RevBackup recovered from a crash",
+                                        style = MaterialTheme.emphasizedTypography.headlineSmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                    Text(
+                                        text = "Copy this error log to report the issue, or continue launching RevBackup.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
                             Surface(
                                 modifier = Modifier.weight(1f).fillMaxWidth(),
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainer
+                                shape = RoundedCornerShape(24.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow
                             ) {
                                 androidx.compose.foundation.lazy.LazyColumn(
-                                    modifier = Modifier.fillMaxSize().padding(12.dp)
+                                    modifier = Modifier.fillMaxSize().padding(14.dp)
                                 ) {
                                     item {
                                         Text(
@@ -173,26 +196,28 @@ class MainActivity : ComponentActivity() {
                             }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                OutlinedButton(
+                                M3ExpressiveButton(
+                                    text = if (copied) "Copied" else "Copy error",
                                     onClick = {
                                         clipboard.setText(androidx.compose.ui.text.AnnotatedString(trace))
                                         copied = true
                                     },
+                                    style = M3ButtonStyle.OUTLINED,
+                                    size = M3ButtonSize.DEFAULT,
                                     modifier = Modifier.weight(1f).testTag("crash_copy_button")
-                                ) {
-                                    Text(if (copied) "Copied" else "Copy error")
-                                }
-                                Button(
+                                )
+                                M3ExpressiveButton(
+                                    text = "Continue",
                                     onClick = {
                                         runCatching { crashFile.delete() }
                                         crashText = null
                                     },
+                                    style = M3ButtonStyle.FILLED,
+                                    size = M3ButtonSize.DEFAULT,
                                     modifier = Modifier.weight(1f).testTag("crash_continue_button")
-                                ) {
-                                    Text("Continue")
-                                }
+                                )
                             }
                             TextButton(
                                 onClick = {
@@ -735,12 +760,21 @@ private fun RevBackupAppShell(
                                     }
                                 )
                             }
-                            SnackbarHost(
-                                hostState = snackbarHostState,
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .navigationBarsPadding()
-                            )
+                            if (LocalIsM3Expressive.current) {
+                                M3ExpressiveSnackbarHost(
+                                    hostState = snackbarHostState,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .navigationBarsPadding()
+                                )
+                            } else {
+                                SnackbarHost(
+                                    hostState = snackbarHostState,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .navigationBarsPadding()
+                                )
+                            }
                         }
                     }
                 }
@@ -1390,19 +1424,28 @@ private fun RevBackupAppShell(
                             }
                             }
                         }
-                        SnackbarHost(
-                            hostState = snackbarHostState,
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .navigationBarsPadding()
-                                .padding(horizontal = 16.dp, vertical = 8.dp)
-                        ) { data ->
-                            Snackbar(
-                                snackbarData = data,
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                contentColor = MaterialTheme.colorScheme.onSurface,
-                                shape = RoundedCornerShape(14.dp)
+                        if (LocalIsM3Expressive.current) {
+                            M3ExpressiveSnackbarHost(
+                                hostState = snackbarHostState,
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .navigationBarsPadding()
                             )
+                        } else {
+                            SnackbarHost(
+                                hostState = snackbarHostState,
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .navigationBarsPadding()
+                                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                            ) { data ->
+                                Snackbar(
+                                    snackbarData = data,
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -1425,16 +1468,21 @@ private fun RevBackupAppShell(
                             }
                         },
                         snackbarHost = {
-                            SnackbarHost(hostState = snackbarHostState) { data ->
-                                Snackbar(
-                                    snackbarData = data,
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    contentColor = MaterialTheme.colorScheme.onSurface,
-                                    shape = RoundedCornerShape(14.dp)
-                                )
+                            if (LocalIsM3Expressive.current) {
+                                M3ExpressiveSnackbarHost(hostState = snackbarHostState)
+                            } else {
+                                SnackbarHost(hostState = snackbarHostState) { data ->
+                                    Snackbar(
+                                        snackbarData = data,
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                        contentColor = MaterialTheme.colorScheme.onSurface,
+                                        shape = RoundedCornerShape(14.dp)
+                                    )
+                                }
                             }
                         }
                     ) { innerPadding ->
+                        val isExpressiveShell = LocalIsM3Expressive.current
                         Row(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -1442,7 +1490,13 @@ private fun RevBackupAppShell(
                                 .statusBarsPadding()
                         ) {
                             if (useRail) {
-                                NavigationRail(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+                                NavigationRail(
+                                    containerColor = if (isExpressiveShell) {
+                                        MaterialTheme.colorScheme.surfaceContainerLow
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainer
+                                    }
+                                ) {
                                     Spacer(Modifier.height(12.dp))
                                     tabs.forEach { tab ->
                                         val selected = currentTab == tab.index
@@ -1455,7 +1509,16 @@ private fun RevBackupAppShell(
                                                     contentDescription = tab.label
                                                 )
                                             },
-                                            label = { Text(tab.label) },
+                                            label = {
+                                                Text(
+                                                    text = tab.label,
+                                                    style = if (isExpressiveShell && selected) {
+                                                        MaterialTheme.emphasizedTypography.labelMedium
+                                                    } else {
+                                                        MaterialTheme.typography.labelMedium
+                                                    }
+                                                )
+                                            },
                                             modifier = Modifier.testTag(tab.tag)
                                         )
                                     }

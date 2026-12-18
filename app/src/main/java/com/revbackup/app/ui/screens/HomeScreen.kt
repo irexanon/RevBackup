@@ -71,9 +71,13 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import com.revbackup.app.ui.theme.AppThemeStyle
 import com.revbackup.app.ui.theme.LocalDynamicColor
+import com.revbackup.app.ui.theme.LocalIsM3Expressive
 import com.revbackup.app.ui.theme.LocalThemeStyle
 import com.revbackup.app.ui.theme.MonoFontFamily
+import com.revbackup.app.ui.theme.emphasizedTypography
+import com.revbackup.app.ui.theme.opticalInnerRadius
 import com.revbackup.app.ui.theme.pressBounce
+import com.revbackup.app.ui.theme.rememberPressMorphShape
 import com.revbackup.app.ui.theme.rememberRevHaptics
 import com.revbackup.app.ui.theme.tabular
 
@@ -292,55 +296,95 @@ fun HomeScreen(
                     }
                 }
             } else {
+                // Google M3 Expressive Editorial Header + Contained Search Trigger
                 item {
-                    Row(
+                    val modeChipLabel = when {
+                        !RevFeatureFlags.isCloudEnabled -> "Local Vault"
+                        overview.isRooted -> "Root Ready"
+                        shizukuStatus.permissionGranted -> "Shizuku"
+                        else -> "Standard"
+                    }
+                    Column(
                         modifier = Modifier
                             .animateItem()
                             .fillMaxWidth()
-                            .padding(top = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(top = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        Text(
-                            text = "RevBackup",
-                            style = MaterialTheme.typography.titleLarge.copy(
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.SemiBold
-                            ),
-                            color = cs.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            val searchSource = remember { MutableInteractionSource() }
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "RevBackup",
+                                    style = MaterialTheme.emphasizedTypography.headlineMedium,
+                                    color = cs.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (backedUpAppsCount > 0) {
+                                        "$backedUpAppsCount of ${userAppsCount.coerceAtLeast(backedUpAppsCount)} apps protected"
+                                    } else {
+                                        "Zero-friction device vault"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                             Surface(
-                                onClick = {
-                                    haptics.click()
-                                    onNavigate(HomeDestination.GLOBAL_SEARCH)
-                                },
-                                interactionSource = searchSource,
                                 shape = CircleShape,
-                                color = cs.surfaceContainerHigh,
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .size(44.dp)
-                                    .pressBounce(searchSource, 0.92f)
-                                    .testTag("home_search_button")
+                                color = if (overview.isRooted || shizukuStatus.permissionGranted) {
+                                    cs.primaryContainer
+                                } else {
+                                    cs.surfaceContainerHigh
+                                }
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Search,
-                                        contentDescription = "Search apps, backups & settings",
-                                        tint = cs.onSurface,
-                                        modifier = Modifier.size(20.dp)
+                                        imageVector = when {
+                                            overview.isRooted -> Icons.Rounded.Verified
+                                            shizukuStatus.permissionGranted -> Icons.Rounded.Bolt
+                                            else -> Icons.Rounded.Shield
+                                        },
+                                        contentDescription = null,
+                                        tint = if (overview.isRooted || shizukuStatus.permissionGranted) {
+                                            cs.onPrimaryContainer
+                                        } else {
+                                            cs.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = modeChipLabel,
+                                        style = MaterialTheme.emphasizedTypography.labelMedium,
+                                        color = if (overview.isRooted || shizukuStatus.permissionGranted) {
+                                            cs.onPrimaryContainer
+                                        } else {
+                                            cs.onSurfaceVariant
+                                        },
+                                        maxLines = 1
                                     )
                                 }
                             }
                         }
+
+                        M3ExpressiveSearchTriggerBar(
+                            placeholder = "Search apps, backups, settings…",
+                            onClick = {
+                                haptics.click()
+                                onNavigate(HomeDestination.GLOBAL_SEARCH)
+                            },
+                            modifier = Modifier.testTag("home_search_button")
+                        )
                     }
                 }
             }
@@ -361,96 +405,229 @@ fun HomeScreen(
                         label = "home_operation_accent"
                     )
                     val opSource = remember { MutableInteractionSource() }
-                    OutlinedCard(
-                        onClick = {
-                            haptics.click()
-                            onInspectProgress()
-                        },
-                        interactionSource = opSource,
-                        shape = MaterialTheme.shapes.extraLarge,
-                        colors = CardDefaults.outlinedCardColors(containerColor = cs.surfaceContainer),
-                        border = BorderStroke(1.dp, accent.copy(alpha = 0.65f)),
-                        elevation = CardDefaults.outlinedCardElevation(),
-                        modifier = Modifier
-                            .animateItem()
-                            .pressBounce(opSource, 0.98f)
-                            .fillMaxWidth()
-                            .testTag("home_active_op_banner")
-                    ) {
-                        Column(
+                    if (isSwiftTheme) {
+                        OutlinedCard(
+                            onClick = {
+                                haptics.click()
+                                onInspectProgress()
+                            },
+                            interactionSource = opSource,
+                            shape = MaterialTheme.shapes.extraLarge,
+                            colors = CardDefaults.outlinedCardColors(containerColor = cs.surfaceContainer),
+                            border = BorderStroke(1.dp, accent.copy(alpha = 0.65f)),
+                            elevation = CardDefaults.outlinedCardElevation(),
                             modifier = Modifier
+                                .animateItem()
+                                .pressBounce(opSource, 0.98f)
                                 .fillMaxWidth()
-                                .padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                                .testTag("home_active_op_banner")
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                AnimatedContent(
-                                    targetState = primaryOp.done,
-                                    transitionSpec = { RevMotion.fadeThrough() },
-                                    label = "home_operation_status"
-                                ) { done ->
-                                    if (done) {
-                                        Icon(
-                                            imageVector = if (isSuccess) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
-                                            contentDescription = null,
-                                            tint = accent,
-                                            modifier = Modifier.size(20.dp)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    AnimatedContent(
+                                        targetState = primaryOp.done,
+                                        transitionSpec = { RevMotion.fadeThrough() },
+                                        label = "home_operation_status"
+                                    ) { done ->
+                                        if (done) {
+                                            Icon(
+                                                imageVector = if (isSuccess) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
+                                                contentDescription = null,
+                                                tint = accent,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        } else {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(18.dp),
+                                                strokeWidth = 2.2.dp,
+                                                color = accent
+                                            )
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = primaryOp.title.ifBlank {
+                                                if (primaryOp.done) "Task finished" else "Backup in progress"
+                                            },
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
+                                        Text(
+                                            text = primaryOp.phase.ifBlank { "Tap to view details" },
+                                            style = MaterialTheme.typography.bodySmall.tabular(),
+                                            color = cs.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (primaryOp.done) {
+                                        IconButton(
+                                            onClick = { onDismissOp(primaryOp.opid) },
+                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                        ) {
+                                            Icon(Icons.Rounded.Close, contentDescription = "Dismiss", modifier = Modifier.size(18.dp))
+                                        }
                                     } else {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(18.dp),
-                                            strokeWidth = 2.2.dp,
-                                            color = accent
-                                        )
+                                        TextButton(onClick = { onCancelOp(primaryOp.opid) }) {
+                                            Text("Cancel", color = vault.danger)
+                                        }
                                     }
                                 }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = primaryOp.title.ifBlank {
-                                            if (primaryOp.done) "Task finished" else "Backup in progress"
-                                        },
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                AnimatedVisibility(
+                                    visible = !primaryOp.done,
+                                    enter = expandVertically(animationSpec = RevMotion.defaultSpatial()) +
+                                        fadeIn(animationSpec = RevMotion.defaultEffects()),
+                                    exit = shrinkVertically(animationSpec = RevMotion.defaultSpatial()) +
+                                        fadeOut(animationSpec = RevMotion.fastEffects())
+                                ) {
+                                    WavyProgressBar(
+                                        progress = (primaryOp.percent.coerceIn(0, 100)) / 100f,
+                                        waveColor = accent,
+                                        trackColor = cs.surfaceContainerHighest,
+                                        animated = true
                                     )
-                                    Text(
-                                        text = primaryOp.phase.ifBlank { "Tap to view details" },
-                                        style = MaterialTheme.typography.bodySmall.tabular(),
-                                        color = cs.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                if (primaryOp.done) {
-                                    IconButton(
-                                        onClick = { onDismissOp(primaryOp.opid) },
-                                        modifier = Modifier.minimumInteractiveComponentSize()
-                                    ) {
-                                        Icon(Icons.Rounded.Close, contentDescription = "Dismiss", modifier = Modifier.size(18.dp))
-                                    }
-                                } else {
-                                    TextButton(onClick = { onCancelOp(primaryOp.opid) }) {
-                                        Text("Cancel", color = vault.danger)
-                                    }
                                 }
                             }
-                            AnimatedVisibility(
-                                visible = !primaryOp.done,
-                                enter = expandVertically(animationSpec = RevMotion.defaultSpatial()) +
-                                    fadeIn(animationSpec = RevMotion.defaultEffects()),
-                                exit = shrinkVertically(animationSpec = RevMotion.defaultSpatial()) +
-                                    fadeOut(animationSpec = RevMotion.fastEffects())
+                        }
+                    } else {
+                        // Pure Google M3 Expressive Active Task Card (borderless tonal container + morphing loader + wavy bar)
+                        val bannerContainer by animateColorAsState(
+                            targetValue = when {
+                                isFailed -> cs.errorContainer
+                                isSuccess -> vault.verifiedContainer
+                                else -> cs.primaryContainer
+                            },
+                            animationSpec = RevMotion.defaultEffects(),
+                            label = "m3e_op_container"
+                        )
+                        val bannerOnContainer = when {
+                            isFailed -> cs.onErrorContainer
+                            isSuccess -> vault.onVerifiedContainer
+                            else -> cs.onPrimaryContainer
+                        }
+                        val opMorphShape = rememberPressMorphShape(opSource, restRadius = 28.dp, pressedRadius = 18.dp)
+                        Surface(
+                            onClick = {
+                                haptics.click()
+                                onInspectProgress()
+                            },
+                            interactionSource = opSource,
+                            shape = opMorphShape,
+                            color = bannerContainer,
+                            contentColor = bannerOnContainer,
+                            modifier = Modifier
+                                .animateItem()
+                                .pressBounce(opSource, 0.985f)
+                                .fillMaxWidth()
+                                .testTag("home_active_op_banner")
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(18.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                WavyProgressBar(
-                                    progress = (primaryOp.percent.coerceIn(0, 100)) / 100f,
-                                    waveColor = accent,
-                                    trackColor = cs.surfaceContainerHighest,
-                                    animated = true
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    AnimatedContent(
+                                        targetState = primaryOp.done,
+                                        transitionSpec = { RevMotion.fadeThrough() },
+                                        label = "m3e_home_operation_status"
+                                    ) { done ->
+                                        if (done) {
+                                            M3ExpressiveShapeBadge(
+                                                icon = if (isSuccess) Icons.Rounded.Check else Icons.Rounded.ErrorOutline,
+                                                shapeKind = if (isSuccess) M3ShapeKind.COOKIE_9_SIDED else M3ShapeKind.SOFT_BURST,
+                                                containerColor = accent,
+                                                iconTint = if (isFailed) cs.onError else cs.onPrimary,
+                                                size = 44.dp,
+                                                iconSize = 20.dp
+                                            )
+                                        } else {
+                                            M3ExpressiveLoadingIndicator(
+                                                size = 44.dp,
+                                                contained = true,
+                                                indicatorColor = cs.primary,
+                                                containerColor = cs.surface
+                                            )
+                                        }
+                                    }
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = primaryOp.title.ifBlank {
+                                                if (primaryOp.done) "Task finished" else "Backup in progress"
+                                            },
+                                            style = MaterialTheme.emphasizedTypography.titleSmall,
+                                            color = bannerOnContainer,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = primaryOp.phase.ifBlank { "Tap to inspect progress" },
+                                            style = MaterialTheme.typography.bodySmall.tabular(),
+                                            color = bannerOnContainer.copy(alpha = 0.82f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (primaryOp.done) {
+                                        IconButton(
+                                            onClick = { onDismissOp(primaryOp.opid) },
+                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Close,
+                                                contentDescription = "Dismiss",
+                                                tint = bannerOnContainer,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    } else {
+                                        Surface(
+                                            onClick = { onCancelOp(primaryOp.opid) },
+                                            shape = CircleShape,
+                                            color = cs.surface.copy(alpha = 0.72f),
+                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                        ) {
+                                            Text(
+                                                text = "Cancel",
+                                                style = MaterialTheme.emphasizedTypography.labelMedium,
+                                                color = vault.danger,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                AnimatedVisibility(
+                                    visible = !primaryOp.done,
+                                    enter = expandVertically(animationSpec = RevMotion.defaultSpatial()) +
+                                        fadeIn(animationSpec = RevMotion.defaultEffects()),
+                                    exit = shrinkVertically(animationSpec = RevMotion.defaultSpatial()) +
+                                        fadeOut(animationSpec = RevMotion.fastEffects())
+                                ) {
+                                    M3ExpressiveWavyLinearProgress(
+                                        progress = (primaryOp.percent.coerceIn(0, 100)) / 100f,
+                                        color = accent,
+                                        trackColor = cs.surface.copy(alpha = 0.5f),
+                                        animated = true
+                                    )
+                                }
                             }
                         }
                     }
@@ -834,162 +1011,116 @@ fun HomeScreen(
                     }
                 }
             } else {
-                // Non-Swift Expressive M3 Overview Card
+                // Pure Google M3 Expressive Bento Overview Hero Card (CornerExtraLarge 28dp + optical 16dp nested surfaces + wavy gauges)
                 item {
+                    val coverageFrac = remember(userAppsCount, backedUpAppsCount) {
+                        val denom = userAppsCount.coerceAtLeast(backedUpAppsCount).coerceAtLeast(1)
+                        (backedUpAppsCount.toFloat() / denom.toFloat()).coerceIn(0f, 1f)
+                    }
+                    val coveragePct = (coverageFrac * 100f).toInt()
                     Column(
                         modifier = Modifier.animateItem(),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
-                            text = "OVERVIEW",
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                letterSpacing = 0.72.sp
-                            ),
-                            color = cs.primary,
-                            modifier = Modifier.padding(horizontal = 4.dp)
-                        )
-
-                        Card(
-                            shape = MaterialTheme.shapes.extraLarge,
-                            colors = CardDefaults.cardColors(
-                                containerColor = cs.secondaryContainer,
-                                contentColor = cs.onSecondaryContainer
-                            ),
-                            elevation = CardDefaults.cardElevation(),
+                        Surface(
+                            shape = RoundedCornerShape(28.dp),
+                            color = cs.secondaryContainer,
+                            contentColor = cs.onSecondaryContainer,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(
                                 modifier = Modifier.padding(20.dp),
                                 verticalArrangement = Arrangement.spacedBy(16.dp)
                             ) {
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = "INTERNAL STORAGE",
-                                                style = MaterialTheme.typography.labelMedium.copy(
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    letterSpacing = 0.72.sp
-                                                ),
-                                                color = cs.onSecondaryContainer
-                                            )
-                                            Surface(
-                                                shape = CircleShape,
-                                                color = cs.surface
-                                            ) {
-                                                Text(
-                                                    text = usedPctLabel,
-                                                    style = MaterialTheme.typography.labelMedium.tabular().copy(
-                                                        fontFamily = MonoFontFamily,
-                                                        fontWeight = FontWeight.SemiBold
-                                                    ),
-                                                    color = cs.primary,
-                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                                                )
-                                            }
-                                        }
+                                // Top Hero Row: Editorial Storage Metric + Wavy Coverage Ring
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = "INTERNAL STORAGE",
+                                            style = MaterialTheme.emphasizedTypography.labelSmall.copy(
+                                                letterSpacing = 0.85.sp
+                                            ),
+                                            color = cs.onSecondaryContainer.copy(alpha = 0.78f)
+                                        )
+                                        Text(
+                                            text = RevFormatters.formatBytes(storageStats.first),
+                                            style = MaterialTheme.emphasizedTypography.displaySmall.tabular(),
+                                            color = cs.onSecondaryContainer,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "free of ${RevFormatters.formatBytes(storageStats.second)} · $usedPctLabel",
+                                            style = MaterialTheme.typography.bodySmall.tabular(),
+                                            color = cs.onSecondaryContainer.copy(alpha = 0.82f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
 
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = buildAnnotatedString {
-                                                    withStyle(
-                                                        SpanStyle(
-                                                            fontWeight = FontWeight.Medium,
-                                                            fontSize = 20.sp,
-                                                            color = cs.onSurface
-                                                        )
-                                                    ) {
-                                                        append(RevFormatters.formatBytes(storageStats.first))
-                                                    }
-                                                    append(" ")
-                                                    withStyle(
-                                                        SpanStyle(
-                                                            fontSize = 13.5.sp,
-                                                            color = cs.onSecondaryContainer
-                                                        )
-                                                    ) {
-                                                        append("free of ${RevFormatters.formatBytes(storageStats.second)}")
-                                                    }
-                                                },
-                                                style = MaterialTheme.typography.bodyMedium.tabular(),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f)
-                                            )
+                                    Spacer(Modifier.width(12.dp))
 
-                                            val arrowSource = remember { MutableInteractionSource() }
-                                            Surface(
+                                    // Vault Coverage Wavy Ring (tappable -> Storage Details)
+                                    val arrowSource = remember { MutableInteractionSource() }
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(64.dp)
+                                            .clip(CircleShape)
+                                            .clickable(
+                                                interactionSource = arrowSource,
+                                                indication = LocalIndication.current,
                                                 onClick = {
                                                     haptics.click()
                                                     onNavigate(HomeDestination.STORAGE_LOCATION)
-                                                },
-                                                interactionSource = arrowSource,
-                                                shape = CircleShape,
-                                                color = cs.surface,
-                                                modifier = Modifier
-                                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                                                    .wrapContentSize(Alignment.Center)
-                                                    .size(34.dp)
-                                                    .pressBounce(arrowSource, 0.9f)
-                                                    .testTag("home_storage_strip")
-                                            ) {
-                                                Box(contentAlignment = Alignment.Center) {
-                                                    Icon(
-                                                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                                        contentDescription = "Storage details",
-                                                        tint = cs.primary,
-                                                        modifier = Modifier.size(18.dp)
-                                                    )
                                                 }
-                                            }
-                                        }
-
-                                        val usedFrac = storageStats.third.coerceIn(0.18f, 0.85f)
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            WavyProgressIndicator(
-                                                progress = 1f,
-                                                activeColor = cs.primary,
-                                                trackColor = Color.Transparent,
-                                                strokeWidth = 4.dp,
-                                                amplitude = 3.dp,
-                                                modifier = Modifier.weight(usedFrac)
                                             )
-                                            Box(
-                                                modifier = Modifier
-                                                    .weight(1f - usedFrac)
-                                                    .height(6.dp)
-                                                    .clip(CircleShape)
-                                                    .background(cs.surface),
-                                                contentAlignment = Alignment.CenterEnd
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .padding(end = 2.dp)
-                                                        .size(5.dp)
-                                                        .clip(CircleShape)
-                                                        .background(cs.primary)
-                                                )
-                                            }
+                                            .pressBounce(arrowSource, 0.92f)
+                                            .testTag("home_storage_strip")
+                                    ) {
+                                        M3ExpressiveWavyCircularProgress(
+                                            progress = coverageFrac.coerceAtLeast(0.06f),
+                                            size = 64.dp,
+                                            strokeWidth = 4.dp,
+                                            amplitude = 1.6.dp,
+                                            color = cs.primary,
+                                            trackColor = cs.surface.copy(alpha = 0.55f),
+                                            animated = false
+                                        )
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Text(
+                                                text = "$coveragePct%",
+                                                style = MaterialTheme.emphasizedTypography.labelLarge.tabular(),
+                                                color = cs.onSecondaryContainer
+                                            )
+                                            Text(
+                                                text = "safe",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                                color = cs.onSecondaryContainer.copy(alpha = 0.72f)
+                                            )
                                         }
+                                    }
                                 }
 
-                                // Embedded Root Status Sub-Card with M3E Morphing Scallop Badge
+                                // Official M3 Expressive Wavy Linear Progress Bar with 4dp Stop Indicator
+                                M3ExpressiveWavyLinearProgress(
+                                    progress = storageStats.third.coerceIn(0.08f, 0.94f),
+                                    color = cs.primary,
+                                    trackColor = cs.surface.copy(alpha = 0.65f),
+                                    animated = false
+                                )
+
+                                // Optical Nested Sub-Card (28dp outer - 12dp inner gap -> 16dp concentric radius)
+                                val nestedRadius = opticalInnerRadius(28.dp, 12.dp)
                                 Surface(
-                                    shape = RoundedCornerShape(20.dp),
+                                    shape = RoundedCornerShape(nestedRadius),
                                     color = cs.surface,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -998,28 +1129,30 @@ fun HomeScreen(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(12.dp),
+                                            .padding(14.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(14.dp)
                                     ) {
-                                        ExpressiveShapeBadge(
+                                        M3ExpressiveShapeBadge(
                                             icon = when {
                                                 overview.isRooted -> Icons.Rounded.Verified
                                                 shizukuStatus.permissionGranted -> Icons.Rounded.Bolt
                                                 overview.rootBinaryDenied -> Icons.Rounded.GppBad
                                                 else -> Icons.Rounded.Shield
                                             },
-                                            containerColor = statusAccent,
-                                            iconTint = cs.onPrimary,
+                                            shapeKind = if (overview.rootBinaryDenied) M3ShapeKind.SOFT_BURST else M3ShapeKind.COOKIE_12_SIDED,
+                                            containerColor = if (overview.rootBinaryDenied) cs.errorContainer else cs.primaryContainer,
+                                            iconTint = if (overview.rootBinaryDenied) cs.onErrorContainer else cs.onPrimaryContainer,
                                             size = 48.dp,
-                                            iconSize = 22.dp,
-                                            lobes = 12
+                                            iconSize = 22.dp
                                         )
-                                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
                                             Text(
-                                                text = "ROOT STATUS",
-                                                style = MaterialTheme.typography.labelMedium.copy(
-                                                    fontWeight = FontWeight.Medium,
+                                                text = "PRIVILEGE ENGINE",
+                                                style = MaterialTheme.emphasizedTypography.labelSmall.copy(
                                                     letterSpacing = 0.8.sp
                                                 ),
                                                 color = cs.onSurfaceVariant
@@ -1030,7 +1163,7 @@ fun HomeScreen(
                                             ) {
                                                 Text(
                                                     text = rootStatusTitle,
-                                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                    style = MaterialTheme.emphasizedTypography.titleMedium,
                                                     color = statusAccent
                                                 )
                                                 Text(
@@ -1042,6 +1175,19 @@ fun HomeScreen(
                                                 )
                                             }
                                         }
+                                        IconButton(
+                                            onClick = {
+                                                haptics.click()
+                                                onNavigate(HomeDestination.STORAGE_LOCATION)
+                                            },
+                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                                contentDescription = "Storage location",
+                                                tint = cs.onSurfaceVariant
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1049,59 +1195,67 @@ fun HomeScreen(
                     }
                 }
 
-                // 3. 6 Expressive Category Tiles (3x2 Bento Grid)
+                // 3. 6 Expressive Category Bento Tiles — Each with its own authentic M3 Expressive Shape Emblem!
                 item {
+                    val m3Shapes = remember {
+                        listOf(
+                            M3ShapeKind.COOKIE_9_SIDED,  // Apps
+                            M3ShapeKind.CLOVER_4_LEAF,   // Messages
+                            M3ShapeKind.ARCH,            // Call Logs
+                            M3ShapeKind.SOFT_BURST,      // Folders
+                            M3ShapeKind.SUNNY,           // Wallpapers
+                            M3ShapeKind.PILL             // WiFi
+                        )
+                    }
                     BoxWithConstraints(modifier = Modifier.fillMaxWidth().animateItem()) {
                         val columns = if (maxWidth >= 680.dp) 6 else 3
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            tiles.chunked(columns).forEach { rowTiles ->
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            tiles.chunked(columns).forEachIndexed { rowIdx, rowTiles ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    rowTiles.forEach { tile ->
+                                    rowTiles.forEachIndexed { colIdx, tile ->
+                                        val globalIdx = rowIdx * columns + colIdx
+                                        val shapeKind = m3Shapes.getOrElse(globalIdx) { M3ShapeKind.SQUIRCLE }
                                         val tileSource = remember { MutableInteractionSource() }
-                                        Card(
+                                        val tileShape = rememberPressMorphShape(
+                                            source = tileSource,
+                                            restRadius = 24.dp,
+                                            pressedRadius = 14.dp
+                                        )
+                                        Surface(
                                             onClick = {
                                                 haptics.tick()
                                                 onNavigate(tile.dest)
                                             },
                                             interactionSource = tileSource,
-                                            shape = MaterialTheme.shapes.extraLarge,
-                                            colors = CardDefaults.cardColors(
-                                                containerColor = cs.surfaceContainerHigh,
-                                                contentColor = cs.onSurface
-                                            ),
-                                            elevation = CardDefaults.cardElevation(),
+                                            shape = tileShape,
+                                            color = cs.surfaceContainerLow,
+                                            contentColor = cs.onSurface,
                                             modifier = Modifier
                                                 .weight(1f)
-                                                .pressBounce(tileSource, 0.95f)
+                                                .pressBounce(tileSource, 0.94f)
                                                 .testTag(tile.tag)
                                         ) {
                                             Column(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .padding(horizontal = 8.dp, vertical = 12.dp),
+                                                    .padding(horizontal = 8.dp, vertical = 14.dp),
                                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                verticalArrangement = Arrangement.spacedBy(10.dp)
                                             ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(44.dp)
-                                                        .clip(if (tile.isCircleIcon) CircleShape else RoundedCornerShape(16.dp))
-                                                        .background(cs.surface),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Icon(
-                                                        imageVector = tile.icon,
-                                                        contentDescription = null,
-                                                        tint = tile.tint,
-                                                        modifier = Modifier.size(22.dp)
-                                                    )
-                                                }
+                                                M3ExpressiveShapeBadge(
+                                                    icon = tile.icon,
+                                                    shapeKind = shapeKind,
+                                                    containerColor = tile.tint.copy(alpha = 0.16f),
+                                                    iconTint = tile.tint,
+                                                    size = 48.dp,
+                                                    iconSize = 22.dp
+                                                )
                                                 Text(
                                                     text = tile.title,
-                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                                                    style = MaterialTheme.emphasizedTypography.labelLarge,
                                                     color = cs.onSurface,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
@@ -1412,7 +1566,11 @@ fun HomeScreen(
         ModalBottomSheet(
             onDismissRequest = { showQuickBackupSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = cs.surfaceContainerLow
+            containerColor = cs.surfaceContainerLow,
+            shape = RoundedCornerShape(topStart = if (isSwiftTheme) 24.dp else 28.dp, topEnd = if (isSwiftTheme) 24.dp else 28.dp),
+            dragHandle = {
+                if (isSwiftTheme) BottomSheetDefaults.DragHandle() else M3ExpressiveSheetDragHandle()
+            }
         ) {
             Column(
                 modifier = Modifier
@@ -1651,8 +1809,50 @@ private fun SwiftActionPillPair(
     val cs = MaterialTheme.colorScheme
     val vault = LocalVaultColors.current
     val haptics = rememberRevHaptics()
+    val isExpressive = LocalIsM3Expressive.current
     val pillBg = vault.actionPillContainer
     val pillFg = cs.primary
+
+    if (isExpressive) {
+        if (RevFeatureFlags.isCloudEnabled) {
+            ConnectedSplitButtons(
+                leftText = "From device",
+                leftIcon = Icons.Rounded.Smartphone,
+                onLeftClick = {
+                    haptics.click()
+                    onDeviceClick()
+                },
+                rightText = "From cloud",
+                rightIcon = Icons.Rounded.CloudDownload,
+                onRightClick = {
+                    haptics.click()
+                    onCloudClick()
+                },
+                leftContainer = cs.primaryContainer,
+                leftContent = cs.onPrimaryContainer,
+                rightContainer = cs.secondaryContainer,
+                rightContent = cs.onSecondaryContainer,
+                buttonHeight = 46.dp,
+                leftTag = deviceTag,
+                rightTag = cloudTag
+            )
+        } else {
+            M3ExpressiveButton(
+                text = "From device",
+                onClick = {
+                    haptics.click()
+                    onDeviceClick()
+                },
+                icon = Icons.Rounded.Smartphone,
+                style = M3ButtonStyle.TONAL,
+                size = M3ButtonSize.DEFAULT,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (deviceTag.isNotBlank()) Modifier.testTag(deviceTag) else Modifier)
+            )
+        }
+        return
+    }
 
     if (RevFeatureFlags.isCloudEnabled) {
         Row(

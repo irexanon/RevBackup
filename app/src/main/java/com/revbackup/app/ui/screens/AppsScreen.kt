@@ -54,9 +54,12 @@ import com.revbackup.app.RevFeatureFlags
 import com.revbackup.app.data.preferences.AppSwipeAction
 import com.revbackup.app.data.preferences.CustomAppLabel
 import com.revbackup.app.ui.components.*
+import com.revbackup.app.ui.theme.LocalIsM3Expressive
 import com.revbackup.app.ui.theme.LocalVaultColors
 import com.revbackup.app.ui.theme.MonoFontFamily
 import com.revbackup.app.ui.theme.RevMotion
+import com.revbackup.app.ui.theme.emphasizedTypography
+import com.revbackup.app.ui.theme.tabular
 import com.revbackup.app.ui.viewmodel.AppFilter
 import com.revbackup.app.ui.viewmodel.AppSortOrder
 import com.revbackup.app.ui.viewmodel.AppsScreenMode
@@ -310,12 +313,13 @@ fun AppsScreen(
                 .padding(pad)
         ) {
             val cs = MaterialTheme.colorScheme
+            val isExpressive = LocalIsM3Expressive.current
             Column(modifier = Modifier.fillMaxSize()) {
-                // Swift 1:1 Clean Top Bar (No permanent horizontal FilterChip clutter)
+                // Top Bar (Swift 1:1 when Swift theme; clean borderless M3E tonal header otherwise)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(cs.surface)
+                        .background(if (isExpressive) cs.background else cs.surface)
                         .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -525,16 +529,16 @@ fun AppsScreen(
                         }
                     }
 
-                    // Expandable Search Pill
+                    // Expandable Search Pill (M3E 52dp CircleShape contained bar vs Swift 48dp rounded)
                     AnimatedVisibility(visible = state.searchBarOpen || state.searchQuery.isNotEmpty()) {
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 4.dp)
-                                .height(48.dp)
+                                .height(if (isExpressive) 52.dp else 48.dp)
                                 .testTag("apps_search_input"),
-                            shape = RoundedCornerShape(14.dp),
-                            color = cs.surfaceContainerHigh
+                            shape = if (isExpressive) CircleShape else RoundedCornerShape(14.dp),
+                            color = if (isExpressive) cs.surfaceContainerHighest else cs.surfaceContainerHigh
                         ) {
                             Row(
                                 modifier = Modifier
@@ -586,10 +590,12 @@ fun AppsScreen(
                     }
                 }
 
-                HorizontalDivider(
-                    thickness = 0.5.dp,
-                    color = cs.outlineVariant.copy(alpha = 0.35f)
-                )
+                if (!isExpressive) {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = cs.outlineVariant.copy(alpha = 0.35f)
+                    )
+                }
 
                 PullToRefreshBox(
                     isRefreshing = isRefreshing,
@@ -617,8 +623,27 @@ fun AppsScreen(
                             LazyColumn(
                                 modifier = Modifier.fillMaxSize(),
                                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                verticalArrangement = Arrangement.spacedBy(if (isExpressive) 4.dp else 10.dp)
                             ) {
+                                if (isExpressive) {
+                                    item {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 12.dp),
+                                            horizontalArrangement = Arrangement.Center,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            M3ExpressiveLoadingIndicator(size = 44.dp, contained = true)
+                                            Spacer(Modifier.width(12.dp))
+                                            Text(
+                                                text = "Scanning installed apps…",
+                                                style = MaterialTheme.emphasizedTypography.titleSmall,
+                                                color = cs.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
                                 items(7) {
                                     AppRowSkeleton()
                                 }
@@ -673,15 +698,15 @@ fun AppsScreen(
                                         start = 16.dp,
                                         end = if (showAlphabetFastScroller && filtered.size >= 18) 30.dp else 16.dp,
                                         top = 8.dp,
-                                        bottom = 104.dp
+                                        bottom = 112.dp
                                     ),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    verticalArrangement = Arrangement.spacedBy(if (isExpressive) 2.dp else 6.dp)
                                 ) {
                                     itemsIndexed(
                                         items = filtered,
                                         key = { _, it -> "${it.userId}:${it.packageName}" },
                                         contentType = { _, _ -> "swift_app_row" }
-                                    ) { _, app ->
+                                    ) { index, app ->
                                         val swipeState = rememberSwipeToDismissBoxState(
                                             confirmValueChange = { value ->
                                                 when (value) {
@@ -714,15 +739,19 @@ fun AppsScreen(
                                             if (value == null) value = loadAppIconAsync(app.packageName)
                                         }
 
-                                        val segShape = RoundedCornerShape(18.dp)
+                                        val segShape = if (isExpressive) {
+                                            connectedGroupShape(groupPositionFor(index, filtered.size))
+                                        } else {
+                                            RoundedCornerShape(18.dp)
+                                        }
                                         val selectedContainer = if (isDestructiveMode) {
-                                            cs.errorContainer.copy(alpha = 0.45f)
+                                            cs.errorContainer.copy(alpha = if (isExpressive) 0.72f else 0.45f)
                                         } else {
                                             cs.secondaryContainer
                                         }
                                         val rowBg by animateColorAsState(
-                                            targetValue = if (isSelected) selectedContainer else cs.surfaceContainer,
-                                            animationSpec = tween(durationMillis = 140),
+                                            targetValue = if (isSelected) selectedContainer else if (isExpressive) cs.surfaceContainerLow else cs.surfaceContainer,
+                                            animationSpec = RevMotion.fastEffects(),
                                             label = "app_row_bg"
                                         )
                                         val metaColor = cs.onSurfaceVariant
@@ -996,39 +1025,53 @@ fun AppsScreen(
                 }
             }
 
-            // Swift 1:1 Bottom-Right Contextual Action FAB
+            // Contextual Action Dock (M3E Floating Toolbar in selection mode + spring FAB; Swift 1:1 untouched)
             val csDock = MaterialTheme.colorScheme
             Box(
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
+                    .align(if (isExpressive && state.screenMode != AppsScreenMode.LOCAL_APPS) Alignment.BottomCenter else Alignment.BottomEnd)
                     .navigationBarsPadding()
-                    .padding(end = 16.dp, bottom = 20.dp)
+                    .padding(
+                        horizontal = 16.dp,
+                        vertical = 20.dp
+                    )
             ) {
                 if (state.screenMode == AppsScreenMode.LOCAL_APPS) {
                     if (filtered.isNotEmpty()) {
-                        ExtendedFloatingActionButton(
-                            onClick = { showBatchActionsMenu = true },
-                            shape = RoundedCornerShape(24.dp),
-                            containerColor = csDock.primary,
-                            contentColor = csDock.onPrimary,
-                            elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 8.dp),
-                            modifier = Modifier.testTag("apps_batch_actions_fab"),
-                            icon = {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.PlaylistAddCheck,
-                                    contentDescription = null
-                                )
-                            },
-                            text = {
-                                Text("Batch actions", fontWeight = FontWeight.SemiBold)
-                            }
-                        )
+                        if (isExpressive) {
+                            M3ExpressiveButton(
+                                text = "Batch actions",
+                                onClick = { showBatchActionsMenu = true },
+                                icon = Icons.AutoMirrored.Rounded.PlaylistAddCheck,
+                                style = M3ButtonStyle.FILLED,
+                                size = M3ButtonSize.MEDIUM,
+                                modifier = Modifier.testTag("apps_batch_actions_fab")
+                            )
+                        } else {
+                            ExtendedFloatingActionButton(
+                                onClick = { showBatchActionsMenu = true },
+                                shape = RoundedCornerShape(24.dp),
+                                containerColor = csDock.primary,
+                                contentColor = csDock.onPrimary,
+                                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 8.dp),
+                                modifier = Modifier.testTag("apps_batch_actions_fab"),
+                                icon = {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.PlaylistAddCheck,
+                                        contentDescription = null
+                                    )
+                                },
+                                text = {
+                                    Text("Batch actions", fontWeight = FontWeight.SemiBold)
+                                }
+                            )
+                        }
                     }
                 } else {
                     AnimatedVisibility(
                         visible = state.selectedPackages.isNotEmpty(),
-                        enter = fadeIn() + slideInVertically { it / 2 },
-                        exit = fadeOut() + slideOutVertically { it / 2 }
+                        enter = fadeIn(RevMotion.fastEffects()) + slideInVertically(RevMotion.defaultSpatial()) { it / 2 },
+                        exit = fadeOut(RevMotion.fastEffects()) + slideOutVertically(RevMotion.fastSpatial()) { it / 2 }
                     ) {
                         val fabContainer = if (isDestructiveMode) csDock.error else csDock.primary
                         val fabContent = if (isDestructiveMode) csDock.onError else csDock.onPrimary
@@ -1042,35 +1085,72 @@ fun AppsScreen(
                             state.screenMode == AppsScreenMode.EXPORT_APPS_LIST -> "Export list" to Icons.Rounded.IosShare
                             else -> "Batch actions" to Icons.AutoMirrored.Rounded.PlaylistAddCheck
                         }
-                        ExtendedFloatingActionButton(
-                            onClick = {
-                                when {
-                                    state.screenMode.isBackupFamily -> showBatchBackupSheet = true
-                                    state.screenMode.isRestoreFamily -> showBatchRestoreSheet = true
-                                    state.screenMode == AppsScreenMode.DELETE_LOCAL_BACKUP -> showDeleteBackupSheet = true
-                                    state.screenMode == AppsScreenMode.SET_APP_LABELS -> showSetLabelsSheet = true
-                                    state.screenMode == AppsScreenMode.ENABLE_DISABLE_APPS -> showEnableDisableSheet = true
-                                    state.screenMode == AppsScreenMode.UNINSTALL_USER_APPS -> showUninstallSheet = true
-                                    state.screenMode == AppsScreenMode.EXPORT_APPS_LIST -> showExportListSheet = true
+                        val triggerPrimaryBatch: () -> Unit = {
+                            when {
+                                state.screenMode.isBackupFamily -> showBatchBackupSheet = true
+                                state.screenMode.isRestoreFamily -> showBatchRestoreSheet = true
+                                state.screenMode == AppsScreenMode.DELETE_LOCAL_BACKUP -> showDeleteBackupSheet = true
+                                state.screenMode == AppsScreenMode.SET_APP_LABELS -> showSetLabelsSheet = true
+                                state.screenMode == AppsScreenMode.ENABLE_DISABLE_APPS -> showEnableDisableSheet = true
+                                state.screenMode == AppsScreenMode.UNINSTALL_USER_APPS -> showUninstallSheet = true
+                                state.screenMode == AppsScreenMode.EXPORT_APPS_LIST -> showExportListSheet = true
+                            }
+                        }
+                        if (isExpressive) {
+                            M3ExpressiveFloatingToolbar(
+                                containerColor = if (isDestructiveMode) csDock.errorContainer else csDock.surfaceContainerHigh
+                            ) {
+                                IconButton(
+                                    onClick = onClearSelection,
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Clear selection",
+                                        tint = if (isDestructiveMode) csDock.onErrorContainer else csDock.onSurface
+                                    )
                                 }
-                            },
-                            shape = RoundedCornerShape(24.dp),
-                            containerColor = fabContainer,
-                            contentColor = fabContent,
-                            elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 8.dp),
-                            modifier = Modifier.testTag("batch_backup_button"),
-                            icon = {
-                                Icon(imageVector = fabIcon, contentDescription = null)
-                            },
-                            text = {
-                                Text(
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (isDestructiveMode) csDock.error.copy(alpha = 0.16f) else csDock.secondaryContainer
+                                ) {
+                                    Text(
+                                        text = "${state.selectedPackages.size} selected",
+                                        style = MaterialTheme.emphasizedTypography.labelLarge.tabular(),
+                                        color = if (isDestructiveMode) csDock.onErrorContainer else csDock.onSecondaryContainer,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    )
+                                }
+                                M3ExpressiveButton(
                                     text = fabLabel,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    softWrap = false
+                                    onClick = triggerPrimaryBatch,
+                                    icon = fabIcon,
+                                    style = if (isDestructiveMode) M3ButtonStyle.DESTRUCTIVE else M3ButtonStyle.FILLED,
+                                    size = M3ButtonSize.DEFAULT,
+                                    modifier = Modifier.testTag("batch_backup_button")
                                 )
                             }
-                        )
+                        } else {
+                            ExtendedFloatingActionButton(
+                                onClick = triggerPrimaryBatch,
+                                shape = RoundedCornerShape(24.dp),
+                                containerColor = fabContainer,
+                                contentColor = fabContent,
+                                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 8.dp),
+                                modifier = Modifier.testTag("batch_backup_button"),
+                                icon = {
+                                    Icon(imageVector = fabIcon, contentDescription = null)
+                                },
+                                text = {
+                                    Text(
+                                        text = fabLabel,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -1214,11 +1294,15 @@ fun AppsScreen(
     }
 
     pendingSwipeChoice?.let { (targetApp, actions) ->
+        val isExpressiveDialog = LocalIsM3Expressive.current
         AlertDialog(
             onDismissRequest = { pendingSwipeChoice = null },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = if (isExpressiveDialog) MaterialTheme.colorScheme.surfaceContainerHigh else AlertDialogDefaults.containerColor,
             title = {
                 Text(
                     text = targetApp.label,
+                    style = if (isExpressiveDialog) MaterialTheme.emphasizedTypography.headlineSmall else MaterialTheme.typography.headlineSmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1227,7 +1311,21 @@ fun AppsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     actions.forEachIndexed { idx, act ->
                         val isPrimary = idx == 0
-                        if (isPrimary) {
+                        if (isExpressiveDialog) {
+                            M3ExpressiveButton(
+                                text = act.label,
+                                onClick = {
+                                    pendingSwipeChoice = null
+                                    executeSwipeAction(targetApp, act)
+                                },
+                                icon = swipeActionIcon(act),
+                                style = if (isPrimary) M3ButtonStyle.FILLED else M3ButtonStyle.TONAL,
+                                size = M3ButtonSize.DEFAULT,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag(if (isPrimary) "swipe_choice_primary_${act.name}" else "swipe_choice_secondary_${act.name}")
+                            )
+                        } else if (isPrimary) {
                             Button(
                                 onClick = {
                                     pendingSwipeChoice = null
@@ -1270,6 +1368,7 @@ fun AppsScreen(
     }
 
     editingTagsForApp?.let { targetApp ->
+        val isExpressiveDialog = LocalIsM3Expressive.current
         var rawTags by remember(targetApp.packageName) {
             mutableStateOf(appTags[targetApp.packageName].orEmpty().joinToString(", "))
         }
@@ -1278,7 +1377,14 @@ fun AppsScreen(
         }
         AlertDialog(
             onDismissRequest = { editingTagsForApp = null },
-            title = { Text("Labels for ${targetApp.label}") },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = if (isExpressiveDialog) MaterialTheme.colorScheme.surfaceContainerHigh else AlertDialogDefaults.containerColor,
+            title = {
+                Text(
+                    text = "Labels for ${targetApp.label}",
+                    style = if (isExpressiveDialog) MaterialTheme.emphasizedTypography.headlineSmall else MaterialTheme.typography.headlineSmall
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (customLabels.isNotEmpty()) {
@@ -1291,12 +1397,12 @@ fun AppsScreen(
                                 val bg = Color(lbl.colorHex)
                                 val fg = if (isLightColor(bg)) Color(0xFF121417) else Color.White
                                 Surface(
-                                    shape = RoundedCornerShape(10.dp),
+                                    shape = if (isExpressiveDialog && picked) CircleShape else RoundedCornerShape(10.dp),
                                     color = if (picked) bg else bg.copy(alpha = 0.22f),
                                     border = if (picked) null else BorderStroke(1.dp, bg.copy(alpha = 0.6f)),
                                     modifier = Modifier
                                         .minimumInteractiveComponentSize()
-                                        .clip(RoundedCornerShape(10.dp))
+                                        .clip(if (isExpressiveDialog && picked) CircleShape else RoundedCornerShape(10.dp))
                                         .clickable {
                                             val curr = rawTags.split(",").map { it.trim() }.filter { it.isNotBlank() }.toMutableList()
                                             if (picked) {
@@ -1331,7 +1437,7 @@ fun AppsScreen(
                         onValueChange = { rawTags = it },
                         label = { Text("Labels") },
                         placeholder = { Text("e.g. Work, Games, Banking") },
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1349,13 +1455,24 @@ fun AppsScreen(
                 }
             },
             confirmButton = {
-                Button(
-                    shape = CircleShape,
-                    onClick = {
-                        onSetAppTags(targetApp.packageName, rawTags)
-                        editingTagsForApp = null
-                    }
-                ) { Text("Save labels") }
+                if (isExpressiveDialog) {
+                    M3ExpressiveButton(
+                        text = "Save labels",
+                        onClick = {
+                            onSetAppTags(targetApp.packageName, rawTags)
+                            editingTagsForApp = null
+                        },
+                        size = M3ButtonSize.SMALL
+                    )
+                } else {
+                    Button(
+                        shape = CircleShape,
+                        onClick = {
+                            onSetAppTags(targetApp.packageName, rawTags)
+                            editingTagsForApp = null
+                        }
+                    ) { Text("Save labels") }
+                }
             },
             dismissButton = {
                 TextButton(onClick = { editingTagsForApp = null }) { Text("Cancel") }

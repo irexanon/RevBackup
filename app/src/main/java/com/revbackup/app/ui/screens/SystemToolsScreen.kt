@@ -408,9 +408,17 @@ private fun SpecialDataScreen(
     }
 
     if (showPermissionHelp) {
+        val isM3Expressive = LocalIsM3Expressive.current
         AlertDialog(
             onDismissRequest = { showPermissionHelp = false },
-            title = { Text("Permission needed") },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = if (isM3Expressive) MaterialTheme.colorScheme.surfaceContainerHigh else AlertDialogDefaults.containerColor,
+            title = {
+                Text(
+                    "Permission needed",
+                    style = if (isM3Expressive) MaterialTheme.emphasizedTypography.titleLarge else MaterialTheme.typography.headlineSmall
+                )
+            },
             text = {
                 Text(
                     "Android didn't allow this permission, so the backup can't read it.\n\n" +
@@ -1496,9 +1504,17 @@ private fun SpecialDataScreen(
     }
 
     if (showRootRequiredNotice) {
+        val isM3Expressive = LocalIsM3Expressive.current
         AlertDialog(
             onDismissRequest = { showRootRequiredNotice = false },
-            title = { Text("Root access required") },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = if (isM3Expressive) MaterialTheme.colorScheme.surfaceContainerHigh else AlertDialogDefaults.containerColor,
+            title = {
+                Text(
+                    "Root access required",
+                    style = if (isM3Expressive) MaterialTheme.emphasizedTypography.titleLarge else MaterialTheme.typography.headlineSmall
+                )
+            },
             text = {
                 Text(
                     "Android blocks reading ${focusPreset.title} without Root privileges. Grant Root in Magisk/KernelSU or switch to Root mode in Settings -> Privilege Mode.",
@@ -1526,9 +1542,17 @@ private fun SpecialDataScreen(
         val selectedNames = remember(selectedIds) {
             selectedIds.joinToString(", ") { friendlySpecialCategoryLabel(it) }
         }
+        val isM3Expressive = LocalIsM3Expressive.current
         AlertDialog(
             onDismissRequest = { showBackupOptionsDialog = false },
-            title = { Text("Back up ${focusPreset.title}") },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = if (isM3Expressive) MaterialTheme.colorScheme.surfaceContainerHigh else AlertDialogDefaults.containerColor,
+            title = {
+                Text(
+                    "Back up ${focusPreset.title}",
+                    style = if (isM3Expressive) MaterialTheme.emphasizedTypography.titleLarge else MaterialTheme.typography.headlineSmall
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
@@ -1574,9 +1598,17 @@ private fun SpecialDataScreen(
         val restoreLabels = remember(restoreCats) {
             restoreCats.joinToString(", ") { friendlySpecialCategoryLabel(it) }
         }
+        val isM3Expressive = LocalIsM3Expressive.current
         AlertDialog(
             onDismissRequest = { pendingRestore = null },
-            title = { Text("Restore ${focusPreset.title}") },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = if (isM3Expressive) MaterialTheme.colorScheme.surfaceContainerHigh else AlertDialogDefaults.containerColor,
+            title = {
+                Text(
+                    "Restore ${focusPreset.title}",
+                    style = if (isM3Expressive) MaterialTheme.emphasizedTypography.titleLarge else MaterialTheme.typography.headlineSmall
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(

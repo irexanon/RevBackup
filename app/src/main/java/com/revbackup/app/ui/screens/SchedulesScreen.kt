@@ -40,7 +40,9 @@ import com.revbackup.core.api.SchedulePlannerMath
 import com.revbackup.core.index.ScheduleNoticeEntity
 import com.revbackup.core.model.*
 import com.revbackup.app.ui.components.*
+import com.revbackup.app.ui.theme.LocalIsM3Expressive
 import com.revbackup.app.ui.theme.LocalVaultColors
+import com.revbackup.app.ui.theme.emphasizedTypography
 import kotlin.math.roundToInt
 
 private data class PhoneDataScheduleOption(
@@ -145,6 +147,7 @@ fun SchedulesScreen(
 ) {
     val vault = LocalVaultColors.current
     val cs = MaterialTheme.colorScheme
+    val isM3Expressive = LocalIsM3Expressive.current
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var showCreateSheet by remember { mutableStateOf(false) }
@@ -204,7 +207,8 @@ fun SchedulesScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Schedules",
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                        style = if (isM3Expressive) MaterialTheme.emphasizedTypography.headlineMedium
+                        else MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                         color = cs.onSurface
                     )
                     Text(
@@ -217,12 +221,23 @@ fun SchedulesScreen(
                 if (schedules.isNotEmpty()) {
                     Spacer(Modifier.width(8.dp))
                     Box {
-                        SwiftTonalPillButton(
-                            text = "New",
-                            icon = Icons.Rounded.Add,
-                            onClick = { showNewTypeMenu = true },
-                            modifier = Modifier.testTag("create_schedule_button")
-                        )
+                        if (isM3Expressive) {
+                            M3ExpressiveButton(
+                                text = "New",
+                                icon = Icons.Rounded.Add,
+                                style = M3ExpressiveButtonStyle.TONAL,
+                                size = M3ExpressiveButtonSize.SMALL,
+                                onClick = { showNewTypeMenu = true },
+                                modifier = Modifier.testTag("create_schedule_button")
+                            )
+                        } else {
+                            SwiftTonalPillButton(
+                                text = "New",
+                                icon = Icons.Rounded.Add,
+                                onClick = { showNewTypeMenu = true },
+                                modifier = Modifier.testTag("create_schedule_button")
+                            )
+                        }
                         DropdownMenu(
                             expanded = showNewTypeMenu,
                             onDismissRequest = { showNewTypeMenu = false }
@@ -255,7 +270,7 @@ fun SchedulesScreen(
             // Clean Swift Backup Empty State
             item {
                 Surface(
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(if (isM3Expressive) 28.dp else 18.dp),
                     color = cs.surfaceContainerLow,
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -266,23 +281,35 @@ fun SchedulesScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(56.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(cs.primaryContainer),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.EventRepeat,
-                                contentDescription = null,
-                                tint = cs.primary,
-                                modifier = Modifier.size(28.dp)
+                        if (isM3Expressive) {
+                            M3ExpressiveShapeBadge(
+                                icon = Icons.Rounded.EventRepeat,
+                                shapeKind = M3ShapeKind.SUNNY,
+                                containerColor = cs.primaryContainer,
+                                iconTint = cs.onPrimaryContainer,
+                                size = 76.dp,
+                                iconSize = 34.dp
                             )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(cs.primaryContainer),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.EventRepeat,
+                                    contentDescription = null,
+                                    tint = cs.primary,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
                         }
                         Text(
                             text = "No schedules yet",
-                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                            style = if (isM3Expressive) MaterialTheme.emphasizedTypography.titleLarge
+                            else MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
                             color = cs.onSurface
                         )
                         Text(
@@ -292,17 +319,30 @@ fun SchedulesScreen(
                             textAlign = TextAlign.Center
                         )
                         Spacer(Modifier.height(4.dp))
-                        Button(
-                            onClick = { showCreateSheet = true },
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("create_schedule_button")
-                        ) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Create schedule", fontWeight = FontWeight.SemiBold)
+                        if (isM3Expressive) {
+                            M3ExpressiveButton(
+                                text = "Create schedule",
+                                icon = Icons.Rounded.Add,
+                                style = M3ExpressiveButtonStyle.FILLED,
+                                size = M3ExpressiveButtonSize.MEDIUM,
+                                onClick = { showCreateSheet = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("create_schedule_button")
+                            )
+                        } else {
+                            Button(
+                                onClick = { showCreateSheet = true },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("create_schedule_button")
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Create schedule", fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
                 }
@@ -1168,9 +1208,14 @@ private fun CreateScheduleSheet(
         }
     }
 
+    val isM3Expressive = LocalIsM3Expressive.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = cs.surfaceContainerLow,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = {
+            if (isM3Expressive) M3ExpressiveSheetDragHandle() else BottomSheetDefaults.DragHandle()
+        },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ) {
         LazyColumn(
@@ -1185,7 +1230,8 @@ private fun CreateScheduleSheet(
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = if (isEditing) "Edit schedule" else "Create schedule",
-                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                        style = if (isM3Expressive) MaterialTheme.emphasizedTypography.headlineSmall
+                        else MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                         color = cs.onSurface
                     )
                     Text(
@@ -1900,7 +1946,14 @@ private fun CreateScheduleSheet(
 
         AlertDialog(
             onDismissRequest = { showTimePickerDialog = false },
-            title = { Text("Choose backup time") },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = if (isM3Expressive) cs.surfaceContainerHigh else AlertDialogDefaults.containerColor,
+            title = {
+                Text(
+                    "Choose backup time",
+                    style = if (isM3Expressive) MaterialTheme.emphasizedTypography.titleLarge else MaterialTheme.typography.headlineSmall
+                )
+            },
             text = {
                 Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     TimePicker(state = pickerState)
@@ -1941,6 +1994,7 @@ internal fun AppPickerDialog(
     onDismiss: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
+    val isM3Expressive = LocalIsM3Expressive.current
     var search by remember { mutableStateOf("") }
     var selection by remember(initialSelection) { mutableStateOf(initialSelection) }
     val filtered = remember(apps, search) {
@@ -1950,7 +2004,14 @@ internal fun AppPickerDialog(
     }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (singleSelect) "Choose app" else "Choose apps (${selection.size})") },
+        shape = RoundedCornerShape(28.dp),
+        containerColor = if (isM3Expressive) cs.surfaceContainerHigh else AlertDialogDefaults.containerColor,
+        title = {
+            Text(
+                if (singleSelect) "Choose app" else "Choose apps (${selection.size})",
+                style = if (isM3Expressive) MaterialTheme.emphasizedTypography.titleLarge else MaterialTheme.typography.headlineSmall
+            )
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(

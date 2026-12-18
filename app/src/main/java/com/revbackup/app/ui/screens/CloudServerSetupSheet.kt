@@ -32,7 +32,9 @@ import androidx.compose.ui.unit.sp
 import com.revbackup.core.api.RevFormatters
 import com.revbackup.core.model.*
 import com.revbackup.app.ui.components.*
+import com.revbackup.app.ui.theme.LocalIsM3Expressive
 import com.revbackup.app.ui.theme.LocalVaultColors
+import com.revbackup.app.ui.theme.emphasizedTypography
 import com.revbackup.app.ui.viewmodel.CloudUiState
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -77,9 +79,14 @@ internal fun ServerDestinationSetupSheet(
     var username by remember(existingDest) { mutableStateOf(existingDest?.username.orEmpty()) }
     var password by remember { mutableStateOf("") }
 
+    val isM3Expressive = LocalIsM3Expressive.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = cs.surfaceContainerLow,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = {
+            if (isM3Expressive) M3ExpressiveSheetDragHandle() else BottomSheetDefaults.DragHandle()
+        },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ) {
         LazyColumn(
@@ -106,7 +113,8 @@ internal fun ServerDestinationSetupSheet(
                     Column {
                         Text(
                             text = if (existingDest != null) "Edit ${existingDest.name}" else "Connect ${option.title}",
-                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                            style = if (isM3Expressive) MaterialTheme.emphasizedTypography.titleLarge
+                            else MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                         )
                         Text(option.subtitle, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                     }

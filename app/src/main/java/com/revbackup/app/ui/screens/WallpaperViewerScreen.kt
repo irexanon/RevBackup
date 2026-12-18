@@ -30,6 +30,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import com.revbackup.app.ui.components.M3ExpressiveSheetDragHandle
+import com.revbackup.app.ui.components.M3ExpressiveWavyLinearProgress
+import com.revbackup.app.ui.theme.LocalIsM3Expressive
+import com.revbackup.app.ui.theme.emphasizedTypography
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -194,8 +198,13 @@ fun WallpaperViewerScreen(
     }
 
     if (showApplySheet) {
+        val isM3Expressive = LocalIsM3Expressive.current
         ModalBottomSheet(
             onDismissRequest = { if (!isApplying) showApplySheet = false },
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            dragHandle = {
+                if (isM3Expressive) M3ExpressiveSheetDragHandle() else BottomSheetDefaults.DragHandle()
+            },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ) {
             Column(
@@ -206,9 +215,17 @@ fun WallpaperViewerScreen(
                     .padding(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("Apply Wallpaper", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(
+                    "Apply Wallpaper",
+                    style = if (isM3Expressive) MaterialTheme.emphasizedTypography.titleLarge else MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
                 if (isApplying) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    if (isM3Expressive) {
+                        M3ExpressiveWavyLinearProgress(progress = null, modifier = Modifier.fillMaxWidth())
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
                 }
                 Button(
                     onClick = { applyWallpaper(WallpaperManager.FLAG_SYSTEM, "Home Screen") },

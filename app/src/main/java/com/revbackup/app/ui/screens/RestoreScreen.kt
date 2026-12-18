@@ -34,7 +34,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.revbackup.core.api.RevFormatters
 import com.revbackup.core.model.*
 import com.revbackup.app.ui.components.*
+import com.revbackup.app.ui.theme.LocalIsM3Expressive
 import com.revbackup.app.ui.theme.LocalVaultColors
+import com.revbackup.app.ui.theme.emphasizedTypography
 
 private enum class RestoreTabSource(val label: String) {
     THIS_PHONE("This phone"),
@@ -150,56 +152,90 @@ fun MigrateScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = navBottom + 24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Source Filter Row (This phone, Cloud, Swift Backup, plus Neo/DataBackup on Root)
+            // Source Selector (M3E Connected Button Group vs Swift FilterChips)
             item {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item {
-                        FilterChip(
-                            selected = activeTab == RestoreTabSource.THIS_PHONE,
-                            onClick = { activeTab = RestoreTabSource.THIS_PHONE },
-                            label = { Text("This phone") }
-                        )
-                    }
-                    if (RevFeatureFlags.isCloudEnabled) {
-                        item {
-                            FilterChip(
-                                selected = false,
-                                onClick = onOpenCloud,
-                                label = { Text("From cloud") }
+                val isExpressive = LocalIsM3Expressive.current
+                if (isExpressive && !isRooted && !RevFeatureFlags.isCloudEnabled) {
+                    M3ExpressiveConnectedButtonGroup(
+                        options = listOf(
+                            M3ConnectedOption(
+                                id = "phone",
+                                label = "This phone",
+                                icon = Icons.Rounded.Smartphone,
+                                tag = "restore_tab_phone"
+                            ),
+                            M3ConnectedOption(
+                                id = "swift",
+                                label = "Swift Backup",
+                                icon = Icons.Rounded.MoveUp,
+                                tag = "restore_tab_swift"
                             )
-                        }
-                    }
-                    item {
-                        FilterChip(
-                            selected = activeTab == RestoreTabSource.SWIFT,
-                            onClick = {
+                        ),
+                        selectedId = if (activeTab == RestoreTabSource.THIS_PHONE) "phone" else "swift",
+                        onSelect = { id ->
+                            if (id == "phone") {
+                                activeTab = RestoreTabSource.THIS_PHONE
+                            } else {
                                 activeTab = RestoreTabSource.SWIFT
                                 onUpdateConfig(ImportSourceType.SWIFT_BACKUP, "/sdcard/SwiftBackup")
-                            },
-                            label = { Text("Swift Backup") },
-                            modifier = Modifier.testTag("restore_tab_swift")
-                        )
-                    }
-                    if (isRooted) {
+                            }
+                        }
+                    )
+                } else {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         item {
                             FilterChip(
-                                selected = activeTab == RestoreTabSource.NEO,
-                                onClick = {
-                                    activeTab = RestoreTabSource.NEO
-                                    onUpdateConfig(ImportSourceType.NEO_BACKUP, "/sdcard/NeoBackup")
-                                },
-                                label = { Text("Neo-Backup") }
+                                selected = activeTab == RestoreTabSource.THIS_PHONE,
+                                onClick = { activeTab = RestoreTabSource.THIS_PHONE },
+                                shape = if (isExpressive && activeTab == RestoreTabSource.THIS_PHONE) CircleShape else RoundedCornerShape(10.dp),
+                                label = { Text("This phone") }
                             )
+                        }
+                        if (RevFeatureFlags.isCloudEnabled) {
+                            item {
+                                FilterChip(
+                                    selected = false,
+                                    onClick = onOpenCloud,
+                                    shape = RoundedCornerShape(10.dp),
+                                    label = { Text("From cloud") }
+                                )
+                            }
                         }
                         item {
                             FilterChip(
-                                selected = activeTab == RestoreTabSource.DATABACKUP,
+                                selected = activeTab == RestoreTabSource.SWIFT,
                                 onClick = {
-                                    activeTab = RestoreTabSource.DATABACKUP
-                                    onUpdateConfig(ImportSourceType.ANDROID_DATABACKUP, "/sdcard/DataBackup")
+                                    activeTab = RestoreTabSource.SWIFT
+                                    onUpdateConfig(ImportSourceType.SWIFT_BACKUP, "/sdcard/SwiftBackup")
                                 },
-                                label = { Text("DataBackup") }
+                                shape = if (isExpressive && activeTab == RestoreTabSource.SWIFT) CircleShape else RoundedCornerShape(10.dp),
+                                label = { Text("Swift Backup") },
+                                modifier = Modifier.testTag("restore_tab_swift")
                             )
+                        }
+                        if (isRooted) {
+                            item {
+                                FilterChip(
+                                    selected = activeTab == RestoreTabSource.NEO,
+                                    onClick = {
+                                        activeTab = RestoreTabSource.NEO
+                                        onUpdateConfig(ImportSourceType.NEO_BACKUP, "/sdcard/NeoBackup")
+                                    },
+                                    shape = if (isExpressive && activeTab == RestoreTabSource.NEO) CircleShape else RoundedCornerShape(10.dp),
+                                    label = { Text("Neo-Backup") }
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = activeTab == RestoreTabSource.DATABACKUP,
+                                    onClick = {
+                                        activeTab = RestoreTabSource.DATABACKUP
+                                        onUpdateConfig(ImportSourceType.ANDROID_DATABACKUP, "/sdcard/DataBackup")
+                                    },
+                                    shape = if (isExpressive && activeTab == RestoreTabSource.DATABACKUP) CircleShape else RoundedCornerShape(10.dp),
+                                    label = { Text("DataBackup") }
+                                )
+                            }
                         }
                     }
                 }
@@ -225,17 +261,32 @@ fun MigrateScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                ExpressiveShapeBadge(
-                                    icon = Icons.Rounded.Restore,
-                                    containerColor = cs.secondary,
-                                    iconTint = cs.onSecondary,
-                                    size = 64.dp,
-                                    iconSize = 28.dp,
-                                    lobes = 8
-                                )
+                                if (LocalIsM3Expressive.current) {
+                                    M3ExpressiveShapeBadge(
+                                        icon = Icons.Rounded.Restore,
+                                        shapeKind = M3ShapeKind.COOKIE_9_SIDED,
+                                        containerColor = cs.secondary,
+                                        iconTint = cs.onSecondary,
+                                        size = 72.dp,
+                                        iconSize = 30.dp
+                                    )
+                                } else {
+                                    ExpressiveShapeBadge(
+                                        icon = Icons.Rounded.Restore,
+                                        containerColor = cs.secondary,
+                                        iconTint = cs.onSecondary,
+                                        size = 64.dp,
+                                        iconSize = 28.dp,
+                                        lobes = 8
+                                    )
+                                }
                                 Text(
                                     text = "Nothing to restore yet",
-                                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                                    style = if (LocalIsM3Expressive.current) {
+                                        MaterialTheme.emphasizedTypography.headlineSmall
+                                    } else {
+                                        MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
+                                    },
                                     color = cs.onSecondaryContainer
                                 )
                                 Text(
@@ -262,6 +313,14 @@ fun MigrateScreen(
                                         rightContainer = cs.surfaceContainerHigh,
                                         rightContent = cs.onSecondaryContainer,
                                         buttonHeight = 48.dp
+                                    )
+                                } else if (LocalIsM3Expressive.current) {
+                                    M3ExpressiveButton(
+                                        text = "Back up now",
+                                        onClick = onBack,
+                                        icon = Icons.Rounded.Backup,
+                                        style = M3ButtonStyle.FILLED,
+                                        size = M3ButtonSize.MEDIUM
                                     )
                                 } else {
                                     Button(
@@ -655,20 +714,33 @@ fun MigrateScreen(
 
                         // 6. Primary Batch Restore CTA (asks confirmation first)
                         item {
-                            Button(
-                                onClick = { showBatchRestoreConfirm = true },
-                                shape = CircleShape,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(52.dp)
-                                    .testTag("restore_selected_button")
-                            ) {
-                                Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text(
+                            if (LocalIsM3Expressive.current) {
+                                M3ExpressiveButton(
                                     text = "Restore all ${uniqueAppBackups.size} saved ${if (uniqueAppBackups.size == 1) "app" else "apps"}",
-                                    fontWeight = FontWeight.SemiBold
+                                    onClick = { showBatchRestoreConfirm = true },
+                                    icon = Icons.Rounded.Restore,
+                                    style = M3ButtonStyle.FILLED,
+                                    size = M3ButtonSize.MEDIUM,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("restore_selected_button")
                                 )
+                            } else {
+                                Button(
+                                    onClick = { showBatchRestoreConfirm = true },
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(52.dp)
+                                        .testTag("restore_selected_button")
+                                ) {
+                                    Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "Restore all ${uniqueAppBackups.size} saved ${if (uniqueAppBackups.size == 1) "app" else "apps"}",
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             }
                         }
                     }
@@ -775,11 +847,19 @@ fun MigrateScreen(
                                 shape = CircleShape,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(48.dp)
+                                    .height(if (LocalIsM3Expressive.current) 52.dp else 48.dp)
                                     .testTag("migrate_scan_button")
                             ) {
                                 if (isScanning) {
-                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = cs.onPrimary)
+                                    if (LocalIsM3Expressive.current) {
+                                        M3ExpressiveLoadingIndicator(
+                                            size = 20.dp,
+                                            contained = false,
+                                            indicatorColor = cs.onPrimary
+                                        )
+                                    } else {
+                                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = cs.onPrimary)
+                                    }
                                     Spacer(Modifier.width(8.dp))
                                     Text("Scanning…", fontWeight = FontWeight.SemiBold)
                                 } else {
@@ -883,17 +963,37 @@ fun MigrateScreen(
     }
 
     if (showBatchRestoreConfirm) {
+        val isExpressiveDialog = LocalIsM3Expressive.current
         val encryptedCount = uniqueAppBackups.count { it.encrypted }
         val totalRestoreBytes = uniqueAppBackups.sumOf { it.sizeBytes.coerceAtLeast(0L) }
         val installedCount = (uniqueAppBackups.size - notInstalledCount).coerceAtLeast(0)
         AlertDialog(
             onDismissRequest = { showBatchRestoreConfirm = false },
-            title = { Text("Restore ${uniqueAppBackups.size} ${if (uniqueAppBackups.size == 1) "app" else "apps"}?") },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = if (isExpressiveDialog) cs.surfaceContainerHigh else AlertDialogDefaults.containerColor,
+            icon = if (isExpressiveDialog) {
+                {
+                    M3ExpressiveShapeBadge(
+                        icon = Icons.Rounded.Restore,
+                        shapeKind = M3ShapeKind.COOKIE_9_SIDED,
+                        containerColor = cs.primaryContainer,
+                        iconTint = cs.onPrimaryContainer,
+                        size = 52.dp,
+                        iconSize = 24.dp
+                    )
+                }
+            } else null,
+            title = {
+                Text(
+                    text = "Restore ${uniqueAppBackups.size} ${if (uniqueAppBackups.size == 1) "app" else "apps"}?",
+                    style = if (isExpressiveDialog) MaterialTheme.emphasizedTypography.headlineSmall else MaterialTheme.typography.headlineSmall
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = cs.surfaceContainerHigh,
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (isExpressiveDialog) cs.surfaceContainer else cs.surfaceContainerHigh,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -943,13 +1043,24 @@ fun MigrateScreen(
                 }
             },
             confirmButton = {
-                Button(
-                    shape = CircleShape,
-                    onClick = {
-                        showBatchRestoreConfirm = false
-                        onBatchRestoreLatest(passphrase, spoofInstaller, newPhoneMode)
-                    }
-                ) { Text("Restore now") }
+                if (isExpressiveDialog) {
+                    M3ExpressiveButton(
+                        text = "Restore now",
+                        onClick = {
+                            showBatchRestoreConfirm = false
+                            onBatchRestoreLatest(passphrase, spoofInstaller, newPhoneMode)
+                        },
+                        size = M3ButtonSize.SMALL
+                    )
+                } else {
+                    Button(
+                        shape = CircleShape,
+                        onClick = {
+                            showBatchRestoreConfirm = false
+                            onBatchRestoreLatest(passphrase, spoofInstaller, newPhoneMode)
+                        }
+                    ) { Text("Restore now") }
+                }
             },
             dismissButton = {
                 TextButton(onClick = { showBatchRestoreConfirm = false }) { Text("Cancel") }
