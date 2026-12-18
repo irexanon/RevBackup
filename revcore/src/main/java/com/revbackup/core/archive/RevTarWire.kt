@@ -22,6 +22,7 @@ internal object RevTarWire {
     const val PAX_GNU_SPARSE_REALSIZE = "GNU.sparse.realsize"
     const val PAX_GNU_SPARSE_SIZE = "GNU.sparse.size"
     const val PAX_GNU_SPARSE_MAP = "GNU.sparse.map"
+    private val ZERO_BLOCK_1024 = ByteArray(TAR_BLOCK * 2)
 
     data class SparseExtent(val offset: Long, val length: Long)
 
@@ -196,11 +197,10 @@ internal object RevTarWire {
                 }
             }
             if (remaining > 0L) {
-                val zeros = ByteArray(minOf(remaining, ioBuffer.size.toLong()).toInt())
                 var padLeft = remaining
                 while (padLeft > 0L) {
-                    val w = minOf(padLeft, zeros.size.toLong()).toInt()
-                    out.write(zeros, 0, w)
+                    val w = minOf(padLeft, ZERO_BLOCK_1024.size.toLong()).toInt()
+                    out.write(ZERO_BLOCK_1024, 0, w)
                     padLeft -= w
                 }
             }
@@ -209,7 +209,7 @@ internal object RevTarWire {
     }
 
     fun writeTarTrailer(out: OutputStream) {
-        out.write(ByteArray(TAR_BLOCK * 2))
+        out.write(ZERO_BLOCK_1024, 0, TAR_BLOCK * 2)
     }
 
     fun buildPaxPayload(records: Map<String, String>): ByteArray =
@@ -284,9 +284,8 @@ internal object RevTarWire {
         header[264] = '0'.code.toByte()
 
         var sum = 0L
-        for (b in header) sum += (b.toInt() and 0xFF)
-        val chk = sum.toString(8).padStart(6, '0')
-        putAscii(header, 148, 6, chk)
+        for (i in 0 until TAR_BLOCK) sum += (header[i].toInt() and 0xFF)
+        putOctalRaw(header, 148, 6, sum)
         header[154] = 0
         header[155] = ' '.code.toByte()
         return header
@@ -362,7 +361,7 @@ internal object RevTarWire {
     private fun writePadding(out: OutputStream, byteCount: Long) {
         val rem = (byteCount % TAR_BLOCK).toInt()
         if (rem != 0) {
-            out.write(ByteArray(TAR_BLOCK - rem))
+            out.write(ZERO_BLOCK_1024, 0, TAR_BLOCK - rem)
         }
     }
 
@@ -377,9 +376,16 @@ internal object RevTarWire {
         System.arraycopy(bytes, 0, buf, offset, count)
     }
 
+    private fun putOctalRaw(buf: ByteArray, offset: Int, digits: Int, value: Long) {
+        var v = value
+        for (i in digits - 1 downTo 0) {
+            buf[offset + i] = ('0'.code + (v and 7L).toInt()).toByte()
+            v = v ushr 3
+        }
+    }
+
     private fun putOctal(buf: ByteArray, offset: Int, width: Int, value: Long) {
-        val digits = value.toString(8).padStart(width - 1, '0').takeLast(width - 1)
-        putAscii(buf, offset, width - 1, digits)
+        putOctalRaw(buf, offset, width - 1, value)
         buf[offset + width - 1] = 0
     }
 

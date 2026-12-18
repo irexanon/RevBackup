@@ -397,7 +397,7 @@ class RevAppBackupEngine(
                         }
                         digestOut.flush()
                     }
-                    RevPosixFs.atomicReplaceFile(apkTmp, targetApkArchive)
+                    RevPosixFs.atomicReplaceFile(apkTmp, targetApkArchive, fsyncFile = false)
                     apkOk = true
                 } finally {
                     if (!apkOk) apkTmp.delete()
@@ -466,6 +466,7 @@ class RevAppBackupEngine(
                                     if (request.compression == CompressionCodec.NONE) Deflater.NO_COMPRESSION
                                     else Deflater.BEST_SPEED
                                 )
+                                val partCopyBuf = ByteArray(256 * 1024)
                                 srcDir.walkTopDown().filter { it.isFile && it.canRead() }.forEach { file ->
                                     val rel = file.relativeTo(srcDir).path.replace('\\', '/')
                                     if (excludeCache && (rel == "cache" || rel.startsWith("cache/") || rel == "code_cache" || rel.startsWith("code_cache/"))) {
@@ -480,14 +481,20 @@ class RevAppBackupEngine(
                                         if (mt > 0L) time = mt
                                     }
                                     zos.putNextEntry(ze)
-                                    BufferedInputStream(FileInputStream(file), 256 * 1024).use { it.copyTo(zos, 256 * 1024) }
+                                    FileInputStream(file).use { fis ->
+                                        while (true) {
+                                            val n = fis.read(partCopyBuf)
+                                            if (n <= 0) break
+                                            zos.write(partCopyBuf, 0, n)
+                                        }
+                                    }
                                     zos.closeEntry()
                                     partEntries++
                                 }
                             }
                         }
                         if (partEntries > 0) {
-                            RevPosixFs.atomicReplaceFile(partTmp, finalPart)
+                            RevPosixFs.atomicReplaceFile(partTmp, finalPart, fsyncFile = false)
                             partOk = true
                         }
                     } finally {
@@ -899,7 +906,7 @@ class RevAppBackupEngine(
                                             }
                                             if (!entry.isDirectory) {
                                                 out.parentFile?.mkdirs()
-                                                BufferedOutputStream(FileOutputStream(out), 256 * 1024).use { fos ->
+                                                FileOutputStream(out).use { fos ->
                                                     while (true) {
                                                         val n = zis.read(copyBuf)
                                                         if (n <= 0) break

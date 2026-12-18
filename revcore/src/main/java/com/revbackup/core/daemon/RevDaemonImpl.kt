@@ -41,6 +41,10 @@ class RevDaemonImpl(
         return RevPathResolver.resolvePrivilegedPath(rawPath, userId = 0, isRooted = isActualRoot)
     }
 
+    // Serializes PackageInstaller sessions so concurrent batch restore workers can overlap
+    // decrypt/unpack/permissions work with APK installation without PMS lock contention.
+    private val apkInstallLock = Any()
+
     private fun enforceCallerAuthorized() {
         val callingUid = Binder.getCallingUid()
         val myUid = Process.myUid()
@@ -233,7 +237,7 @@ class RevDaemonImpl(
                 sources = listOf(RevArchiveEngine.TreeSource(src, "", excludeCache, includeGlobs?.toList().orEmpty(), excludeGlobs?.toList().orEmpty())),
                 outArchiveFile = outFile,
                 passphrase = passphrase,
-                zstdLevel = RevArchiveEngine.resolveZstdLevel(codecSpec, 3),
+                zstdLevel = RevArchiveEngine.resolveZstdLevel(codecSpec, 1),
                 codec = codecSpec,
                 onProgress = { pct, item, done, total ->
                     runCatching { callback?.onProgress(pct, "packing", item, done, total) }
@@ -417,7 +421,7 @@ class RevDaemonImpl(
                 sources = sources,
                 outArchiveFile = outFile,
                 passphrase = passphrase,
-                zstdLevel = RevArchiveEngine.resolveZstdLevel(codecSpec, 3),
+                zstdLevel = RevArchiveEngine.resolveZstdLevel(codecSpec, 1),
                 codec = codecSpec,
                 onProgress = { pct, item, done, total ->
                     runCatching { callback?.onProgress(pct, "packing-data", item, done, total) }
@@ -612,10 +616,50 @@ class RevDaemonImpl(
                 return errorJson("ERR_NOT_FOUND", "APK missing or unreadable: ${f.name}")
             }
         }
-        return runCatching {
+        return synchronized(apkInstallLock) {
+            runCatching {
+            // Fast path (Swift Backup v5.1.1 parity): direct in-process IPackageInstaller Binder session
+            // with ZERO `pm` subprocess spawns and ZERO subprocess stdin pipes!
+            val binderRes = RevDaemonSystemOps.withInstallVerifierGuard {
+                RevDaemonBinderFastOps.installApksViaBinderFast(
+                    packageName = packageName,
+                    apkFiles = files,
+                    installerPackage = installerPackage,
+                    userId = userId,
+                    allowDowngrade = allowDowngrade,
+                    grantRuntimePermissions = grantRuntimePermissions
+                )
+            }
+            if (binderRes != null) {
+                val (ok, msg) = binderRes
+                if (ok) {
+                    return JSONObject()
+                        .put("ok", true)
+                        .put("message", "Installed $packageName silently ($modeLabel-binder, user $userId)")
+                        .toString()
+                }
+                val pkgState = RevDaemonSystemOps.queryPackageState(packageName, userId)
+                if (pkgState.optBoolean("hidden", false) && !pkgState.optBoolean("installed", false)) {
+                    val existRes = RevDaemonSystemOps.installExistingForUser(packageName, userId)
+                    if (existRes.optBoolean("ok", false)) {
+                        return JSONObject()
+                            .put("ok", true)
+                            .put("message", "Restored existing package $packageName for user $userId ($modeLabel)")
+                            .toString()
+                    }
+                }
+                return errorJson("ERR_INSTALL_COMMIT", msg.ifBlank { "PackageInstaller commit failed" })
+            }
+
+            // Fallback path: prefer native C++ `cmd package` (~15ms) over shell-script `pm` (~350ms)
             val totalSize = files.sumOf { it.length() }
-            fun buildCreateCmd(includeModernFlags: Boolean): List<String> = buildList {
-                add("pm")
+            fun buildCreateCmd(useNativeCmd: Boolean, includeModernFlags: Boolean): List<String> = buildList {
+                if (useNativeCmd) {
+                    add("cmd")
+                    add("package")
+                } else {
+                    add("pm")
+                }
                 add("install-create")
                 add("-r")
                 add("-t")
@@ -644,23 +688,33 @@ class RevDaemonImpl(
                 }
             }
 
-            var (createCode, createOut) = RevDaemonSystemOps.runFixedProcess(buildCreateCmd(true), 30)
+            var useNativeCmd = true
+            var (createCode, createOut) = RevDaemonSystemOps.runFixedProcess(buildCreateCmd(true, true), 30)
             var sessionId = Regex("\\[(\\d+)]").find(createOut)?.groupValues?.get(1)
             if (sessionId == null && android.os.Build.VERSION.SDK_INT >= 31) {
-                val retry = RevDaemonSystemOps.runFixedProcess(buildCreateCmd(false), 30)
+                val retry = RevDaemonSystemOps.runFixedProcess(buildCreateCmd(true, false), 30)
                 createCode = retry.first
                 createOut = retry.second
                 sessionId = Regex("\\[(\\d+)]").find(createOut)?.groupValues?.get(1)
             }
             if (sessionId == null) {
-                return errorJson("ERR_INSTALL_CREATE", "pm install-create failed ($createCode): $createOut")
+                useNativeCmd = false
+                val retryPm = RevDaemonSystemOps.runFixedProcess(buildCreateCmd(false, false), 30)
+                createCode = retryPm.first
+                createOut = retryPm.second
+                sessionId = Regex("\\[(\\d+)]").find(createOut)?.groupValues?.get(1)
+            }
+            if (sessionId == null) {
+                return errorJson("ERR_INSTALL_CREATE", "install-create failed ($createCode): $createOut")
             }
 
+            val toolPrefix = if (useNativeCmd) listOf("cmd", "package") else listOf("pm")
             for ((idx, apk) in files.withIndex()) {
-                val writeProc = ProcessBuilder(
-                    "pm", "install-write", "-S", apk.length().toString(),
+                val writeCmd = toolPrefix + listOf(
+                    "install-write", "-S", apk.length().toString(),
                     sessionId, "${idx}_${apk.name}", "-"
-                ).redirectErrorStream(true).start()
+                )
+                val writeProc = ProcessBuilder(writeCmd).redirectErrorStream(true).start()
                 val writeOutHolder = java.util.concurrent.atomic.AtomicReference("")
                 val readerThread = Thread({
                     val txt = runCatching { writeProc.inputStream.bufferedReader().use { it.readText() } }.getOrDefault("")
@@ -683,18 +737,18 @@ class RevDaemonImpl(
                 val writeOut = writeOutHolder.get()
                 val ok = streamErr == null && finished && writeProc.exitValue() == 0
                 if (!ok) {
-                    RevDaemonSystemOps.runFixedProcess(listOf("pm", "install-abandon", sessionId), 10)
+                    RevDaemonSystemOps.runFixedProcess(toolPrefix + listOf("install-abandon", sessionId), 10)
                     val detail = when {
                         !finished -> "Timed out after 120s"
                         streamErr != null -> streamErr.message ?: "Stream write error"
                         else -> writeOut
                     }
-                    return errorJson("ERR_INSTALL_WRITE", "pm install-write failed for ${apk.name}: $detail")
+                    return errorJson("ERR_INSTALL_WRITE", "install-write failed for ${apk.name}: $detail")
                 }
             }
 
             val (commitCode, commitOut) = RevDaemonSystemOps.withInstallVerifierGuard {
-                RevDaemonSystemOps.runFixedProcess(listOf("pm", "install-commit", sessionId), 180)
+                RevDaemonSystemOps.runFixedProcess(toolPrefix + listOf("install-commit", sessionId), 180)
             }
             if (commitCode == 0 && commitOut.contains("Success", ignoreCase = true)) {
                 JSONObject().put("ok", true).put("message", "Installed $packageName silently ($modeLabel, user $userId)").toString()
@@ -709,10 +763,11 @@ class RevDaemonImpl(
                             .toString()
                     }
                 }
-                errorJson("ERR_INSTALL_COMMIT", commitOut.ifBlank { "pm install-commit failed (code $commitCode)" })
+                errorJson("ERR_INSTALL_COMMIT", commitOut.ifBlank { "install-commit failed (code $commitCode)" })
             }
         }.getOrElse { err ->
             errorJson("ERR_INSTALL", err.message ?: "Silent install failed")
+        }
         }
     }
 
@@ -1240,7 +1295,7 @@ class RevDaemonImpl(
             val req = JSONObject(requestJson)
             val passphrase = req.optString("passphrase", "")
             val codecSpec = req.optString("codec", "")
-            val zstdLevel = req.optInt("zstdLevel", RevArchiveEngine.resolveZstdLevel(codecSpec, 3))
+            val zstdLevel = req.optInt("zstdLevel", RevArchiveEngine.resolveZstdLevel(codecSpec, 1))
             val fileHint = req.optString("archiveFileNameHint", "data.tar.zst")
             val srcArray = req.optJSONArray("sources") ?: JSONArray()
             val sources = mutableListOf<RevArchiveEngine.TreeSource>()

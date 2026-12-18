@@ -151,7 +151,7 @@ object RevArchiveEngine {
     }
 
     /** Parses optional compression level suffix (e.g. `zstd:10` -> 10). */
-    fun resolveZstdLevel(codecSpec: String, fallback: Int = 3): Int {
+    fun resolveZstdLevel(codecSpec: String, fallback: Int = 1): Int {
         val part = codecSpec.substringAfter(':', "").toIntOrNull()
         return (part ?: fallback).coerceIn(1, 19)
     }
@@ -236,63 +236,96 @@ object RevArchiveEngine {
                     val effectiveLevel = resolveZstdLevel(codec, zstdLevel)
                     if (resolvedCodec == "zstd") {
                         val countingRaw = CountingOutputStream(cipherOrBuf)
-                        var currentZstd: ZstdOutputStream? = null
+                        val rawFrameBuf = ByteArray(128 * 1024)
+                        var persistentZstd: ZstdOutputStream? = null
+                        var frameOut: CountingOutputStream? = null
+                        var hasActiveZstdFrame = false
                         var currentFrameRawStart = 0L
                         var currentFramePlainBytes = 0L
 
                         fun ensureZstdFrame(): CountingOutputStream {
-                            if (currentZstd == null) {
-                                currentFrameRawStart = countingRaw.count
-                                currentFramePlainBytes = 0L
-                                currentZstd = ZstdOutputStream(NonClosingOutputStream(countingRaw), effectiveLevel).apply {
+                            if (persistentZstd == null) {
+                                persistentZstd = ZstdOutputStream(NonClosingOutputStream(countingRaw), effectiveLevel).apply {
+                                    runCatching { setCloseFrameOnFlush(true) }
                                     runCatching { setChecksum(true) }
                                     runCatching { setWorkers(zstdWorkers.coerceIn(1, 4)) }
                                 }
                             }
-                            return CountingOutputStream(currentZstd!!)
+                            if (!hasActiveZstdFrame) {
+                                currentFrameRawStart = countingRaw.count
+                                currentFramePlainBytes = 0L
+                                hasActiveZstdFrame = true
+                                frameOut = CountingOutputStream(persistentZstd!!)
+                            }
+                            return frameOut!!
                         }
 
-                        fun finishZstdFrame() {
-                            currentZstd?.let { z ->
-                                z.flush()
-                                z.close()
-                                currentZstd = null
+                        fun endZstdFrame() {
+                            if (hasActiveZstdFrame) {
+                                persistentZstd?.flush()
+                                hasActiveZstdFrame = false
+                                frameOut = null
                             }
                         }
 
-                        var frameOut: CountingOutputStream? = null
-                        for (src in sources) {
-                            if (isCancelled()) throw InterruptedException("ERR_CANCELLED: Backup cancelled")
-                            if (!src.rootDir.exists() || !src.rootDir.isDirectory) continue
-                            val cleanPrefix = src.archivePrefix.trim('/')
-                            walkAndStream(
-                                dir = src.rootDir,
-                                relBase = "",
-                                prefix = cleanPrefix,
-                                src = src,
-                                isCancelled = isCancelled,
-                                onEntry = { entryPath, st, file ->
-                                    entries++
-                                    val useStore = file != null &&
-                                        st.kind == RevPosixFs.PosixFileKind.REGULAR &&
-                                        st.size >= 16L * 1024L &&
-                                        isIncompressibleExtension(file.name)
+                        try {
+                            for (src in sources) {
+                                if (isCancelled()) throw InterruptedException("ERR_CANCELLED: Backup cancelled")
+                                if (!src.rootDir.exists() || !src.rootDir.isDirectory) continue
+                                val cleanPrefix = src.archivePrefix.trim('/')
+                                walkAndStream(
+                                    dir = src.rootDir,
+                                    relBase = "",
+                                    prefix = cleanPrefix,
+                                    src = src,
+                                    isCancelled = isCancelled,
+                                    onEntry = { entryPath, st, file ->
+                                        entries++
+                                        val useStore = file != null &&
+                                            st.kind == RevPosixFs.PosixFileKind.REGULAR &&
+                                            st.size >= 16L * 1024L &&
+                                            isIncompressibleExtension(file.name)
 
-                                    val maybeSparse = st.size >= 64L * 1024L && (st.stBlocks < 0L || (st.stBlocks * 512L) < st.size)
-                                    val sparseExtents = if (file != null && st.kind == RevPosixFs.PosixFileKind.REGULAR && maybeSparse) {
-                                        RevPosixFs.detectSparseDataExtents(file)
-                                    } else null
-                                    if (sparseExtents != null) sparseHolesDetected++
+                                        val maybeSparse = st.size >= 64L * 1024L && (st.stBlocks < 0L || (st.stBlocks * 512L) < st.size)
+                                        val sparseExtents = if (file != null && st.kind == RevPosixFs.PosixFileKind.REGULAR && maybeSparse) {
+                                            RevPosixFs.detectSparseDataExtents(file)
+                                        } else null
+                                        if (sparseExtents != null) sparseHolesDetected++
 
-                                    if (useStore) {
-                                        frameOut?.flush()
-                                        finishZstdFrame()
-                                        frameOut = null
-                                        val storeStart = countingRaw.count
-                                        ZstdRawFrameOutputStream(NonClosingOutputStream(countingRaw)).use { rawFrame ->
-                                            val bufferedRaw = BufferedOutputStream(rawFrame, IO_BUFFER_SIZE)
+                                        if (useStore) {
+                                            endZstdFrame()
+                                            val storeStart = countingRaw.count
+                                            ZstdRawFrameOutputStream(NonClosingOutputStream(countingRaw), rawFrameBuf).use { rawFrame ->
+                                                writeTarEntryWithSparse(
+                                                    out = rawFrame,
+                                                    entryName = entryPath,
+                                                    stat = st,
+                                                    sourceFile = file,
+                                                    sparseExtents = sparseExtents,
+                                                    ioBuffer = ioBuf,
+                                                    isCancelled = isCancelled
+                                                ) { chunkBytes ->
+                                                    bytesDone += chunkBytes
+                                                }
+                                            }
+                                            incompressibleStored++
+                                            indexedEntries.add(
+                                                IndexedEntry(
+                                                    path = entryPath,
+                                                    frameRawStart = storeStart,
+                                                    offsetInFrame = 0L,
+                                                    fileSize = st.size
+                                                )
+                                            )
+                                        } else {
+                                            if (!hasActiveZstdFrame || currentFramePlainBytes >= FRAME_TARGET_PLAIN_BYTES) {
+                                                endZstdFrame()
+                                            }
+                                            val activeOut = ensureZstdFrame()
+                                            val offsetInFrame = currentFramePlainBytes
+                                            val before = activeOut.count
                                             writeTarEntryWithSparse(
-                                                out = bufferedRaw,
+                                                out = activeOut,
                                                 entryName = entryPath,
                                                 stat = st,
                                                 sourceFile = file,
@@ -302,66 +335,35 @@ object RevArchiveEngine {
                                             ) { chunkBytes ->
                                                 bytesDone += chunkBytes
                                             }
-                                            bufferedRaw.flush()
-                                        }
-                                        incompressibleStored++
-                                        indexedEntries.add(
-                                            IndexedEntry(
-                                                path = entryPath,
-                                                frameRawStart = storeStart,
-                                                offsetInFrame = 0L,
-                                                fileSize = st.size
-                                            )
-                                        )
-                                    } else {
-                                        if (frameOut == null || currentFramePlainBytes >= FRAME_TARGET_PLAIN_BYTES) {
-                                            frameOut?.flush()
-                                            finishZstdFrame()
-                                            frameOut = ensureZstdFrame()
-                                        }
-                                        val activeOut = frameOut!!
-                                        val offsetInFrame = currentFramePlainBytes
-                                        val before = activeOut.count
-                                        writeTarEntryWithSparse(
-                                            out = activeOut,
-                                            entryName = entryPath,
-                                            stat = st,
-                                            sourceFile = file,
-                                            sparseExtents = sparseExtents,
-                                            ioBuffer = ioBuf,
-                                            isCancelled = isCancelled
-                                        ) { chunkBytes ->
-                                            bytesDone += chunkBytes
-                                        }
-                                        val written = activeOut.count - before
-                                        currentFramePlainBytes += written
-                                        if (st.kind == RevPosixFs.PosixFileKind.REGULAR) {
-                                            indexedEntries.add(
-                                                IndexedEntry(
-                                                    path = entryPath,
-                                                    frameRawStart = currentFrameRawStart,
-                                                    offsetInFrame = offsetInFrame,
-                                                    fileSize = st.size
+                                            val written = activeOut.count - before
+                                            currentFramePlainBytes += written
+                                            if (st.kind == RevPosixFs.PosixFileKind.REGULAR) {
+                                                indexedEntries.add(
+                                                    IndexedEntry(
+                                                        path = entryPath,
+                                                        frameRawStart = currentFrameRawStart,
+                                                        offsetInFrame = offsetInFrame,
+                                                        fileSize = st.size
+                                                    )
                                                 )
-                                            )
+                                            }
                                         }
+                                        if (entries % 25 == 0) {
+                                            onProgress(50, entryPath, bytesDone, bytesDone)
+                                        }
+                                    },
+                                    onSpecialSkipped = { entryPath, kind ->
+                                        skippedSpecial++
+                                        warn("Skipped special file ($kind): $entryPath")
                                     }
-                                    if (entries % 25 == 0) {
-                                        onProgress(50, entryPath, bytesDone, bytesDone)
-                                    }
-                                },
-                                onSpecialSkipped = { entryPath, kind ->
-                                    skippedSpecial++
-                                    warn("Skipped special file ($kind): $entryPath")
-                                }
-                            )
+                                )
+                            }
+                            val trailerOut = ensureZstdFrame()
+                            RevTarWire.writeTarTrailer(trailerOut)
+                            endZstdFrame()
+                        } finally {
+                            runCatching { persistentZstd?.close() }
                         }
-                        if (frameOut == null) {
-                            frameOut = ensureZstdFrame()
-                        }
-                        RevTarWire.writeTarTrailer(frameOut!!)
-                        frameOut!!.flush()
-                        finishZstdFrame()
                         writeSkippableIndexFrame(countingRaw, indexedEntries)
                         countingRaw.flush()
                     } else {
@@ -422,7 +424,6 @@ object RevArchiveEngine {
                     runCatching { baseOut.close() }
                 }
                 runCatching { rawFos.flush() }
-                runCatching { rawFos.fd.sync() }
             }
 
             if (isCancelled()) throw InterruptedException("ERR_CANCELLED: Backup cancelled")
@@ -499,92 +500,96 @@ object RevArchiveEngine {
             val effectiveLevel = resolveZstdLevel(codec, zstdLevel)
             if (resolvedCodec == "zstd") {
                 val countingRaw = CountingOutputStream(baseOut)
-                var currentZstd: ZstdOutputStream? = null
+                val rawFrameBuf = ByteArray(128 * 1024)
+                var persistentZstd: ZstdOutputStream? = null
+                var frameOut: CountingOutputStream? = null
+                var hasActiveZstdFrame = false
                 var currentFrameRawStart = 0L
                 var currentFramePlainBytes = 0L
 
                 fun ensureZstdFrame(): CountingOutputStream {
-                    if (currentZstd == null) {
-                        currentFrameRawStart = countingRaw.count
-                        currentFramePlainBytes = 0L
-                        currentZstd = ZstdOutputStream(NonClosingOutputStream(countingRaw), effectiveLevel).apply {
+                    if (persistentZstd == null) {
+                        persistentZstd = ZstdOutputStream(NonClosingOutputStream(countingRaw), effectiveLevel).apply {
+                            runCatching { setCloseFrameOnFlush(true) }
                             runCatching { setChecksum(true) }
                             runCatching { setWorkers(zstdWorkers.coerceIn(1, 4)) }
                         }
                     }
-                    return CountingOutputStream(currentZstd!!)
+                    if (!hasActiveZstdFrame) {
+                        currentFrameRawStart = countingRaw.count
+                        currentFramePlainBytes = 0L
+                        hasActiveZstdFrame = true
+                        frameOut = CountingOutputStream(persistentZstd!!)
+                    }
+                    return frameOut!!
                 }
 
-                fun finishZstdFrame() {
-                    currentZstd?.let { z ->
-                        z.flush()
-                        z.close()
-                        currentZstd = null
+                fun endZstdFrame() {
+                    if (hasActiveZstdFrame) {
+                        persistentZstd?.flush()
+                        hasActiveZstdFrame = false
+                        frameOut = null
                     }
                 }
 
-                var frameOut: CountingOutputStream? = null
-                for (src in sources) {
-                    if (isCancelled()) throw InterruptedException("ERR_CANCELLED: Backup cancelled")
-                    if (!src.rootDir.exists() || !src.rootDir.isDirectory) continue
-                    val cleanPrefix = src.archivePrefix.trim('/')
-                    walkAndStream(
-                        dir = src.rootDir,
-                        relBase = "",
-                        prefix = cleanPrefix,
-                        src = src,
-                        isCancelled = isCancelled,
-                        onEntry = { entryPath, st, file ->
-                            entries++
-                            val useStore = file != null &&
-                                st.kind == RevPosixFs.PosixFileKind.REGULAR &&
-                                st.size >= 16L * 1024L &&
-                                isIncompressibleExtension(file.name)
-                            val maybeSparse = st.size >= 64L * 1024L && (st.stBlocks < 0L || (st.stBlocks * 512L) < st.size)
-                            val sparseExtents = if (file != null && st.kind == RevPosixFs.PosixFileKind.REGULAR && maybeSparse) {
-                                RevPosixFs.detectSparseDataExtents(file)
-                            } else null
-                            if (sparseExtents != null) sparseHolesDetected++
+                try {
+                    for (src in sources) {
+                        if (isCancelled()) throw InterruptedException("ERR_CANCELLED: Backup cancelled")
+                        if (!src.rootDir.exists() || !src.rootDir.isDirectory) continue
+                        val cleanPrefix = src.archivePrefix.trim('/')
+                        walkAndStream(
+                            dir = src.rootDir,
+                            relBase = "",
+                            prefix = cleanPrefix,
+                            src = src,
+                            isCancelled = isCancelled,
+                            onEntry = { entryPath, st, file ->
+                                entries++
+                                val useStore = file != null &&
+                                    st.kind == RevPosixFs.PosixFileKind.REGULAR &&
+                                    st.size >= 16L * 1024L &&
+                                    isIncompressibleExtension(file.name)
+                                val maybeSparse = st.size >= 64L * 1024L && (st.stBlocks < 0L || (st.stBlocks * 512L) < st.size)
+                                val sparseExtents = if (file != null && st.kind == RevPosixFs.PosixFileKind.REGULAR && maybeSparse) {
+                                    RevPosixFs.detectSparseDataExtents(file)
+                                } else null
+                                if (sparseExtents != null) sparseHolesDetected++
 
-                            if (useStore) {
-                                frameOut?.flush()
-                                finishZstdFrame()
-                                frameOut = null
-                                val storeStart = countingRaw.count
-                                ZstdRawFrameOutputStream(NonClosingOutputStream(countingRaw)).use { rawFrame ->
-                                    val bufferedRaw = BufferedOutputStream(rawFrame, IO_BUFFER_SIZE)
-                                    writeTarEntryWithSparse(bufferedRaw, entryPath, st, file, sparseExtents, ioBuf, isCancelled) { bytesDone += it }
-                                    bufferedRaw.flush()
+                                if (useStore) {
+                                    endZstdFrame()
+                                    val storeStart = countingRaw.count
+                                    ZstdRawFrameOutputStream(NonClosingOutputStream(countingRaw), rawFrameBuf).use { rawFrame ->
+                                        writeTarEntryWithSparse(rawFrame, entryPath, st, file, sparseExtents, ioBuf, isCancelled) { bytesDone += it }
+                                    }
+                                    incompressibleStored++
+                                    indexedEntries.add(IndexedEntry(entryPath, storeStart, 0L, st.size))
+                                } else {
+                                    if (!hasActiveZstdFrame || currentFramePlainBytes >= FRAME_TARGET_PLAIN_BYTES) {
+                                        endZstdFrame()
+                                    }
+                                    val activeOut = ensureZstdFrame()
+                                    val offsetInFrame = currentFramePlainBytes
+                                    val before = activeOut.count
+                                    writeTarEntryWithSparse(activeOut, entryPath, st, file, sparseExtents, ioBuf, isCancelled) { bytesDone += it }
+                                    currentFramePlainBytes += (activeOut.count - before)
+                                    if (st.kind == RevPosixFs.PosixFileKind.REGULAR) {
+                                        indexedEntries.add(IndexedEntry(entryPath, currentFrameRawStart, offsetInFrame, st.size))
+                                    }
                                 }
-                                incompressibleStored++
-                                indexedEntries.add(IndexedEntry(entryPath, storeStart, 0L, st.size))
-                            } else {
-                                if (frameOut == null || currentFramePlainBytes >= FRAME_TARGET_PLAIN_BYTES) {
-                                    frameOut?.flush()
-                                    finishZstdFrame()
-                                    frameOut = ensureZstdFrame()
-                                }
-                                val activeOut = frameOut!!
-                                val offsetInFrame = currentFramePlainBytes
-                                val before = activeOut.count
-                                writeTarEntryWithSparse(activeOut, entryPath, st, file, sparseExtents, ioBuf, isCancelled) { bytesDone += it }
-                                currentFramePlainBytes += (activeOut.count - before)
-                                if (st.kind == RevPosixFs.PosixFileKind.REGULAR) {
-                                    indexedEntries.add(IndexedEntry(entryPath, currentFrameRawStart, offsetInFrame, st.size))
-                                }
+                                if (entries % 25 == 0) onProgress(50, entryPath, bytesDone, bytesDone)
+                            },
+                            onSpecialSkipped = { entryPath, kind ->
+                                skippedSpecial++
+                                warn("Skipped special file ($kind): $entryPath")
                             }
-                            if (entries % 25 == 0) onProgress(50, entryPath, bytesDone, bytesDone)
-                        },
-                        onSpecialSkipped = { entryPath, kind ->
-                            skippedSpecial++
-                            warn("Skipped special file ($kind): $entryPath")
-                        }
-                    )
+                        )
+                    }
+                    val trailerOut = ensureZstdFrame()
+                    RevTarWire.writeTarTrailer(trailerOut)
+                    endZstdFrame()
+                } finally {
+                    runCatching { persistentZstd?.close() }
                 }
-                if (frameOut == null) frameOut = ensureZstdFrame()
-                RevTarWire.writeTarTrailer(frameOut!!)
-                frameOut!!.flush()
-                finishZstdFrame()
                 writeSkippableIndexFrame(countingRaw, indexedEntries)
                 countingRaw.flush()
             } else {
@@ -1177,6 +1182,11 @@ object RevArchiveEngine {
         var bytesDone = 0L
         val ioBuf = ByteArray(IO_BUFFER_SIZE)
         val stageDirs = linkedMapOf<RestoreTarget, File>()
+        val stageInsideTarget = HashMap<RestoreTarget, Boolean>()
+        val isDirectMediaByTarget = HashMap<RestoreTarget, Boolean>()
+        val directMediaGidByTarget = HashMap<RestoreTarget, Int>()
+        val hasSymlinkInStage = HashMap<RestoreTarget, Boolean>()
+        val createdStageDirs = HashMap<RestoreTarget, HashSet<String>>()
         val nonSymlinkCountByTarget = HashMap<RestoreTarget, Int>()
         val selinuxRecordedCountByTarget = HashMap<RestoreTarget, Int>()
         val entryMetaByTarget = HashMap<RestoreTarget, LinkedHashMap<String, StagedEntryMeta>>()
@@ -1186,19 +1196,48 @@ object RevArchiveEngine {
             onWarning(msg)
         }
 
+        fun resolveUidGid(target: RestoreTarget, relPath: String): Pair<Int, Int> {
+            val isDirectMedia = isDirectMediaByTarget[target] == true
+            val isCache = relPath.startsWith("cache/") || relPath == "cache" ||
+                relPath.startsWith("code_cache/") || relPath == "code_cache"
+            val uid = when {
+                isDirectMedia -> 1023
+                target.targetUid > 0 -> target.targetUid
+                else -> -1
+            }
+            val gid = when {
+                isDirectMedia -> directMediaGidByTarget[target] ?: 1023
+                target.targetGid <= 0 -> -1
+                isCache && target.cacheGid > 0 -> target.cacheGid
+                else -> target.targetGid
+            }
+            return uid to gid
+        }
+
         try {
-            // Always stage onto the SAME filesystem as targetDir first (never wipe targetDir before
-            // the archive is fully authenticated, decompressed, checksum-verified, and extracted).
+            // Stage INSIDE target.targetDir whenever writable so every extracted file/dir automatically
+            // inherits the kernel's live SELinux context (`app_data_file:s0:cXX,cYY`) on the same FS
+            // (eliminates `restorecon -RF` walk and enables O(top-level) clean swap — Swift Backup parity).
             for (target in targets) {
                 target.targetDir.mkdirs()
-                val sameFsParent = target.targetDir.parentFile?.takeIf { it.exists() && it.canWrite() }
-                val parent = sameFsParent
-                    ?: stagingParentDir?.takeIf { it.exists() || it.mkdirs() }
-                    ?: target.targetDir.parentFile
-                    ?: target.targetDir
+                val directMedia = RevPosixFs.isDirectMediaBackingPath(target.targetDir)
+                isDirectMediaByTarget[target] = directMedia
+                directMediaGidByTarget[target] = if (target.targetGid in setOf(1023, 1078, 1079)) target.targetGid else 1023
+                val insideWritable = target.targetDir.exists() && target.targetDir.isDirectory && target.targetDir.canWrite()
+                val parent = if (insideWritable) {
+                    target.targetDir
+                } else {
+                    target.targetDir.parentFile?.takeIf { it.exists() && it.canWrite() }
+                        ?: stagingParentDir?.takeIf { it.exists() || it.mkdirs() }
+                        ?: target.targetDir.parentFile
+                        ?: target.targetDir
+                }
                 val stage = File(parent, ".rev_stage_${UUID.randomUUID().toString().take(8)}")
                 stage.mkdirs()
                 stageDirs[target] = stage
+                stageInsideTarget[target] = (parent == target.targetDir)
+                hasSymlinkInStage[target] = false
+                createdStageDirs[target] = HashSet()
                 entryMetaByTarget[target] = LinkedHashMap()
             }
 
@@ -1311,25 +1350,47 @@ object RevArchiveEngine {
                         }
 
                         val (target, relPath) = matched
-                        val finalDestCheck = RevSecurityGuards.requirePathUnderTarget(target.targetDir, relPath)
+                        val extractRoot = stageDirs.getValue(target)
+                        val stageHasSym = hasSymlinkInStage[target] == true
+                        val touchesReservedLib = relPath == "lib" || relPath.startsWith("lib/")
+                        // relPath is already sanitized (no "..", no leading "/", no NUL). Avoid expensive
+                        // per-file canonicalPath syscalls unless symlinks exist in staging or path hits `lib`.
+                        val outFile = if (stageHasSym || touchesReservedLib) {
+                            RevSecurityGuards.requirePathUnderTarget(extractRoot, relPath)
+                        } else {
+                            File(extractRoot, relPath)
+                        }
+                        val finalDestCheck = if (skipExisting || touchesReservedLib || type == '2'.code.toByte() || entryXattrs.isNotEmpty() || !selinux.isNullOrBlank()) {
+                            RevSecurityGuards.requirePathUnderTarget(target.targetDir, relPath)
+                        } else {
+                            File(target.targetDir, relPath)
+                        }
                         if (skipExisting && type != '5'.code.toByte() && RevPosixFs.isReadableLinkOrFile(finalDestCheck)) {
                             skippedExistingCount++
                             skipPayloadAndPadding(tarStream, entrySize, ioBuf)
                             continue
                         }
-                        val extractRoot = stageDirs.getValue(target)
-                        val outFile = RevSecurityGuards.requirePathUnderTarget(extractRoot, relPath)
                         val targetMeta = entryMetaByTarget.getValue(target)
+                        val dirSet = createdStageDirs.getValue(target)
+                        val (uid, gid) = resolveUidGid(target, relPath)
+                        val isDirectMedia = isDirectMediaByTarget[target] == true
 
                         when {
                             type == '5'.code.toByte() -> {
-                                outFile.mkdirs()
-                                // Defer chmod/mtime until mergeStagedTree so read-only archived dirs (e.g. 0500)
-                                // never block child extraction in staging and syscalls run once instead of twice.
+                                if (dirSet.add(relPath)) {
+                                    outFile.mkdirs()
+                                }
+                                val dirMode = if (isDirectMedia) {
+                                    (if (hdr.mode > 0) hdr.mode else 0b111_111_101) or 0b111_111_000
+                                } else {
+                                    hdr.mode
+                                }
                                 targetMeta[relPath] = StagedEntryMeta(
                                     kind = RevPosixFs.PosixFileKind.DIRECTORY,
-                                    mode = hdr.mode,
-                                    mtimeSec = hdr.mtime
+                                    mode = dirMode,
+                                    mtimeSec = hdr.mtime,
+                                    uid = uid,
+                                    gid = gid
                                 )
                                 nonSymlinkCountByTarget[target] = (nonSymlinkCountByTarget[target] ?: 0) + 1
                                 if (entryXattrs.isNotEmpty()) pendingXattrsByFile[finalDestCheck] = entryXattrs
@@ -1345,17 +1406,34 @@ object RevArchiveEngine {
                                     warn("Skipped unsafe symlink '$rawName' -> '$linkName'")
                                     continue
                                 }
+                                hasSymlinkInStage[target] = true
+                                val parentRel = relPath.substringBeforeLast('/', "")
+                                if (parentRel.isNotEmpty() && dirSet.add(parentRel)) {
+                                    outFile.parentFile?.mkdirs()
+                                }
+                                RevPosixFs.createSymlink(linkName, outFile)
+                                RevPosixFs.applyOwnershipAndMode(outFile, uid, gid, hdr.mode, true, hdr.mtime, null)
                                 targetMeta[relPath] = StagedEntryMeta(
                                     kind = RevPosixFs.PosixFileKind.SYMLINK,
                                     mode = hdr.mode,
                                     mtimeSec = hdr.mtime,
-                                    symlinkTarget = linkName
+                                    symlinkTarget = linkName,
+                                    uid = uid,
+                                    gid = gid,
+                                    metadataApplied = true
                                 )
-                                RevPosixFs.createSymlink(linkName, outFile)
                             }
                             else -> {
-                                outFile.parentFile?.mkdirs()
-                                if (RevPosixFs.isSymlink(outFile)) outFile.delete()
+                                val parentRel = relPath.substringBeforeLast('/', "")
+                                if (parentRel.isNotEmpty() && dirSet.add(parentRel)) {
+                                    outFile.parentFile?.mkdirs()
+                                }
+                                if (stageHasSym && RevPosixFs.isSymlink(outFile)) outFile.delete()
+                                val fileMode = if (isDirectMedia) {
+                                    (if (hdr.mode > 0) hdr.mode else 0b110_110_100) or 0b110_110_000
+                                } else {
+                                    hdr.mode
+                                }
                                 if (sparseSpec != null) {
                                     var remainingPayload = entrySize
                                     val extents = if (sparseSpec.formatMajor == 1 && sparseSpec.formatMinor == 0 && sparseSpec.extents.isEmpty()) {
@@ -1384,13 +1462,15 @@ object RevArchiveEngine {
                                                 bytesDone += read
                                             }
                                         }
+                                        RevPosixFs.applyOwnershipAndModeFd(raf.fd, outFile, uid, gid, fileMode)
                                     }
                                     if (remainingPayload > 0L) {
                                         RevTarWire.skipFully(tarStream, remainingPayload, ioBuf)
                                     }
                                     skipTarPadding(tarStream, entrySize, ioBuf)
                                 } else {
-                                    BufferedOutputStream(FileOutputStream(outFile), IO_BUFFER_SIZE).use { fos ->
+                                    // Direct FileOutputStream using shared ioBuf (zero per-file 512 KiB BufferedOutputStream garbage!)
+                                    FileOutputStream(outFile).use { fos ->
                                         var left = entrySize
                                         while (left > 0L) {
                                             if (isCancelled()) throw InterruptedException("ERR_CANCELLED: Restore cancelled")
@@ -1403,14 +1483,20 @@ object RevArchiveEngine {
                                             left -= read
                                             bytesDone += read
                                         }
+                                        RevPosixFs.applyOwnershipAndModeFd(fos.fd, outFile, uid, gid, fileMode)
                                     }
                                     skipTarPadding(tarStream, entrySize, ioBuf)
                                 }
-                                // Defer chmod/mtime/lchown to mergeStagedTree after atomic rename (single syscall pass)
+                                if (hdr.mtime > 0L) {
+                                    runCatching { outFile.setLastModified(hdr.mtime * 1000L) }
+                                }
                                 targetMeta[relPath] = StagedEntryMeta(
                                     kind = RevPosixFs.PosixFileKind.REGULAR,
-                                    mode = hdr.mode,
-                                    mtimeSec = hdr.mtime
+                                    mode = fileMode,
+                                    mtimeSec = hdr.mtime,
+                                    uid = uid,
+                                    gid = gid,
+                                    metadataApplied = true
                                 )
                                 nonSymlinkCountByTarget[target] = (nonSymlinkCountByTarget[target] ?: 0) + 1
                                 if (entryXattrs.isNotEmpty()) pendingXattrsByFile[finalDestCheck] = entryXattrs
@@ -1443,8 +1529,8 @@ object RevArchiveEngine {
             // Verify inline SHA-256 (when requested) BEFORE touching targetDir
             preCommitVerify()
 
-            // Archive is fully authenticated and extracted to same-FS staging dirs.
-            // Now commit each staged tree into targetDir (swapping cleanly on cleanRestore).
+            // Archive is fully authenticated and extracted to same-FS staging dirs (with fchown/fchmod already applied).
+            // Now commit each staged tree into targetDir (O(top-level) swap on cleanRestore).
             for ((target, stageDir) in stageDirs) {
                 if (isCancelled()) throw InterruptedException("ERR_CANCELLED: Restore cancelled")
                 val metaMap = entryMetaByTarget[target].orEmpty()
@@ -1472,8 +1558,6 @@ object RevArchiveEngine {
 
             for (target in targets) {
                 if (RevPosixFs.isDirectMediaBackingPath(target.targetDir)) {
-                    // mergeStagedTree already set media_rw (1023) + group-RW mode on every child;
-                    // align targetDir root itself so Android 11+ MediaProvider FUSE never denies access.
                     val mediaGid = if (target.targetGid in setOf(1023, 1078, 1079)) target.targetGid else 1023
                     RevPosixFs.applyOwnershipAndMode(
                         file = target.targetDir,
@@ -1485,8 +1569,6 @@ object RevArchiveEngine {
                         selinuxContext = null
                     )
                 } else if (target.targetUid > 0 && target.targetGid > 0) {
-                    // mergeStagedTree already chowned every restored file, symlink, and directory;
-                    // ensure targetDir root and top-level cache/code_cache (0771, cacheGid) are intact.
                     RevPosixFs.chownTargetRootAndTopCacheDirs(
                         target.targetDir,
                         target.targetUid,
@@ -1498,13 +1580,27 @@ object RevArchiveEngine {
                 }
             }
 
-            // Safe SELinux restoration: ONLY apply archived `security.selinux` inline when its MCS categories
-            // match the target app's current data directory context (prevents stale MCS after reinstall).
-            // Otherwise delegate to `restorecon -RF` so the kernel policy assigns the current MCS context.
-            val currentDirCtxByTarget = targets.associateWith { RevPosixFs.readSelinuxContext(it.targetDir) }
+            // Swift-parity SELinux handling:
+            // When we staged directly inside targetDir (and targetDir already carries a valid app_data_file
+            // SELinux context with current MCS categories), the Linux kernel automatically labeled EVERY
+            // extracted file & directory with the exact current app_data_file context on creation —
+            // zero per-file setxattr and zero `restorecon -RF` needed!
+            val currentDirCtxByTarget = targets.associateWith { target ->
+                if (target.restoreSelinux) RevPosixFs.readSelinuxContext(target.targetDir) else null
+            }
+            val inheritedSelinuxTargets = HashSet<RestoreTarget>()
+            for (target in targets) {
+                if (!target.restoreSelinux) continue
+                val dirCtx = currentDirCtxByTarget[target]
+                if (stageInsideTarget[target] == true && dirCtx != null && dirCtx.contains(":app_data_file:")) {
+                    inheritedSelinuxTargets.add(target)
+                }
+            }
+
             val inlineSelinuxOkCount = HashMap<RestoreTarget, Int>()
             for ((dstFile, pair) in pendingSelinuxByFile) {
                 val (tgt, ctx) = pair
+                if (tgt in inheritedSelinuxTargets) continue
                 val currentDirCtx = currentDirCtxByTarget[tgt]
                 if (dstFile.exists() &&
                     !RevPosixFs.isSymlink(dstFile) &&
@@ -1520,6 +1616,10 @@ object RevArchiveEngine {
             var skippedRestorecon = false
             for (target in targets) {
                 if (!target.restoreSelinux) continue
+                if (target in inheritedSelinuxTargets) {
+                    skippedRestorecon = true
+                    continue
+                }
                 val totalNonSym = nonSymlinkCountByTarget[target] ?: 0
                 val appliedOk = inlineSelinuxOkCount[target] ?: 0
                 val recorded = selinuxRecordedCountByTarget[target] ?: 0
@@ -1825,7 +1925,13 @@ object RevArchiveEngine {
             if (src.excludeGlobs.any { RevSecurityGuards.matchesGlob(relPath, it) }) {
                 continue
             }
-            val st = RevPosixFs.stat(child, includeSelinux = true, includeXattrs = true)
+            // For app data (CE/DE), kernel SELinux inheritance handles labels on restore, so fastStat()
+            // avoids 3 xattr syscalls + ErrnoException + PAX header doubling per file (Swift Backup parity).
+            val st = if (src.isAppData) {
+                RevPosixFs.fastStat(child)
+            } else {
+                RevPosixFs.stat(child, includeSelinux = true, includeXattrs = true)
+            }
             val entryPath = if (prefix.isEmpty()) relPath else "$prefix/$relPath"
 
             if (st.isSpecial) {
@@ -1874,14 +1980,71 @@ object RevArchiveEngine {
         val kind: RevPosixFs.PosixFileKind,
         val mode: Int,
         val mtimeSec: Long,
-        val symlinkTarget: String? = null
+        val symlinkTarget: String? = null,
+        val uid: Int = -1,
+        val gid: Int = -1,
+        val metadataApplied: Boolean = false
     )
 
     /**
+     * Applies directory ownership, mode, and mtime deepest-first inside [stageDir] for any directories
+     * extracted in [metaByRelPath] (plus any implicitly created parent directories not explicitly listed
+     * as TAR dir entries), so a subsequent O(top-level) `renameTo` commit requires ZERO per-file walks!
+     */
+    private fun applyStagedDirectoryMetadata(
+        stageDir: File,
+        target: RestoreTarget,
+        metaByRelPath: Map<String, StagedEntryMeta>
+    ) {
+        val isDirectMedia = RevPosixFs.isDirectMediaBackingPath(target.targetDir)
+        val directMediaGid = if (target.targetGid in setOf(1023, 1078, 1079)) target.targetGid else 1023
+        val dirsByDepth = ArrayList<Pair<String, File>>()
+        fun collectDirs(dir: File, relBase: String) {
+            val children = dir.listFiles() ?: return
+            for (child in children) {
+                val rel = if (relBase.isEmpty()) child.name else "$relBase/${child.name}"
+                val meta = metaByRelPath[rel]
+                val isDir = when {
+                    meta != null -> meta.kind == RevPosixFs.PosixFileKind.DIRECTORY
+                    else -> !RevPosixFs.isSymlink(child) && child.isDirectory
+                }
+                if (isDir) {
+                    collectDirs(child, rel)
+                    dirsByDepth.add(rel to child)
+                }
+            }
+        }
+        collectDirs(stageDir, "")
+        // Post-order traversal naturally places deepest subdirectories before parents so mtimes stay intact.
+        for ((rel, dirFile) in dirsByDepth) {
+            val meta = metaByRelPath[rel]
+            val isCache = rel.startsWith("cache/") || rel == "cache" ||
+                rel.startsWith("code_cache/") || rel == "code_cache"
+            val uid = meta?.uid?.takeIf { it > 0 } ?: when {
+                isDirectMedia -> 1023
+                target.targetUid > 0 -> target.targetUid
+                else -> -1
+            }
+            val gid = meta?.gid?.takeIf { it > 0 } ?: when {
+                isDirectMedia -> directMediaGid
+                target.targetGid <= 0 -> -1
+                isCache && target.cacheGid > 0 -> target.cacheGid
+                else -> target.targetGid
+            }
+            val mode = meta?.mode ?: if (isDirectMedia) 0b111_111_101 else 0
+            val mtime = meta?.mtimeSec ?: 0L
+            RevPosixFs.applyOwnershipAndMode(dirFile, uid, gid, mode, false, mtime, null)
+        }
+    }
+
+    /**
      * Clean-restore swap after a verified staging extraction:
-     * moves existing target children aside into a sibling backup folder on the same filesystem,
-     * commits the staged tree into [targetDir], and deletes the old backup only after commit succeeds.
-     * If committing fails partway, rolls back the original children into [targetDir].
+     * 1. Applies directory ownership/modes/mtimes inside [stageDir] deepest-first (files already had
+     *    fchown/fchmod/mtime applied during extraction).
+     * 2. Moves existing target children aside into a sibling backup folder on the same filesystem.
+     * 3. Moves staged top-level entries directly into [targetDir] in **O(top-level entries)** via atomic
+     *    `renameTo` (zero per-file tree walk!), falling back to [mergeStagedTree] only if a rename fails.
+     * 4. Deletes the old backup only after commit succeeds; rolls back on error.
      */
     private fun replaceTargetFromStagedTree(
         stageDir: File,
@@ -1891,14 +2054,25 @@ object RevArchiveEngine {
         ioBuf: ByteArray,
         onWarning: (String) -> Unit
     ) {
-        // Never delete installd's `/data/user/<uId>/<pkg>/lib` native JNI symlink during clean restore!
-        val preservedTopLevel = if (RevPosixFs.isPrivateAppDataRoot(targetDir)) setOf("lib") else emptySet()
-        val backupParent = targetDir.parentFile?.takeIf { it.exists() && it.canWrite() } ?: stageDir.parentFile
+        applyStagedDirectoryMetadata(stageDir, target, metaByRelPath)
+
+        // Never delete installd's `/data/user/<uId>/<pkg>/lib` native JNI symlink or our own stageDir!
+        val preservedTopLevel = buildSet {
+            if (RevPosixFs.isPrivateAppDataRoot(targetDir)) add("lib")
+            if (stageDir.parentFile == targetDir) add(stageDir.name)
+        }
+        val backupParent = targetDir.parentFile?.takeIf { it.exists() && it.canWrite() }
+            ?: targetDir.takeIf { it.exists() && it.canWrite() }
+            ?: stageDir.parentFile
         val prevBackupDir = backupParent?.let { File(it, ".rev_prev_${UUID.randomUUID().toString().take(8)}") }
+        val skipDuringWipe = buildSet {
+            addAll(preservedTopLevel)
+            if (prevBackupDir != null && prevBackupDir.parentFile == targetDir) add(prevBackupDir.name)
+        }
         val movedOldChildren = mutableListOf<Pair<File, File>>()
         if (prevBackupDir != null && prevBackupDir.mkdirs()) {
             targetDir.listFiles()?.forEach { oldChild ->
-                if (oldChild.name in preservedTopLevel) return@forEach
+                if (oldChild.name in skipDuringWipe) return@forEach
                 val saved = File(prevBackupDir, oldChild.name)
                 if (oldChild.renameTo(saved)) {
                     movedOldChildren.add(saved to oldChild)
@@ -1907,23 +2081,38 @@ object RevArchiveEngine {
                 }
             }
         } else {
-            RevPosixFs.wipeDirectoryContents(targetDir, preserveTopLevelNames = preservedTopLevel)
+            RevPosixFs.wipeDirectoryContents(targetDir, preserveTopLevelNames = skipDuringWipe)
         }
         try {
-            mergeStagedTree(
-                stageDir = stageDir,
-                targetDir = targetDir,
-                target = target,
-                metaByRelPath = metaByRelPath,
-                ioBuf = ioBuf,
-                skipExisting = false,
-                onWarning = onWarning
-            )
+            // Fast O(top-level) atomic rename of entire subtrees from stageDir -> targetDir
+            var needsFallbackMerge = false
+            val stagedTop = stageDir.listFiles().orEmpty()
+            for (child in stagedTop) {
+                val dst = File(targetDir, child.name)
+                if (child.name in preservedTopLevel || dst.exists() || RevPosixFs.isSymlink(dst)) {
+                    needsFallbackMerge = true
+                    continue
+                }
+                if (!child.renameTo(dst)) {
+                    needsFallbackMerge = true
+                }
+            }
+            if (needsFallbackMerge) {
+                mergeStagedTree(
+                    stageDir = stageDir,
+                    targetDir = targetDir,
+                    target = target,
+                    metaByRelPath = metaByRelPath,
+                    ioBuf = ioBuf,
+                    skipExisting = false,
+                    onWarning = onWarning
+                )
+            }
             prevBackupDir?.let { runCatching { RevPosixFs.deleteRecursivelyNoFollow(it) } }
         } catch (t: Throwable) {
             if (prevBackupDir != null && prevBackupDir.exists()) {
                 runCatching {
-                    RevPosixFs.wipeDirectoryContents(targetDir, preserveTopLevelNames = preservedTopLevel)
+                    RevPosixFs.wipeDirectoryContents(targetDir, preserveTopLevelNames = skipDuringWipe)
                     for ((saved, orig) in movedOldChildren) {
                         saved.renameTo(orig)
                     }
@@ -1950,7 +2139,11 @@ object RevArchiveEngine {
             val children = srcDir.listFiles() ?: return
             for (child in children) {
                 val relPath = if (relBase.isEmpty()) child.name else "$relBase/${child.name}"
-                val dst = RevSecurityGuards.requirePathUnderTarget(targetDir, relPath)
+                val dst = if (relPath == "lib" || relPath.startsWith("lib/")) {
+                    RevSecurityGuards.requirePathUnderTarget(targetDir, relPath)
+                } else {
+                    File(targetDir, relPath)
+                }
                 val meta = metaByRelPath[relPath]
                 val fallbackStat = if (meta == null) RevPosixFs.fastStat(child) else null
                 val kind = meta?.kind ?: fallbackStat!!.kind
@@ -1958,12 +2151,12 @@ object RevArchiveEngine {
                 val effectiveMtime = meta?.mtimeSec?.takeIf { it > 0L } ?: (fallbackStat?.mtimeSec ?: 0L)
                 val isCache = relPath.startsWith("cache/") || relPath == "cache" ||
                     relPath.startsWith("code_cache/") || relPath == "code_cache"
-                val uid = when {
-                    isDirectMedia -> 1023 // AID_MEDIA_RW so Android 11+ MediaProvider FUSE has direct lower-FS ownership
+                val uid = meta?.uid?.takeIf { it > 0 } ?: when {
+                    isDirectMedia -> 1023
                     target.targetUid > 0 -> target.targetUid
                     else -> -1
                 }
-                val gid = when {
+                val gid = meta?.gid?.takeIf { it > 0 } ?: when {
                     isDirectMedia -> directMediaGid
                     target.targetGid <= 0 -> -1
                     isCache && target.cacheGid > 0 -> target.cacheGid
@@ -1980,7 +2173,9 @@ object RevArchiveEngine {
                             if (skipExisting) continue
                             RevPosixFs.deleteRecursivelyNoFollow(dst)
                         }
-                        dst.mkdirs()
+                        if (!dst.exists()) {
+                            dst.mkdirs()
+                        }
                         copyRecursive(child, relPath)
                         deferredDirs.add(
                             Triple(
@@ -1998,10 +2193,13 @@ object RevArchiveEngine {
                             continue
                         }
                         RevPosixFs.deleteRecursivelyNoFollow(dst)
-                        if (!child.renameTo(dst)) {
+                        val renamed = child.renameTo(dst)
+                        if (!renamed) {
                             RevPosixFs.createSymlink(linkTarget, dst)
                         }
-                        RevPosixFs.applyOwnershipAndMode(dst, uid, gid, rawMode, true, effectiveMtime, null)
+                        if (!renamed || meta?.metadataApplied != true) {
+                            RevPosixFs.applyOwnershipAndMode(dst, uid, gid, rawMode, true, effectiveMtime, null)
+                        }
                     }
                     RevPosixFs.PosixFileKind.REGULAR -> {
                         val fileMode = if (isDirectMedia) {
@@ -2010,23 +2208,24 @@ object RevArchiveEngine {
                             rawMode
                         }
                         if (skipExisting && RevPosixFs.isReadableLinkOrFile(dst)) continue
-                        dst.parentFile?.mkdirs()
+                        if (dst.parentFile?.exists() != true) dst.parentFile?.mkdirs()
                         if (RevPosixFs.isSymlink(dst) || dst.isDirectory) {
                             RevPosixFs.deleteRecursivelyNoFollow(dst)
                         }
-                        // Try atomic zero-copy rename first when staging directory is on the same filesystem;
-                        // fall back to sibling-staged atomicReplaceFile so read-only (0400/0444) target files never EACCES.
-                        if (!child.renameTo(dst)) {
+                        val renamed = child.renameTo(dst)
+                        if (!renamed) {
                             RevPosixFs.atomicReplaceFile(child, dst, fsyncFile = false)
                         }
-                        RevPosixFs.applyOwnershipAndMode(dst, uid, gid, fileMode, false, effectiveMtime, null)
+                        // If atomic rename succeeded and fchown/fchmod/mtime were already applied during extraction, skip redundant syscalls!
+                        if (!renamed || meta?.metadataApplied != true) {
+                            RevPosixFs.applyOwnershipAndMode(dst, uid, gid, fileMode, false, effectiveMtime, null)
+                        }
                     }
                     else -> Unit
                 }
             }
         }
         copyRecursive(stageDir, "")
-        // Apply directory modes and mtimes deepest-first AFTER children are placed so mtimes stay intact.
         for ((dirFile, dirMeta, ownerPair) in deferredDirs) {
             val mode = dirMeta?.mode ?: 0
             val mtime = dirMeta?.mtimeSec ?: 0L
@@ -2146,8 +2345,10 @@ object RevArchiveEngine {
      * skipping CPU compression completely for incompressible files while remaining 100% readable
      * by any Zstd decoder.
      */
-    private class ZstdRawFrameOutputStream(private val out: OutputStream) : OutputStream() {
-        private val blockBuf = ByteArray(128 * 1024)
+    private class ZstdRawFrameOutputStream(
+        private val out: OutputStream,
+        private val blockBuf: ByteArray = ByteArray(128 * 1024)
+    ) : OutputStream() {
         private var bufPos = 0
         private var headerWritten = false
         private var closed = false

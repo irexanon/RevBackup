@@ -721,135 +721,153 @@ internal class RevBackupRestoreCoordinator(
             val partOutcomes = mutableListOf<PartOutcome>()
             var lastErr = ""
             val startMs = System.currentTimeMillis()
+            val stateMutex = Mutex()
+            val completedCount = AtomicInteger(0)
+            val restoreConcurrency = if (backend != null && backups.size > 1) 2 else 1
+            val workerSem = Semaphore(restoreConcurrency)
             try {
-                backups.forEachIndexed { idx, rec ->
-                    ensureActive()
-                    if (idx > 0) RevWorkerPool.applyThrottleIfNeeded(env.appContext)
-                    val appStartMs = System.currentTimeMillis()
-                    val pct = ((idx * 100) / backups.size.coerceAtLeast(1)).coerceIn(3, 96)
-                    val appLabel = rec.label.ifBlank { rec.packageName }
-                    tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "restore-batch", percent = pct, n = idx, of = backups.size, item = appLabel, phase = "restoring"))
-                    val progressCb: (Int, String, String) -> Unit = { _, phase, _ ->
-                        tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "restore-batch", percent = pct, n = idx, of = backups.size, item = appLabel, phase = phase))
-                    }
-                    // Lightweight non-KDF check when backend != null && !isRooted && !needsPrivilegedRestore
-                    val isRevCoreMf = if (backend != null && !isRooted && !needsPrivilegedRestore) {
-                        runCatching {
-                            val dir = File(rec.ref)
-                            val mfFile = File(dir, "manifest.json")
-                            val rawTxt = if (mfFile.exists()) mfFile.readText() else ""
-                            rawTxt.contains("\"revcore") ||
-                                rawTxt.contains("snapshot_id") ||
-                                rawTxt.contains("mirror_dir") ||
-                                dir.list()?.any { it.contains(".tar") } == true
-                        }.getOrDefault(false)
-                    } else {
-                        true
-                    }
-                    val res = if (backend != null && (isRooted || needsPrivilegedRestore || isRevCoreMf)) {
-                        privilegedAppEngine.restoreAppWithOutcomes(
-                            ref = rec.ref,
-                            passphrase = password,
-                            selectedItems = items,
-                            backend = backend,
-                            installer = installer,
-                            spoofInstaller = cfgForBatch.forcePlayStoreInstaller,
-                            systemManager = systemManager,
-                            includeSsaid = includeSsaid && (ssaidPackages.isEmpty() || rec.packageName in ssaidPackages),
-                            includeNetpolicy = includeNetpolicy,
-                            deepSpoof = deepSpoof,
-                            allowDowngrade = allowDowngrade || cfgForBatch.allowBatchApkDowngrades,
-                            inPlaceDowngrade = inPlaceDowngrade || cfgForBatch.inPlaceApkDowngrades,
-                            includeMagiskDenyList = includeMagiskDenyList || cfgForBatch.includeMagiskDenyList,
-                            allowInteractiveFallback = false,
-                            targetUserIdOverride = batchTargetUserId,
-                            onProgress = progressCb
-                        )
-                    } else {
-                        val installerPkg = if (cfgForBatch.forcePlayStoreInstaller) "com.android.vending" else ""
-                        appEngine.restoreAppLocalWithOutcomes(
-                            ref = rec.ref,
-                            passphrase = password,
-                            selectedItems = items,
-                            installer = installer,
-                            silentBackend = backend,
-                            installerPackage = installerPkg,
-                            allowDowngrade = allowDowngrade || cfgForBatch.allowBatchApkDowngrades,
-                            inPlaceDowngrade = inPlaceDowngrade || cfgForBatch.inPlaceApkDowngrades,
-                            allowInteractiveFallback = false,
-                            privilegeProvider = privilege,
-                            targetUserIdOverride = batchTargetUserId,
-                            onProgress = progressCb
-                        )
-                    }
-                    val appElapsedMs = System.currentTimeMillis() - appStartMs
-                    res.onSuccess { outcome ->
-                        when (outcome.runStatus) {
-                            OperationRunStatus.FAILED -> {
-                                val failMsg = outcome.partResults
-                                    .firstOrNull { it.status == PartOutcomeStatus.FAILED }
-                                    ?.errorMessage
-                                    ?.ifBlank { outcome.summary }
-                                    ?: outcome.summary
-                                lastErr = FriendlyErrorTranslator.humanize("ERR_RESTORE", failMsg)
-                                fails["ERR_RESTORE"] = (fails["ERR_RESTORE"] ?: 0) + 1
-                                partOutcomes.add(
-                                    PartOutcome(
-                                        partId = rec.packageName,
-                                        label = appLabel,
-                                        status = PartOutcomeStatus.FAILED,
-                                        durationMs = appElapsedMs,
-                                        errorCode = "ERR_RESTORE",
-                                        errorMessage = lastErr
+                coroutineScope {
+                    backups.forEachIndexed { idx, rec ->
+                        launch {
+                            workerSem.withPermit {
+                                ensureActive()
+                                if (idx > 0) RevWorkerPool.applyThrottleIfNeeded(env.appContext)
+                                val appStartMs = System.currentTimeMillis()
+                                val appLabel = rec.label.ifBlank { rec.packageName }
+                                val doneBefore = completedCount.get()
+                                val startPct = ((doneBefore * 100) / backups.size.coerceAtLeast(1)).coerceIn(3, 96)
+                                tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "restore-batch", percent = startPct, n = doneBefore, of = backups.size, item = appLabel, phase = "restoring"))
+                                val progressCb: (Int, String, String) -> Unit = { _, phase, _ ->
+                                    val doneNow = completedCount.get()
+                                    val livePct = ((doneNow * 100) / backups.size.coerceAtLeast(1)).coerceIn(3, 96)
+                                    tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "restore-batch", percent = livePct, n = doneNow, of = backups.size, item = appLabel, phase = phase))
+                                }
+                                // Lightweight non-KDF check when backend != null && !isRooted && !needsPrivilegedRestore
+                                val isRevCoreMf = if (backend != null && !isRooted && !needsPrivilegedRestore) {
+                                    runCatching {
+                                        val dir = File(rec.ref)
+                                        val mfFile = File(dir, "manifest.json")
+                                        val rawTxt = if (mfFile.exists()) mfFile.readText() else ""
+                                        rawTxt.contains("\"revcore") ||
+                                            rawTxt.contains("snapshot_id") ||
+                                            rawTxt.contains("mirror_dir") ||
+                                            dir.list()?.any { it.contains(".tar") } == true
+                                    }.getOrDefault(false)
+                                } else {
+                                    true
+                                }
+                                val res = if (backend != null && (isRooted || needsPrivilegedRestore || isRevCoreMf)) {
+                                    privilegedAppEngine.restoreAppWithOutcomes(
+                                        ref = rec.ref,
+                                        passphrase = password,
+                                        selectedItems = items,
+                                        backend = backend,
+                                        installer = installer,
+                                        spoofInstaller = cfgForBatch.forcePlayStoreInstaller,
+                                        systemManager = systemManager,
+                                        includeSsaid = includeSsaid && (ssaidPackages.isEmpty() || rec.packageName in ssaidPackages),
+                                        includeNetpolicy = includeNetpolicy,
+                                        deepSpoof = deepSpoof,
+                                        allowDowngrade = allowDowngrade || cfgForBatch.allowBatchApkDowngrades,
+                                        inPlaceDowngrade = inPlaceDowngrade || cfgForBatch.inPlaceApkDowngrades,
+                                        includeMagiskDenyList = includeMagiskDenyList || cfgForBatch.includeMagiskDenyList,
+                                        allowInteractiveFallback = false,
+                                        targetUserIdOverride = batchTargetUserId,
+                                        onProgress = progressCb
                                     )
-                                )
-                            }
-                            OperationRunStatus.COMPLETED_WITH_ISSUES -> {
-                                issueApps++
-                                val issueDetail = outcome.partResults
-                                    .filter { it.status == PartOutcomeStatus.FAILED || (it.status == PartOutcomeStatus.SKIPPED && it.errorMessage.isNotBlank()) }
-                                    .joinToString("; ") { "${it.partId}: ${it.errorMessage}" }
-                                    .ifBlank { "Partial warnings" }
-                                if (lastErr.isBlank()) lastErr = "$appLabel: $issueDetail"
-                                partOutcomes.add(
-                                    PartOutcome(
-                                        partId = rec.packageName,
-                                        label = appLabel,
-                                        status = PartOutcomeStatus.SKIPPED,
-                                        bytesProcessed = rec.sizeBytes,
-                                        durationMs = appElapsedMs,
-                                        errorCode = "ERR_PARTIAL",
-                                        errorMessage = issueDetail
+                                } else {
+                                    val installerPkg = if (cfgForBatch.forcePlayStoreInstaller) "com.android.vending" else ""
+                                    appEngine.restoreAppLocalWithOutcomes(
+                                        ref = rec.ref,
+                                        passphrase = password,
+                                        selectedItems = items,
+                                        installer = installer,
+                                        silentBackend = backend,
+                                        installerPackage = installerPkg,
+                                        allowDowngrade = allowDowngrade || cfgForBatch.allowBatchApkDowngrades,
+                                        inPlaceDowngrade = inPlaceDowngrade || cfgForBatch.inPlaceApkDowngrades,
+                                        allowInteractiveFallback = false,
+                                        privilegeProvider = privilege,
+                                        targetUserIdOverride = batchTargetUserId,
+                                        onProgress = progressCb
                                     )
-                                )
-                            }
-                            else -> {
-                                okCount++
-                                partOutcomes.add(
-                                    PartOutcome(
-                                        partId = rec.packageName,
-                                        label = appLabel,
-                                        status = PartOutcomeStatus.SUCCESS,
-                                        bytesProcessed = rec.sizeBytes,
-                                        durationMs = appElapsedMs
-                                    )
-                                )
+                                }
+                                val appElapsedMs = System.currentTimeMillis() - appStartMs
+                                stateMutex.withLock {
+                                    res.onSuccess { outcome ->
+                                        when (outcome.runStatus) {
+                                            OperationRunStatus.FAILED -> {
+                                                val failMsg = outcome.partResults
+                                                    .firstOrNull { it.status == PartOutcomeStatus.FAILED }
+                                                    ?.errorMessage
+                                                    ?.ifBlank { outcome.summary }
+                                                    ?: outcome.summary
+                                                lastErr = FriendlyErrorTranslator.humanize("ERR_RESTORE", failMsg)
+                                                fails["ERR_RESTORE"] = (fails["ERR_RESTORE"] ?: 0) + 1
+                                                partOutcomes.add(
+                                                    PartOutcome(
+                                                        partId = rec.packageName,
+                                                        label = appLabel,
+                                                        status = PartOutcomeStatus.FAILED,
+                                                        durationMs = appElapsedMs,
+                                                        errorCode = "ERR_RESTORE",
+                                                        errorMessage = lastErr
+                                                    )
+                                                )
+                                            }
+                                            OperationRunStatus.COMPLETED_WITH_ISSUES -> {
+                                                issueApps++
+                                                val issueDetail = outcome.partResults
+                                                    .filter { it.status == PartOutcomeStatus.FAILED || (it.status == PartOutcomeStatus.SKIPPED && it.errorMessage.isNotBlank()) }
+                                                    .joinToString("; ") { "${it.partId}: ${it.errorMessage}" }
+                                                    .ifBlank { "Partial warnings" }
+                                                if (lastErr.isBlank()) lastErr = "$appLabel: $issueDetail"
+                                                partOutcomes.add(
+                                                    PartOutcome(
+                                                        partId = rec.packageName,
+                                                        label = appLabel,
+                                                        status = PartOutcomeStatus.SKIPPED,
+                                                        bytesProcessed = rec.sizeBytes,
+                                                        durationMs = appElapsedMs,
+                                                        errorCode = "ERR_PARTIAL",
+                                                        errorMessage = issueDetail
+                                                    )
+                                                )
+                                            }
+                                            else -> {
+                                                okCount++
+                                                partOutcomes.add(
+                                                    PartOutcome(
+                                                        partId = rec.packageName,
+                                                        label = appLabel,
+                                                        status = PartOutcomeStatus.SUCCESS,
+                                                        bytesProcessed = rec.sizeBytes,
+                                                        durationMs = appElapsedMs
+                                                    )
+                                                )
+                                            }
+                                        }
+                                    }.onFailure { err ->
+                                        if (err is CancellationException) throw err
+                                        lastErr = FriendlyErrorTranslator.humanize("ERR_RESTORE", err.message.orEmpty())
+                                        fails["ERR_RESTORE"] = (fails["ERR_RESTORE"] ?: 0) + 1
+                                        partOutcomes.add(
+                                            PartOutcome(
+                                                partId = rec.packageName,
+                                                label = appLabel,
+                                                status = PartOutcomeStatus.FAILED,
+                                                durationMs = appElapsedMs,
+                                                errorCode = "ERR_RESTORE",
+                                                errorMessage = lastErr
+                                            )
+                                        )
+                                    }
+                                }
+                                val doneAfter = completedCount.incrementAndGet()
+                                val pctAfter = ((doneAfter * 100) / backups.size.coerceAtLeast(1)).coerceIn(3, 96)
+                                tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "restore-batch", percent = pctAfter, n = doneAfter, of = backups.size, item = appLabel, phase = "restoring"))
                             }
                         }
-                    }.onFailure { err ->
-                        if (err is CancellationException) throw err
-                        lastErr = FriendlyErrorTranslator.humanize("ERR_RESTORE", err.message.orEmpty())
-                        fails["ERR_RESTORE"] = (fails["ERR_RESTORE"] ?: 0) + 1
-                        partOutcomes.add(
-                            PartOutcome(
-                                partId = rec.packageName,
-                                label = appLabel,
-                                status = PartOutcomeStatus.FAILED,
-                                durationMs = appElapsedMs,
-                                errorCode = "ERR_RESTORE",
-                                errorMessage = lastErr
-                            )
-                        )
                     }
                 }
             } finally {

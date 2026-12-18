@@ -19,8 +19,8 @@ object Argon2id {
     const val BLOCK_SIZE_LONGS = 128 // 1024 bytes = 128 * 8-byte longs
     const val SYNC_POINTS = 4
 
-    const val DEFAULT_MEMORY_KIB = 32 * 1024 // 32 MiB — safe on all Android devices
-    const val DEFAULT_ITERATIONS = 3
+    const val DEFAULT_MEMORY_KIB = 16 * 1024 // 16 MiB — RFC 9106 / Swift Backup parity
+    const val DEFAULT_ITERATIONS = 2
     const val DEFAULT_PARALLELISM = 2
 
     private val workerCounter = AtomicInteger(1)
@@ -125,10 +125,10 @@ object Argon2id {
         Arrays.fill(tmpBlockBytes, 0.toByte())
 
         val zeroBlock = LongArray(BLOCK_SIZE_LONGS)
-        val singleR = if (parallelism == 1) LongArray(BLOCK_SIZE_LONGS) else null
-        val singleZ = if (parallelism == 1) LongArray(BLOCK_SIZE_LONGS) else null
-        val singleAddrIn = if (parallelism == 1) LongArray(BLOCK_SIZE_LONGS) else null
-        val singleAddrBlk = if (parallelism == 1) LongArray(BLOCK_SIZE_LONGS) else null
+        val laneR = Array(parallelism) { LongArray(BLOCK_SIZE_LONGS) }
+        val laneZ = Array(parallelism) { LongArray(BLOCK_SIZE_LONGS) }
+        val laneAddrIn = Array(parallelism) { LongArray(BLOCK_SIZE_LONGS) }
+        val laneAddrBlk = Array(parallelism) { LongArray(BLOCK_SIZE_LONGS) }
 
         try {
             for (pass in 0 until iterations) {
@@ -145,43 +145,32 @@ object Argon2id {
                             iterations = iterations,
                             parallelism = 1,
                             zeroBlock = zeroBlock,
-                            r = singleR!!,
-                            z = singleZ!!,
-                            addrInput = singleAddrIn!!,
-                            addrBlock = singleAddrBlk!!
+                            r = laneR[0],
+                            z = laneZ[0],
+                            addrInput = laneAddrIn[0],
+                            addrBlock = laneAddrBlk[0]
                         )
                     } else {
                         val tasks = ArrayList<Callable<Unit>>(parallelism)
                         for (lane in 0 until parallelism) {
                             tasks.add(
                                 Callable {
-                                    val r = LongArray(BLOCK_SIZE_LONGS)
-                                    val z = LongArray(BLOCK_SIZE_LONGS)
-                                    val addrInput = LongArray(BLOCK_SIZE_LONGS)
-                                    val addrBlock = LongArray(BLOCK_SIZE_LONGS)
-                                    try {
-                                        computeLaneSlice(
-                                            pass = pass,
-                                            slice = slice,
-                                            lane = lane,
-                                            memory = memory,
-                                            laneLength = laneLength,
-                                            segmentLength = segmentLength,
-                                            memoryBlocks = memoryBlocks,
-                                            iterations = iterations,
-                                            parallelism = parallelism,
-                                            zeroBlock = zeroBlock,
-                                            r = r,
-                                            z = z,
-                                            addrInput = addrInput,
-                                            addrBlock = addrBlock
-                                        )
-                                    } finally {
-                                        Arrays.fill(r, 0L)
-                                        Arrays.fill(z, 0L)
-                                        Arrays.fill(addrInput, 0L)
-                                        Arrays.fill(addrBlock, 0L)
-                                    }
+                                    computeLaneSlice(
+                                        pass = pass,
+                                        slice = slice,
+                                        lane = lane,
+                                        memory = memory,
+                                        laneLength = laneLength,
+                                        segmentLength = segmentLength,
+                                        memoryBlocks = memoryBlocks,
+                                        iterations = iterations,
+                                        parallelism = parallelism,
+                                        zeroBlock = zeroBlock,
+                                        r = laneR[lane],
+                                        z = laneZ[lane],
+                                        addrInput = laneAddrIn[lane],
+                                        addrBlock = laneAddrBlk[lane]
+                                    )
                                 }
                             )
                         }
@@ -210,10 +199,12 @@ object Argon2id {
             return out
         } finally {
             Arrays.fill(memory, 0L)
-            singleR?.let { Arrays.fill(it, 0L) }
-            singleZ?.let { Arrays.fill(it, 0L) }
-            singleAddrIn?.let { Arrays.fill(it, 0L) }
-            singleAddrBlk?.let { Arrays.fill(it, 0L) }
+            for (i in 0 until parallelism) {
+                Arrays.fill(laneR[i], 0L)
+                Arrays.fill(laneZ[i], 0L)
+                Arrays.fill(laneAddrIn[i], 0L)
+                Arrays.fill(laneAddrBlk[i], 0L)
+            }
         }
     }
 
@@ -266,14 +257,14 @@ object Argon2id {
 
         for (index in startIdx until segmentLength) {
             val pseudoRand: Long = if (dataIndependent) {
-                val mod = index % BLOCK_SIZE_LONGS
+                val mod = index and 127
                 if (mod == 0) {
                     addrCounter++
                     nextAddresses(addrCounter)
                 }
                 addrBlock[mod]
             } else {
-                memory[prevBlock * BLOCK_SIZE_LONGS]
+                memory[prevBlock shl 7]
             }
 
             val refLane = if (pass == 0 && slice == 0) {
@@ -314,16 +305,16 @@ object Argon2id {
 
             if (pass == 0) {
                 compressGInto(
-                    memory, prevBlock * BLOCK_SIZE_LONGS,
-                    memory, refBlock * BLOCK_SIZE_LONGS,
-                    memory, curBlock * BLOCK_SIZE_LONGS,
+                    memory, prevBlock shl 7,
+                    memory, refBlock shl 7,
+                    memory, curBlock shl 7,
                     r, z
                 )
             } else {
                 compressGIntoXor(
-                    memory, prevBlock * BLOCK_SIZE_LONGS,
-                    memory, refBlock * BLOCK_SIZE_LONGS,
-                    memory, curBlock * BLOCK_SIZE_LONGS,
+                    memory, prevBlock shl 7,
+                    memory, refBlock shl 7,
+                    memory, curBlock shl 7,
                     r, z
                 )
             }
@@ -376,31 +367,39 @@ object Argon2id {
 
     private fun applyPermutationP(z: LongArray) {
         // 8 rows of 16 64-bit words
-        for (row in 0 until 8) {
-            val base = row * 16
-            blakeRound(z,
-                base + 0, base + 1, base + 2, base + 3,
-                base + 4, base + 5, base + 6, base + 7,
-                base + 8, base + 9, base + 10, base + 11,
-                base + 12, base + 13, base + 14, base + 15
+        var row = 0
+        while (row < 128) {
+            blakeRound(
+                z,
+                row, row + 1, row + 2, row + 3,
+                row + 4, row + 5, row + 6, row + 7,
+                row + 8, row + 9, row + 10, row + 11,
+                row + 12, row + 13, row + 14, row + 15
             )
+            row += 16
         }
         // 8 columns of 16 64-bit words (paired across 8 rows)
-        for (col in 0 until 8) {
-            val c = col * 2
-            blakeRound(z,
-                0 * 16 + c, 0 * 16 + c + 1,
-                1 * 16 + c, 1 * 16 + c + 1,
-                2 * 16 + c, 2 * 16 + c + 1,
-                3 * 16 + c, 3 * 16 + c + 1,
-                4 * 16 + c, 4 * 16 + c + 1,
-                5 * 16 + c, 5 * 16 + c + 1,
-                6 * 16 + c, 6 * 16 + c + 1,
-                7 * 16 + c, 7 * 16 + c + 1
+        var c = 0
+        while (c < 16) {
+            blakeRound(
+                z,
+                c, c + 1,
+                16 + c, 17 + c,
+                32 + c, 33 + c,
+                48 + c, 49 + c,
+                64 + c, 65 + c,
+                80 + c, 81 + c,
+                96 + c, 97 + c,
+                112 + c, 113 + c
             )
+            c += 2
         }
     }
 
+    /**
+     * Register-inlined Argon2 BLAKE2b round: loads 16 64-bit words into local registers once,
+     * executes all 8 G-mixes without array bounds checks, and stores back once.
+     */
     private fun blakeRound(
         v: LongArray,
         i0: Int, i1: Int, i2: Int, i3: Int,
@@ -408,34 +407,67 @@ object Argon2id {
         i8: Int, i9: Int, i10: Int, i11: Int,
         i12: Int, i13: Int, i14: Int, i15: Int
     ) {
-        gMix(v, i0, i4, i8, i12)
-        gMix(v, i1, i5, i9, i13)
-        gMix(v, i2, i6, i10, i14)
-        gMix(v, i3, i7, i11, i15)
-        gMix(v, i0, i5, i10, i15)
-        gMix(v, i1, i6, i11, i12)
-        gMix(v, i2, i7, i8, i13)
-        gMix(v, i3, i4, i9, i14)
-    }
-
-    private fun fBlaMka(x: Long, y: Long): Long {
+        var v0 = v[i0]; var v1 = v[i1]; var v2 = v[i2]; var v3 = v[i3]
+        var v4 = v[i4]; var v5 = v[i5]; var v6 = v[i6]; var v7 = v[i7]
+        var v8 = v[i8]; var v9 = v[i9]; var v10 = v[i10]; var v11 = v[i11]
+        var v12 = v[i12]; var v13 = v[i13]; var v14 = v[i14]; var v15 = v[i15]
         val m = 0xFFFF_FFFFL
-        val xy = (x and m) * (y and m)
-        return x + y + 2L * xy
+
+        // Column 0: (v0, v4, v8, v12)
+        v0 += v4 + (((v0 and m) * (v4 and m)) shl 1); v12 = java.lang.Long.rotateRight(v12 xor v0, 32)
+        v8 += v12 + (((v8 and m) * (v12 and m)) shl 1); v4 = java.lang.Long.rotateRight(v4 xor v8, 24)
+        v0 += v4 + (((v0 and m) * (v4 and m)) shl 1); v12 = java.lang.Long.rotateRight(v12 xor v0, 16)
+        v8 += v12 + (((v8 and m) * (v12 and m)) shl 1); v4 = java.lang.Long.rotateRight(v4 xor v8, 63)
+
+        // Column 1: (v1, v5, v9, v13)
+        v1 += v5 + (((v1 and m) * (v5 and m)) shl 1); v13 = java.lang.Long.rotateRight(v13 xor v1, 32)
+        v9 += v13 + (((v9 and m) * (v13 and m)) shl 1); v5 = java.lang.Long.rotateRight(v5 xor v9, 24)
+        v1 += v5 + (((v1 and m) * (v5 and m)) shl 1); v13 = java.lang.Long.rotateRight(v13 xor v1, 16)
+        v9 += v13 + (((v9 and m) * (v13 and m)) shl 1); v5 = java.lang.Long.rotateRight(v5 xor v9, 63)
+
+        // Column 2: (v2, v6, v10, v14)
+        v2 += v6 + (((v2 and m) * (v6 and m)) shl 1); v14 = java.lang.Long.rotateRight(v14 xor v2, 32)
+        v10 += v14 + (((v10 and m) * (v14 and m)) shl 1); v6 = java.lang.Long.rotateRight(v6 xor v10, 24)
+        v2 += v6 + (((v2 and m) * (v6 and m)) shl 1); v14 = java.lang.Long.rotateRight(v14 xor v2, 16)
+        v10 += v14 + (((v10 and m) * (v14 and m)) shl 1); v6 = java.lang.Long.rotateRight(v6 xor v10, 63)
+
+        // Column 3: (v3, v7, v11, v15)
+        v3 += v7 + (((v3 and m) * (v7 and m)) shl 1); v15 = java.lang.Long.rotateRight(v15 xor v3, 32)
+        v11 += v15 + (((v11 and m) * (v15 and m)) shl 1); v7 = java.lang.Long.rotateRight(v7 xor v11, 24)
+        v3 += v7 + (((v3 and m) * (v7 and m)) shl 1); v15 = java.lang.Long.rotateRight(v15 xor v3, 16)
+        v11 += v15 + (((v11 and m) * (v15 and m)) shl 1); v7 = java.lang.Long.rotateRight(v7 xor v11, 63)
+
+        // Diagonal 0: (v0, v5, v10, v15)
+        v0 += v5 + (((v0 and m) * (v5 and m)) shl 1); v15 = java.lang.Long.rotateRight(v15 xor v0, 32)
+        v10 += v15 + (((v10 and m) * (v15 and m)) shl 1); v5 = java.lang.Long.rotateRight(v5 xor v10, 24)
+        v0 += v5 + (((v0 and m) * (v5 and m)) shl 1); v15 = java.lang.Long.rotateRight(v15 xor v0, 16)
+        v10 += v15 + (((v10 and m) * (v15 and m)) shl 1); v5 = java.lang.Long.rotateRight(v5 xor v10, 63)
+
+        // Diagonal 1: (v1, v6, v11, v12)
+        v1 += v6 + (((v1 and m) * (v6 and m)) shl 1); v12 = java.lang.Long.rotateRight(v12 xor v1, 32)
+        v11 += v12 + (((v11 and m) * (v12 and m)) shl 1); v6 = java.lang.Long.rotateRight(v6 xor v11, 24)
+        v1 += v6 + (((v1 and m) * (v6 and m)) shl 1); v12 = java.lang.Long.rotateRight(v12 xor v1, 16)
+        v11 += v12 + (((v11 and m) * (v12 and m)) shl 1); v6 = java.lang.Long.rotateRight(v6 xor v11, 63)
+
+        // Diagonal 2: (v2, v7, v8, v13)
+        v2 += v7 + (((v2 and m) * (v7 and m)) shl 1); v13 = java.lang.Long.rotateRight(v13 xor v2, 32)
+        v8 += v13 + (((v8 and m) * (v13 and m)) shl 1); v7 = java.lang.Long.rotateRight(v7 xor v8, 24)
+        v2 += v7 + (((v2 and m) * (v7 and m)) shl 1); v13 = java.lang.Long.rotateRight(v13 xor v2, 16)
+        v8 += v13 + (((v8 and m) * (v13 and m)) shl 1); v7 = java.lang.Long.rotateRight(v7 xor v8, 63)
+
+        // Diagonal 3: (v3, v4, v9, v14)
+        v3 += v4 + (((v3 and m) * (v4 and m)) shl 1); v14 = java.lang.Long.rotateRight(v14 xor v3, 32)
+        v9 += v14 + (((v9 and m) * (v14 and m)) shl 1); v4 = java.lang.Long.rotateRight(v4 xor v9, 24)
+        v3 += v4 + (((v3 and m) * (v4 and m)) shl 1); v14 = java.lang.Long.rotateRight(v14 xor v3, 16)
+        v9 += v14 + (((v9 and m) * (v14 and m)) shl 1); v4 = java.lang.Long.rotateRight(v4 xor v9, 63)
+
+        v[i0] = v0; v[i1] = v1; v[i2] = v2; v[i3] = v3
+        v[i4] = v4; v[i5] = v5; v[i6] = v6; v[i7] = v7
+        v[i8] = v8; v[i9] = v9; v[i10] = v10; v[i11] = v11
+        v[i12] = v12; v[i13] = v13; v[i14] = v14; v[i15] = v15
     }
 
-    private fun rotr64(x: Long, n: Int): Long = (x ushr n) or (x shl (64 - n))
-
-    private fun gMix(v: LongArray, a: Int, b: Int, c: Int, d: Int) {
-        v[a] = fBlaMka(v[a], v[b])
-        v[d] = rotr64(v[d] xor v[a], 32)
-        v[c] = fBlaMka(v[c], v[d])
-        v[b] = rotr64(v[b] xor v[c], 24)
-        v[a] = fBlaMka(v[a], v[b])
-        v[d] = rotr64(v[d] xor v[a], 16)
-        v[c] = fBlaMka(v[c], v[d])
-        v[b] = rotr64(v[b] xor v[c], 63)
-    }
+    private fun rotr64(x: Long, n: Int): Long = java.lang.Long.rotateRight(x, n)
 
     private fun hPrime(input: ByteArray, tau: Int, out: ByteArray) {
         val prefixed = ByteArray(4 + input.size)

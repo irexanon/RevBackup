@@ -943,6 +943,15 @@ class RevPrivilegedAppEngine(
                     }
                 } else null
 
+                val magiskDeferred = if ((request.includeMagiskDenyList || cfg.includeMagiskDenyList) &&
+                    backend == RevDaemonClient.Backend.ROOT && systemManager != null
+                ) {
+                    async(Dispatchers.IO) {
+                        val t0 = System.currentTimeMillis()
+                        runCatching { systemManager.captureMagiskDenyList(app.packageName) } to (System.currentTimeMillis() - t0)
+                    }
+                } else null
+
                 permsDeferred?.await()?.onSuccess { bundle ->
                     if (bundle != null) {
                         val (opsBundle, bat, notif) = bundle.first
@@ -1003,15 +1012,6 @@ class RevPrivilegedAppEngine(
                         recordPart(UnifiedBackupPart("ssaid", status = PartStatus.FAILED, errorCode = "ERR_SSAID", errorMessage = err.message ?: "SSAID capture failed", durationMs = dt))
                     }
                 }
-
-                val magiskDeferred = if ((request.includeMagiskDenyList || cfg.includeMagiskDenyList) &&
-                    backend == RevDaemonClient.Backend.ROOT && systemManager != null
-                ) {
-                    async(Dispatchers.IO) {
-                        val t0 = System.currentTimeMillis()
-                        runCatching { systemManager.captureMagiskDenyList(app.packageName) } to (System.currentTimeMillis() - t0)
-                    }
-                } else null
 
                 netpolicyDeferred?.await()?.let { (res, dt) ->
                     res.onSuccess { np ->
@@ -1698,11 +1698,11 @@ class RevPrivilegedAppEngine(
                                                                     outF.mkdirs()
                                                                 } else {
                                                                     outF.parentFile?.mkdirs()
-                                                                    BufferedOutputStream(FileOutputStream(outF), 256 * 1024).use { bos ->
+                                                                    FileOutputStream(outF).use { fos ->
                                                                         while (true) {
                                                                             val n = zis.read(buf)
                                                                             if (n <= 0) break
-                                                                            bos.write(buf, 0, n)
+                                                                            fos.write(buf, 0, n)
                                                                             extractedBytes += n
                                                                         }
                                                                     }

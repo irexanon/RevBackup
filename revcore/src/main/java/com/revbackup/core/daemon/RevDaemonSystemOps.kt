@@ -149,14 +149,29 @@ internal object RevDaemonSystemOps {
         if (!RevSecurityGuards.isValidPackageName(packageName) || userId < 0 || userId > 9999) {
             return JSONObject().put("ok", false).put("output", "").put("uidOutput", "")
         }
-        val pkgArgs = if (userId > 0) {
-            listOf("appops", "get", "--user", userId.toString(), packageName)
-        } else {
-            listOf("appops", "get", packageName)
+        RevDaemonBinderFastOps.getAppOpsForPackageFast(packageName, userId)?.let { (pkgOut, uidOut) ->
+            return JSONObject()
+                .put("ok", true)
+                .put("exitCode", 0)
+                .put("output", pkgOut)
+                .put("uidOutput", uidOut)
         }
-        val (code, out) = runFixedProcess(pkgArgs, 10)
-        val uidArgs = listOf("appops", "get", "--user", userId.toString(), "--uid", packageName)
-        val (uidCode, uidOut) = runFixedProcess(uidArgs, 10)
+        val pkgArgs = if (userId > 0) {
+            listOf("cmd", "appops", "get", "--user", userId.toString(), packageName)
+        } else {
+            listOf("cmd", "appops", "get", packageName)
+        }
+        var (code, out) = runFixedProcess(pkgArgs, 10)
+        if (code != 0) {
+            val fb = runFixedProcess(pkgArgs.drop(1), 10)
+            code = fb.first; out = fb.second
+        }
+        val uidArgs = listOf("cmd", "appops", "get", "--user", userId.toString(), "--uid", packageName)
+        var (uidCode, uidOut) = runFixedProcess(uidArgs, 10)
+        if (uidCode != 0) {
+            val fb = runFixedProcess(uidArgs.drop(1), 10)
+            uidCode = fb.first; uidOut = fb.second
+        }
         return JSONObject()
             .put("ok", code == 0 || uidCode == 0)
             .put("exitCode", if (code == 0) 0 else uidCode)
@@ -265,18 +280,25 @@ internal object RevDaemonSystemOps {
     fun getNetpolicy(uid: Int): JSONObject {
         if (uid <= 0) return JSONObject().put("ok", false)
         val mask = RevDaemonBinderFastOps.getUidNetPolicyMaskFast(uid)
+        if (mask >= 0) {
+            // Live INetworkPolicyManager.getUidPolicy(uid) already contains restrict-background (bit 0)
+            // and allow-background-whitelist (bit 2) — skip spawning two `cmd netpolicy` subprocesses!
+            return JSONObject()
+                .put("ok", true)
+                .put("restrict_background", (mask and 1) != 0)
+                .put("whitelist", (mask and 4) != 0)
+                .put("uid_policy_mask", mask)
+        }
         val bl = runFixedProcess(listOf("cmd", "netpolicy", "list", "restrict-background-blacklist"), 8)
         val wl = runFixedProcess(listOf("cmd", "netpolicy", "list", "restrict-background-whitelist"), 8)
         val uidStr = uid.toString()
         val blSet = Regex("\\b\\d+\\b").findAll(bl.second).map { it.value }.toSet()
         val wlSet = Regex("\\b\\d+\\b").findAll(wl.second).map { it.value }.toSet()
-        val restrictBg = (uidStr in blSet) || (mask >= 0 && (mask and 1) != 0)
-        val whitelisted = (uidStr in wlSet) || (mask >= 0 && (mask and 4) != 0)
         return JSONObject()
-            .put("ok", mask >= 0 || bl.first == 0 || wl.first == 0)
-            .put("restrict_background", restrictBg)
-            .put("whitelist", whitelisted)
-            .put("uid_policy_mask", mask)
+            .put("ok", bl.first == 0 || wl.first == 0)
+            .put("restrict_background", uidStr in blSet)
+            .put("whitelist", uidStr in wlSet)
+            .put("uid_policy_mask", -1)
     }
 
     fun setNetpolicy(uid: Int, restrictBackground: Boolean, whitelist: Boolean): Boolean {
@@ -299,18 +321,34 @@ internal object RevDaemonSystemOps {
         return setNetpolicy(uid, restrictBg, whitelist)
     }
 
+    @Volatile private var batteryWhitelistCacheSet: Set<String>? = null
+    @Volatile private var batteryWhitelistCacheTs: Long = 0L
+
     fun getBatteryWhitelist(packageName: String): Boolean {
         if (!RevSecurityGuards.isValidPackageName(packageName)) return false
+        RevDaemonBinderFastOps.isBatteryWhitelistedFast(packageName)?.let { return it }
+        val now = System.currentTimeMillis()
+        val cached = batteryWhitelistCacheSet
+        if (cached != null && (now - batteryWhitelistCacheTs) < 15_000L) {
+            return packageName in cached
+        }
         val (code, out) = runFixedProcess(listOf("dumpsys", "deviceidle", "whitelist"), 8)
         if (code != 0) return false
-        return out.lineSequence().any { line ->
+        val set = out.lineSequence().mapNotNull { line ->
             val parts = line.split(',')
-            parts.size >= 2 && parts[1].trim() == packageName
-        }
+            if (parts.size >= 2) parts[1].trim() else null
+        }.toHashSet()
+        batteryWhitelistCacheSet = set
+        batteryWhitelistCacheTs = now
+        return packageName in set
     }
 
     fun setBatteryWhitelist(packageName: String, whitelisted: Boolean): Boolean {
         if (!RevSecurityGuards.isValidPackageName(packageName)) return false
+        batteryWhitelistCacheSet = null
+        if (RevDaemonBinderFastOps.setBatteryWhitelistFast(packageName, whitelisted)) {
+            return true
+        }
         val arg = if (whitelisted) "+$packageName" else "-$packageName"
         val (code, _) = runFixedProcess(listOf("dumpsys", "deviceidle", "whitelist", arg), 8)
         return code == 0
@@ -318,7 +356,14 @@ internal object RevDaemonSystemOps {
 
     fun getNotificationPolicy(packageName: String): JSONObject {
         if (!RevSecurityGuards.isValidPackageName(packageName)) return JSONObject().put("ok", false)
-        val (code, out) = runFixedProcess(listOf("appops", "get", packageName, "POST_NOTIFICATION"), 8)
+        RevDaemonBinderFastOps.areNotificationsEnabledFast(packageName)?.let { allowed ->
+            return JSONObject().put("ok", true).put("allowed", allowed).put("raw", if (allowed) "allow" else "ignore")
+        }
+        var (code, out) = runFixedProcess(listOf("cmd", "appops", "get", packageName, "POST_NOTIFICATION"), 8)
+        if (code != 0) {
+            val fb = runFixedProcess(listOf("appops", "get", packageName, "POST_NOTIFICATION"), 8)
+            code = fb.first; out = fb.second
+        }
         val allowed = !out.contains("ignore", ignoreCase = true) && !out.contains("deny", ignoreCase = true)
         return JSONObject().put("ok", code == 0).put("allowed", allowed).put("raw", out)
     }
@@ -329,13 +374,19 @@ internal object RevDaemonSystemOps {
         if (RevDaemonBinderFastOps.setAppOpModeFast(packageName, "POST_NOTIFICATION", mode)) {
             return true
         }
-        val (code, _) = runFixedProcess(listOf("appops", "set", packageName, "POST_NOTIFICATION", mode), 8)
-        return code == 0
+        val (code, _) = runFixedProcess(listOf("cmd", "appops", "set", packageName, "POST_NOTIFICATION", mode), 8)
+        if (code == 0) return true
+        return runFixedProcess(listOf("appops", "set", packageName, "POST_NOTIFICATION", mode), 8).first == 0
     }
 
     fun getSystemSetting(namespace: String, key: String): JSONObject {
         if (!RevSecurityGuards.isValidSettingNamespace(namespace) || !RevSecurityGuards.isValidSettingKey(key)) {
             return JSONObject().put("ok", false).put("value", "")
+        }
+        // Native C++ `cmd settings` is ~20x faster than `/system/bin/settings` (app_process JVM script)
+        val (cmdCode, cmdOut) = runFixedProcess(listOf("cmd", "settings", "get", namespace, key), 6)
+        if (cmdCode == 0) {
+            return JSONObject().put("ok", true).put("value", cmdOut)
         }
         val (code, out) = runFixedProcess(listOf("settings", "get", namespace, key), 6)
         return JSONObject().put("ok", code == 0).put("value", out)
@@ -344,6 +395,10 @@ internal object RevDaemonSystemOps {
     fun listSystemSettings(namespace: String): JSONObject {
         if (!RevSecurityGuards.isValidSettingNamespace(namespace)) {
             return JSONObject().put("ok", false).put("output", "")
+        }
+        val (cmdCode, cmdOut) = runFixedProcess(listOf("cmd", "settings", "list", namespace), 10)
+        if (cmdCode == 0) {
+            return JSONObject().put("ok", true).put("output", cmdOut)
         }
         val (code, out) = runFixedProcess(listOf("settings", "list", namespace), 10)
         return JSONObject().put("ok", code == 0).put("output", out)
@@ -354,6 +409,9 @@ internal object RevDaemonSystemOps {
             return false
         }
         if (value.length > 1024 || value.indexOf('\u0000') >= 0) return false
+        if (runFixedProcess(listOf("cmd", "settings", "put", namespace, key, value), 6).first == 0) {
+            return true
+        }
         val (code, _) = runFixedProcess(listOf("settings", "put", namespace, key, value), 6)
         return code == 0
     }
@@ -361,6 +419,9 @@ internal object RevDaemonSystemOps {
     fun deleteSystemSetting(namespace: String, key: String): Boolean {
         if (!RevSecurityGuards.isValidSettingNamespace(namespace) || !RevSecurityGuards.isValidSettingKey(key)) {
             return false
+        }
+        if (runFixedProcess(listOf("cmd", "settings", "delete", namespace, key), 6).first == 0) {
+            return true
         }
         val (code, _) = runFixedProcess(listOf("settings", "delete", namespace, key), 6)
         return code == 0
@@ -435,6 +496,9 @@ internal object RevDaemonSystemOps {
     fun getAppLocales(packageName: String, userId: Int): JSONObject {
         if (!RevSecurityGuards.isValidPackageName(packageName) || userId < 0 || userId > 9999) {
             return JSONObject().put("ok", false).put("locales", "")
+        }
+        RevDaemonBinderFastOps.getAppLocalesFast(packageName, userId)?.let { fast ->
+            return JSONObject().put("ok", true).put("locales", fast)
         }
         val (code, out) = runFixedProcess(
             listOf("cmd", "locale", "get-app-locales", packageName, "--user", userId.toString()),

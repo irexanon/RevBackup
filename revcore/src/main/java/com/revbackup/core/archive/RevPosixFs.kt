@@ -211,6 +211,44 @@ object RevPosixFs {
         }
     }
 
+    /**
+     * Ultra-fast single-pass ownership & mode application directly on an open [java.io.FileDescriptor]
+     * (`fchown` + `fchmod`), eliminating extra kernel path lookups during extraction.
+     */
+    fun applyOwnershipAndModeFd(
+        fd: java.io.FileDescriptor,
+        file: File,
+        uid: Int,
+        gid: Int,
+        mode: Int
+    ) {
+        if (uid >= 0 && gid >= 0) {
+            val fchownOk = runCatching {
+                Os.fchown(fd, uid, gid)
+                true
+            }.getOrDefault(false)
+            if (!fchownOk) {
+                runCatching { Os.lchown(file.absolutePath, uid, gid) }
+            }
+        }
+        if (mode > 0) {
+            val masked = mode and 0x0FFF
+            val fchmodOk = runCatching {
+                Os.fchmod(fd, masked)
+                true
+            }.getOrDefault(false)
+            if (!fchmodOk) {
+                val osChmodOk = runCatching {
+                    Os.chmod(file.absolutePath, masked)
+                    true
+                }.getOrDefault(false)
+                if (!osChmodOk) {
+                    applyHostPosixMode(file, masked)
+                }
+            }
+        }
+    }
+
     private fun applyHostPosixMode(file: File, mode: Int) {
         val nioOk = runCatching {
             val perms = HashSet<PosixFilePermission>()
@@ -288,24 +326,24 @@ object RevPosixFs {
      */
     fun readAllXattrs(file: File, tryHostFallback: Boolean = true): Map<String, ByteArray> {
         val result = linkedMapOf<String, ByteArray>()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            // Query listxattr first so we NEVER throw ErrnoException(ENODATA) on 99.99% of regular files
+            runCatching {
+                val names = Os.listxattr(file.absolutePath)
+                for (name in names) {
+                    if (name.isBlank() || name == "security.selinux" || name in result) continue
+                    if (!isPreservableXattrName(name)) continue
+                    runCatching {
+                        val raw = Os.getxattr(file.absolutePath, name)
+                        if (raw != null && raw.isNotEmpty()) result[name] = raw
+                    }
+                }
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             runCatching {
                 val cap = Os.getxattr(file.absolutePath, "security.capability")
                 if (cap != null && cap.isNotEmpty()) {
                     result["security.capability"] = cap
-                }
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                runCatching {
-                    val names = Os.listxattr(file.absolutePath)
-                    for (name in names) {
-                        if (name.isBlank() || name == "security.selinux" || name in result) continue
-                        if (!isPreservableXattrName(name)) continue
-                        runCatching {
-                            val raw = Os.getxattr(file.absolutePath, name)
-                            if (raw != null) result[name] = raw
-                        }
-                    }
                 }
             }
         }
@@ -558,14 +596,21 @@ object RevPosixFs {
      * when supported by the filesystem/kernel. Returns `null` if sparse probing is unavailable
      * or if the file has no sparse holes.
      */
+    private val cachedSeekData: Int by lazy {
+        runCatching { OsConstants::class.java.getField("SEEK_DATA").getInt(null) }.getOrNull() ?: 3
+    }
+    private val cachedSeekHole: Int by lazy {
+        runCatching { OsConstants::class.java.getField("SEEK_HOLE").getInt(null) }.getOrNull() ?: 4
+    }
+
     fun detectSparseDataExtents(file: File): List<LongRange>? {
-        if (!file.isFile || file.length() < 64L * 1024L) return null
-        val seekData = runCatching { OsConstants::class.java.getField("SEEK_DATA").getInt(null) }.getOrNull() ?: 3
-        val seekHole = runCatching { OsConstants::class.java.getField("SEEK_HOLE").getInt(null) }.getOrNull() ?: 4
+        val totalLen = file.length()
+        if (totalLen < 64L * 1024L || !file.isFile) return null
+        val seekData = cachedSeekData
+        val seekHole = cachedSeekHole
         return runCatching {
             val fd = Os.open(file.absolutePath, OsConstants.O_RDONLY, 0)
             try {
-                val totalLen = file.length()
                 val firstHole = Os.lseek(fd, 0L, seekHole)
                 if (firstHole >= totalLen && firstHole >= 0L) {
                     // Wait: if offset 0 is already a hole, firstHole == 0.

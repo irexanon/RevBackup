@@ -167,14 +167,11 @@ class RevSystemManager(
         packageName: String,
         backend: RevDaemonClient.Backend = RevDaemonClient.Backend.ROOT
     ): String? = withContext(Dispatchers.IO) {
-        val sliced = RevDaemonClient.readNotificationPolicyPackage(context, backend, packageName)
-        if (sliced.isNotBlank()) return@withContext sliced
-        if (backend == RevDaemonClient.Backend.ROOT) {
-            val fullXml = RevDaemonClient.readNotificationPolicyXml(context, backend)
-            extractNotificationPolicyPackageBlock(fullXml, packageName)
-        } else {
-            null
-        }
+        if (backend != RevDaemonClient.Backend.ROOT) return@withContext null
+        // readNotificationPolicyPackage already reads & slices notification_policy.xml in daemon;
+        // blank simply means this package has no custom policy block (avoid redundant full-XML IPC).
+        RevDaemonClient.readNotificationPolicyPackage(context, backend, packageName)
+            .takeIf { it.isNotBlank() }
     }
 
     suspend fun restoreNotificationPolicyXml(
@@ -227,8 +224,13 @@ class RevSystemManager(
         settingKey: String,
         backend: RevDaemonClient.Backend
     ): List<String> = withContext(Dispatchers.IO) {
-        val res = RevDaemonClient.getSystemSetting(context, backend, "secure", settingKey)
-        filterComponentEntriesForPackage(res.optString("value", ""), packageName)
+        // Settings.Secure is readable in-process (~0.1ms) without spawning a daemon IPC/subprocess.
+        val directVal = runCatching {
+            android.provider.Settings.Secure.getString(context.contentResolver, settingKey)
+        }.getOrNull()
+        val raw = directVal
+            ?: RevDaemonClient.getSystemSetting(context, backend, "secure", settingKey).optString("value", "")
+        filterComponentEntriesForPackage(raw, packageName)
     }
 
     suspend fun restorePackageComponentSetting(

@@ -94,7 +94,7 @@ object RevSealedMetadata {
         val tmpFile = File(backupDir, ".$SEALED_META_FILE.${System.nanoTime()}.tmp")
         try {
             tmpFile.writeBytes(encBytes)
-            RevPosixFs.atomicReplaceFile(tmpFile, targetFile, fsyncFile = true)
+            RevPosixFs.atomicReplaceFile(tmpFile, targetFile, fsyncFile = false)
         } finally {
             if (tmpFile.exists()) tmpFile.delete()
         }

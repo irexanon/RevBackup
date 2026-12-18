@@ -67,8 +67,8 @@ object RevVaultCrypto {
     private const val NONCE_PREFIX_LEN = 8
     private const val GCM_IV_LEN = 12
     private const val GCM_TAG_BITS = 128
-    private const val KDF_CACHE_MAX_ENTRIES = 16
-    private const val KDF_CACHE_TTL_MS = 15L * 60L * 1000L
+    private const val KDF_CACHE_MAX_ENTRIES = 128
+    private const val KDF_CACHE_TTL_MS = 30L * 60L * 1000L
 
     const val MIN_CHUNK_SIZE = 4 * 1024
     const val DEFAULT_CHUNK_SIZE = 256 * 1024
@@ -88,7 +88,7 @@ object RevVaultCrypto {
     const val ROLE_METADATA: Byte = 5
 
     enum class KdfAlgorithm(val label: String) {
-        ARGON2ID("Argon2id (32 MiB, t=3, p=2)"),
+        ARGON2ID("Argon2id (16 MiB, t=2, p=2)"),
         PBKDF2_HMAC_SHA256_600K("PBKDF2-HMAC-SHA256 (600,000 iterations)")
     }
 
