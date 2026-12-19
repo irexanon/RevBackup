@@ -3,6 +3,7 @@ package com.revbackup.core.api
 import android.content.Context
 import android.content.pm.PackageManager
 import com.revbackup.core.model.OperationProgress
+import com.revbackup.core.model.ScheduleJob
 import java.io.File
 
 /**
@@ -47,6 +48,7 @@ interface ForegroundOperationBridge {
     }
     fun getPreviousDefaultSmsPackage(): String? = null
     fun onHandBackDefaultSmsRole(previousSmsPackage: String?) {}
+    fun onSchedulesChanged(schedules: List<ScheduleJob>) {}
 
     object NoOp : ForegroundOperationBridge
 }

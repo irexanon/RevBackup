@@ -124,19 +124,26 @@ internal class RevScheduleRunner(
     override suspend fun loadSchedules(): RevResult<List<ScheduleJob>> =
         RevResult.catching { store.readSchedules() }
 
+    private suspend fun syncHostAlarmState() {
+        runCatching { env.foregroundBridge.onSchedulesChanged(store.readSchedules()) }
+    }
+
     override suspend fun saveSchedule(job: ScheduleJob): RevResult<String> = RevResult.catching {
         val nextAt = SchedulePlannerMath.nextTriggerTimeMillis(job) ?: 0L
         store.saveSchedule(job.copy(nextRunAtMs = nextAt))
+        syncHostAlarmState()
         "Saved schedule '${job.name}'"
     }
 
     override suspend fun deleteSchedule(id: String): RevResult<Boolean> = RevResult.catching {
         store.deleteSchedule(id)
+        syncHostAlarmState()
         true
     }
 
     override suspend fun reorderSchedules(orderedIds: List<String>): RevResult<Boolean> = RevResult.catching {
         store.reorderSchedules(orderedIds)
+        syncHostAlarmState()
         true
     }
 
@@ -159,14 +166,19 @@ internal class RevScheduleRunner(
                 )
                 val nextAt = SchedulePlannerMath.nextTriggerTimeMillis(updated, System.currentTimeMillis()) ?: 0L
                 store.saveSchedule(updated.copy(nextRunAtMs = nextAt))
+                syncHostAlarmState()
+                val doneDetail = "${outcome.summary} (${durationMs}ms)"
                 runCatching {
                     store.indexRepository.recordScheduleNotice(
                         scheduleId = latestJob.id,
                         title = latestJob.name,
                         status = "ok",
                         blockReason = "",
-                        detail = "${outcome.summary} (${durationMs}ms)"
+                        detail = doneDetail
                     )
+                }
+                if (allowRetryScheduling) {
+                    runCatching { env.foregroundBridge.onScheduleNotice("Scheduled: ${latestJob.name}", outcome.summary) }
                 }
                 store.appendAudit("schedule-run", latestJob.name, "SUCCESS", outcome.summary, "ERR_NONE")
                 store.appendScheduleRun(
@@ -180,7 +192,7 @@ internal class RevScheduleRunner(
                         succeededCount = maxOf(1, outcome.succeededCount).takeIf { outcome.succeededCount > 0 } ?: 0,
                         failedCount = 0,
                         durationMs = durationMs,
-                        summary = "${outcome.summary} (${durationMs}ms)"
+                        summary = doneDetail
                     )
                 )
                 true
@@ -195,6 +207,7 @@ internal class RevScheduleRunner(
                 )
                 val nextAt = SchedulePlannerMath.nextTriggerTimeMillis(updated, System.currentTimeMillis()) ?: 0L
                 store.saveSchedule(updated.copy(nextRunAtMs = nextAt))
+                syncHostAlarmState()
                 runCatching {
                     store.indexRepository.recordScheduleNotice(
                         scheduleId = latestJob.id,
@@ -202,6 +215,12 @@ internal class RevScheduleRunner(
                         status = "partial",
                         blockReason = outcome.errorMessage.take(80),
                         detail = outcome.summary
+                    )
+                }
+                runCatching {
+                    env.foregroundBridge.onScheduleNotice(
+                        "Schedule completed with issues: ${latestJob.name}",
+                        outcome.errorMessage.ifBlank { outcome.summary }
                     )
                 }
                 store.appendAudit("schedule-run", latestJob.name, "COMPLETED_WITH_ISSUES", outcome.summary, "ERR_PARTIAL")
@@ -235,15 +254,19 @@ internal class RevScheduleRunner(
                 )
                 val nextAt = SchedulePlannerMath.nextTriggerTimeMillis(updated, System.currentTimeMillis()) ?: 0L
                 store.saveSchedule(updated.copy(nextRunAtMs = nextAt))
+                syncHostAlarmState()
+                val failDetail = if (retryPending) "Retry scheduled in 15m ($errText)" else "Failed: $errText"
                 runCatching {
                     store.indexRepository.recordScheduleNotice(
                         scheduleId = latestJob.id,
                         title = latestJob.name,
                         status = status,
                         blockReason = errText.take(80),
-                        detail = if (retryPending) "Retry scheduled in 15m ($errText)"
-                        else "Failed: $errText"
+                        detail = failDetail
                     )
+                }
+                runCatching {
+                    env.foregroundBridge.onScheduleNotice("Schedule failed: ${latestJob.name}", failDetail)
                 }
                 store.appendAudit("schedule-fail", latestJob.name, "FAILED", errText, "ERR_SCHEDULE_FAIL")
                 store.appendScheduleRun(
@@ -308,8 +331,10 @@ internal class RevScheduleRunner(
                     return@catching "Running phone data backup (${cats.size} categories)…"
                 }
                 "wifi" -> {
-                    if (!isRooted) return@catching "Wi-Fi backup requires Root access."
-                    val opid = specialCoordinator.startSpecialBackup(listOf("wifi"), store.readGlobalPassphrase(), job.destId)
+                    val daemonBackend = runCatching { PrivilegeManager.resolveDaemonBackend(env.appContext) }.getOrNull()
+                    if (!isRooted && daemonBackend == null) return@catching "Wi-Fi backup requires Root or Shizuku access."
+                    val pass = if (cfg.encryptDataDefault) store.readGlobalPassphrase() else ""
+                    val opid = specialCoordinator.startSpecialBackup(listOf("wifi"), pass, job.destId)
                     observeManualScheduleOp(job, opid, "Scheduled Wi-Fi backup") {
                         if (job.keepCount > 0) phoneDataEngine.pruneSpecialBackups(job.keepCount)
                     }
@@ -373,6 +398,22 @@ internal class RevScheduleRunner(
                         }
                     }
                     return@catching "Running config '${labelCfg.name}' for ${targets.size} app(s)…"
+                }
+                "quick_action", "quick_actions", "apps_quick_actions" -> {
+                    val actionTokens = resolveQuickActionTokens(job)
+                    if (actionTokens.isEmpty()) return@catching "No quick action configured on '${job.name}'."
+                    val startedAt = System.currentTimeMillis()
+                    tracker.scope.launch {
+                        val outcome = runScheduledQuickActionsSync(job, actionTokens)
+                        recordCompletedScheduleRun(
+                            job = job,
+                            outcome = outcome,
+                            durationMs = System.currentTimeMillis() - startedAt,
+                            attempts = 1,
+                            allowRetryScheduling = false
+                        )
+                    }
+                    return@catching "Running quick action(s) (${actionTokens.joinToString(", ")})…"
                 }
             }
             val apps = loadAppsForSchedule(job.usersSpec)
@@ -449,21 +490,32 @@ internal class RevScheduleRunner(
             if (!retryDue && (!dayMatches || !isScheduleDue(job, nowCal))) continue
 
             val normCat = job.category.lowercase(Locale.US)
-            val normSpecialItems = RevPhoneDataEngine.normalizeCategories(job.items.ifEmpty { job.specialCategories })
+            val normSpecialItems = RevPhoneDataEngine.normalizeCategories(
+                job.items.ifEmpty { job.specialCategories }
+                    .ifEmpty {
+                        if (normCat == "phone_data") listOf("messages", "contacts", "call_logs", "calendar", "wallpaper")
+                        else emptyList()
+                    }
+            )
+            val daemonBackend = runCatching { PrivilegeManager.resolveDaemonBackend(env.appContext) }.getOrNull()
+            val batteryBlock = SchedulePlannerMath.evaluateBatteryBlock(job, isCharging, batteryPercent)
+            val fgsQuotaExhausted = Build.VERSION.SDK_INT >= 35 &&
+                !cfg.extendScheduleDataSyncTimeout &&
+                runCatching { DataSyncFgsRuntimeLedger(env.stateDir).computeQuotaStatus(nowMs).exhausted }.getOrDefault(false)
+            val missingPermMsg = if (normCat == "phone_data") checkMissingPhoneDataPermission(normSpecialItems) else null
+
             val blockPair: Pair<String, String>? = when {
+                fgsQuotaExhausted ->
+                    SchedulePlannerMath.BLOCK_FGS_QUOTA to "Android 6h/24h dataSync foreground quota exhausted"
                 cfg.thermalThrottle && tempTenthsC >= 440 ->
                     SchedulePlannerMath.BLOCK_HOT_DEVICE to "Device temperature ${tempTenthsC / 10.0}°C exceeds safe backup threshold"
                 job.requireWifi && !isOnWifi ->
                     SchedulePlannerMath.BLOCK_NO_WIFI to "Waiting for Wi-Fi connection"
-                job.requireCharging && !isCharging ->
-                    SchedulePlannerMath.BLOCK_NOT_CHARGING to "Waiting for charger"
-                batteryPercent < job.minBattery ->
-                    SchedulePlannerMath.BLOCK_LOW_BATTERY to "Battery $batteryPercent% below ${job.minBattery}% minimum"
-                (normCat == "wifi" || (normCat == "phone_data" && "wifi" in normSpecialItems)) && !isRooted ->
-                    SchedulePlannerMath.BLOCK_WIFI_PRIVILEGED to "Wi-Fi backup requires Root access"
-                normCat == "phone_data" && "messages" in normSpecialItems &&
-                    ContextCompat.checkSelfPermission(env.appContext, Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED ->
-                    SchedulePlannerMath.BLOCK_MISSING_PERMISSIONS to "Grant SMS permission in RevBackup to run scheduled messages backup"
+                batteryBlock != null -> batteryBlock
+                (normCat == "wifi" || (normCat == "phone_data" && "wifi" in normSpecialItems)) && !isRooted && daemonBackend == null ->
+                    SchedulePlannerMath.BLOCK_WIFI_PRIVILEGED to "Wi-Fi backup requires Root or Shizuku access"
+                missingPermMsg != null ->
+                    SchedulePlannerMath.BLOCK_MISSING_PERMISSIONS to missingPermMsg
                 else -> null
             }
             if (blockPair != null) {
@@ -476,6 +528,7 @@ internal class RevScheduleRunner(
                         nextRunAtMs = nextAt
                     )
                 )
+                syncHostAlarmState()
                 runCatching {
                     store.indexRepository.recordScheduleNotice(
                         scheduleId = job.id,
@@ -483,6 +536,12 @@ internal class RevScheduleRunner(
                         status = "blocked",
                         blockReason = blockCode,
                         detail = detail
+                    )
+                }
+                runCatching {
+                    env.foregroundBridge.onScheduleNotice(
+                        "Schedule paused: ${job.name}",
+                        detail
                     )
                 }
                 store.appendAudit("scheduler-gated", job.name, "skipped", "Deferred ($blockCode: $detail)", "ERR_GATED")
@@ -968,6 +1027,14 @@ internal class RevScheduleRunner(
                     }
                 )
             }
+            "quick_action", "quick_actions", "apps_quick_actions" -> {
+                val tokens = resolveQuickActionTokens(job)
+                if (tokens.isEmpty()) {
+                    val msg = "No quick action ID configured on '${job.name}'"
+                    return ScheduledJobOutcome(OperationRunStatus.FAILED, 0, 1, msg, msg)
+                }
+                return runScheduledQuickActionsSync(job, tokens)
+            }
         }
 
         val apps = loadAppsForSchedule(job.usersSpec)
@@ -1012,6 +1079,182 @@ internal class RevScheduleRunner(
             }
         }
         return batchOut
+    }
+
+    private fun checkMissingPhoneDataPermission(normCategories: List<String>): String? {
+        if ("messages" in normCategories &&
+            ContextCompat.checkSelfPermission(env.appContext, Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return "Grant SMS permission in RevBackup to run scheduled messages backup"
+        }
+        if ("call_logs" in normCategories &&
+            ContextCompat.checkSelfPermission(env.appContext, Manifest.permission.READ_CALL_LOG) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return "Grant Call Log permission in RevBackup to run scheduled call log backup"
+        }
+        if ("contacts" in normCategories &&
+            ContextCompat.checkSelfPermission(env.appContext, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return "Grant Contacts permission in RevBackup to run scheduled contacts backup"
+        }
+        if ("calendar" in normCategories &&
+            ContextCompat.checkSelfPermission(env.appContext, Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return "Grant Calendar permission in RevBackup to run scheduled calendar backup"
+        }
+        return null
+    }
+
+    private fun resolveQuickActionTokens(job: ScheduleJob): List<String> {
+        if (job.quickActionIds.isNotEmpty()) {
+            return job.quickActionIds.map { it.toString() }
+        }
+        if (job.configId.isNotBlank()) {
+            return job.configId.split(',', ';').map { it.trim() }.filter { it.isNotEmpty() }
+        }
+        return job.items.filter { tok ->
+            RevQuickActionsEngine.resolveAppQuickActionId(tok) != null ||
+                tok.trim().uppercase(Locale.US).startsWith("ID_")
+        }
+    }
+
+    private suspend fun runScheduledQuickActionsSync(
+        job: ScheduleJob,
+        actionTokens: List<String>
+    ): ScheduledJobOutcome {
+        val allowedTypes = job.allowedAppTypes.ifEmpty { setOf(RevQuickActionsEngine.FILTER_USER) }
+        val apps = loadAppsForSchedule(job.usersSpec)
+        val backups = browser.listLocalBackups()
+        var totalOk = 0
+        var totalFail = 0
+        val summaries = mutableListOf<String>()
+        val errors = mutableListOf<String>()
+
+        for (tok in actionTokens) {
+            val enableTarget = when (job.mode.lowercase(Locale.US)) {
+                "enable" -> true
+                "disable" -> false
+                else -> null
+            }
+            val res = RevQuickActionsEngine.executeQuickAction(
+                actionKeyOrId = tok,
+                allowedTypes = allowedTypes,
+                enableTargetState = enableTarget,
+                destId = job.destId,
+                awaitCompletion = true,
+                env = env,
+                store = store,
+                browser = browser,
+                appEngine = appEngine,
+                phoneDataEngine = phoneDataEngine,
+                backupCoordinator = backupCoordinator,
+                specialCoordinator = specialCoordinator,
+                tracker = tracker,
+                apps = apps,
+                backups = backups,
+                isRooted = isRooted
+            )
+            totalOk += res.succeededCount
+            totalFail += res.failedCount
+            summaries.add(res.summary)
+            if (res.errorMessage.isNotBlank()) errors.add(res.errorMessage)
+        }
+
+        val overallStatus = when {
+            totalFail == 0 -> OperationRunStatus.SUCCESS
+            totalOk > 0 -> OperationRunStatus.COMPLETED_WITH_ISSUES
+            else -> OperationRunStatus.FAILED
+        }
+        return ScheduledJobOutcome(
+            runStatus = overallStatus,
+            succeededCount = totalOk,
+            failedCount = totalFail,
+            summary = summaries.joinToString("; ").ifBlank { "Quick action completed" },
+            errorMessage = errors.joinToString("; ")
+        )
+    }
+
+    override suspend fun runQuickAction(
+        actionKeyOrId: String,
+        allowedAppTypes: Set<String>,
+        enableTargetState: Boolean?,
+        destId: String
+    ): RevResult<String> = RevResult.catching {
+        val startedAt = System.currentTimeMillis()
+        val (apps, backups) = loadAppsProvider(0)
+        val localBackups = backups.ifEmpty { browser.listLocalBackups() }
+        val res = RevQuickActionsEngine.executeQuickAction(
+            actionKeyOrId = actionKeyOrId,
+            allowedTypes = allowedAppTypes,
+            enableTargetState = enableTargetState,
+            destId = destId,
+            awaitCompletion = false,
+            env = env,
+            store = store,
+            browser = browser,
+            appEngine = appEngine,
+            phoneDataEngine = phoneDataEngine,
+            backupCoordinator = backupCoordinator,
+            specialCoordinator = specialCoordinator,
+            tracker = tracker,
+            apps = apps,
+            backups = localBackups,
+            isRooted = isRooted
+        )
+        if (res.opid.isNotBlank()) {
+            tracker.scope.launch {
+                val finalOut = awaitOpOutcome(res.opid, "Quick Action ($actionKeyOrId)")
+                val dur = System.currentTimeMillis() - startedAt
+                val statusStr = when (finalOut.runStatus) {
+                    OperationRunStatus.SUCCESS -> "ok"
+                    OperationRunStatus.COMPLETED_WITH_ISSUES -> "partial"
+                    else -> "failed"
+                }
+                store.appendScheduleRun(
+                    ScheduleRunRecord(
+                        id = "qa-${UUID.randomUUID().toString().take(8)}",
+                        scheduleId = "quick_action:$actionKeyOrId",
+                        scheduleName = "Quick Action ($actionKeyOrId)",
+                        timestamp = store.nowIso(),
+                        status = statusStr,
+                        attempts = 1,
+                        succeededCount = finalOut.succeededCount,
+                        failedCount = finalOut.failedCount,
+                        durationMs = dur,
+                        summary = finalOut.summary
+                    )
+                )
+                store.appendAudit("quick-action", actionKeyOrId, statusStr, finalOut.summary, if (finalOut.runStatus == OperationRunStatus.SUCCESS) "ERR_NONE" else "ERR_QUICK_ACTION")
+                runCatching { env.foregroundBridge.onScheduleNotice("Quick Action ($actionKeyOrId)", finalOut.summary) }
+            }
+        } else {
+            val dur = System.currentTimeMillis() - startedAt
+            val statusStr = when (res.runStatus) {
+                OperationRunStatus.SUCCESS -> "ok"
+                OperationRunStatus.COMPLETED_WITH_ISSUES -> "partial"
+                else -> "failed"
+            }
+            store.appendScheduleRun(
+                ScheduleRunRecord(
+                    id = "qa-${UUID.randomUUID().toString().take(8)}",
+                    scheduleId = "quick_action:$actionKeyOrId",
+                    scheduleName = "Quick Action ($actionKeyOrId)",
+                    timestamp = store.nowIso(),
+                    status = statusStr,
+                    attempts = 1,
+                    succeededCount = res.succeededCount,
+                    failedCount = res.failedCount,
+                    durationMs = dur,
+                    summary = res.summary
+                )
+            )
+            store.appendAudit("quick-action", actionKeyOrId, statusStr, res.summary, if (res.runStatus == OperationRunStatus.SUCCESS) "ERR_NONE" else "ERR_QUICK_ACTION")
+            runCatching { env.foregroundBridge.onScheduleNotice("Quick Action ($actionKeyOrId)", res.summary) }
+            if (res.runStatus == OperationRunStatus.FAILED) {
+                error(res.errorMessage.ifBlank { res.summary })
+            }
+        }
+        res.summary
     }
 
     /**
@@ -1183,15 +1426,39 @@ internal class RevScheduleRunner(
             )
         }
 
-        fun selectTargetApps(apps: List<AppEntry>, job: ScheduleJob, appTags: Map<String, List<String>> = emptyMap(), favoritePackages: Set<String> = emptySet()): List<AppEntry> =
-            when (job.targetMode) {
-                "all" -> apps.filter { !it.isSystem && !it.excluded && it.isInstalled }
-                "favorites" -> apps.filter { it.isInstalled && it.packageName in favoritePackages }
-                "tag" -> apps.filter { app ->
-                    app.isInstalled && appTags[app.packageName].orEmpty().any { t -> t.equals(job.tagFilter, ignoreCase = true) }
-                }
-                else -> apps.filter { job.packages.contains(it.packageName) && it.isInstalled }
+        fun selectTargetApps(
+            apps: List<AppEntry>,
+            job: ScheduleJob,
+            appTags: Map<String, List<String>> = emptyMap(),
+            favoritePackages: Set<String> = emptySet()
+        ): List<AppEntry> {
+            val raw = when {
+                job.allowedAppTypes.isNotEmpty() || job.targetMode.equals("union", ignoreCase = true) ->
+                    apps.filter { app ->
+                        app.isInstalled && !app.excluded &&
+                            RevQuickActionsEngine.matchesAllowedAppTypes(
+                                isSystem = app.isSystem,
+                                packageName = app.packageName,
+                                allowedTypes = job.allowedAppTypes,
+                                favoritePackages = favoritePackages
+                            )
+                    }
+                job.targetMode.equals("all", ignoreCase = true) ->
+                    apps.filter { !it.isSystem && !it.excluded && it.isInstalled }
+                job.targetMode.equals("system", ignoreCase = true) ->
+                    apps.filter { it.isSystem && !it.excluded && it.isInstalled }
+                job.targetMode.equals("favorites", ignoreCase = true) ->
+                    apps.filter { it.isInstalled && !it.excluded && it.packageName in favoritePackages }
+                job.targetMode.equals("tag", ignoreCase = true) ->
+                    apps.filter { app ->
+                        app.isInstalled && !app.excluded &&
+                            appTags[app.packageName].orEmpty().any { t -> t.equals(job.tagFilter, ignoreCase = true) }
+                    }
+                else ->
+                    apps.filter { job.packages.contains(it.packageName) && it.isInstalled }
             }
+            return RevQuickActionsEngine.deduplicateAndSortApps(raw)
+        }
 
         fun parseUsersSpec(usersSpec: String, availableUserIds: List<Int> = listOf(0)): List<Int> {
             val trimmed = usersSpec.trim()
@@ -1222,15 +1489,29 @@ internal class RevScheduleRunner(
                 .groupBy { "${it.userId}:${it.packageName}" }
                 .values
                 .mapNotNull { list -> list.maxByOrNull { it.createdAt } }
-            return when (job.targetMode) {
-                "all" -> newestPerPkg
-                "favorites" -> newestPerPkg.filter { it.packageName in favoritePackages }
-                "tag" -> newestPerPkg.filter { rec ->
+            return when {
+                job.allowedAppTypes.isNotEmpty() || job.targetMode.equals("union", ignoreCase = true) ->
+                    newestPerPkg.filter { rec ->
+                        RevQuickActionsEngine.matchesAllowedAppTypes(
+                            isSystem = false,
+                            packageName = rec.packageName,
+                            allowedTypes = job.allowedAppTypes,
+                            favoritePackages = favoritePackages
+                        )
+                    }
+                job.targetMode.equals("all", ignoreCase = true) -> newestPerPkg
+                job.targetMode.equals("favorites", ignoreCase = true) -> newestPerPkg.filter { it.packageName in favoritePackages }
+                job.targetMode.equals("tag", ignoreCase = true) -> newestPerPkg.filter { rec ->
                     val tagsForPkg = appTags[rec.packageName].orEmpty() + rec.tags
                     tagsForPkg.any { t -> t.equals(job.tagFilter, ignoreCase = true) }
                 }
                 else -> newestPerPkg.filter { job.packages.contains(it.packageName) }
-            }.sortedWith(compareBy<BackupRecord> { it.userId }.thenBy { it.packageName })
+            }.sortedWith(
+                Comparator<BackupRecord> { a, b ->
+                    val cmp = String.CASE_INSENSITIVE_ORDER.compare(a.label.ifBlank { a.packageName }, b.label.ifBlank { b.packageName })
+                    if (cmp != 0) cmp else a.packageName.compareTo(b.packageName)
+                }.thenBy { it.userId }
+            )
         }
 
         fun resolveItems(keys: List<String>, isRooted: Boolean): Set<BackupItemType> =
@@ -1246,9 +1527,10 @@ internal class RevScheduleRunner(
             if (job.days.isNotEmpty() && !job.days.contains(dayOfWeek)) return false
             val lastMs = parseIsoMillis(job.lastRun)
             val elapsedMs = if (lastMs > 0L) (nowCal.timeInMillis - lastMs) else Long.MAX_VALUE
-            val minIntervalMs = when (job.cron.lowercase(Locale.US)) {
-                "hourly" -> TimeUnit.MINUTES.toMillis(55)
-                "weekly" -> TimeUnit.DAYS.toMillis(6)
+            val isSingleDayWeekly = job.cron.equals("weekly", ignoreCase = true) && job.days.distinct().size <= 1
+            val minIntervalMs = when {
+                job.cron.equals("hourly", ignoreCase = true) -> TimeUnit.MINUTES.toMillis(55)
+                isSingleDayWeekly -> TimeUnit.DAYS.toMillis(6)
                 else -> TimeUnit.HOURS.toMillis(20)
             }
             if (elapsedMs < minIntervalMs) return false

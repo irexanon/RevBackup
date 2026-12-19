@@ -88,6 +88,7 @@ class BackupForegroundService : Service() {
             if (activeFgsSessionId == null) {
                 activeFgsSessionId = runCatching { fgsLedger.startSession() }.getOrNull()
             }
+            val isAlarmScheduleTick = intent?.action == ACTION_RUN_SCHEDULE_TICK
             serviceScope.launch {
                 val quota = runCatching { fgsLedger.computeQuotaStatus() }.getOrNull()
                 if (quota != null && quota.nearLimit) {
@@ -99,6 +100,20 @@ class BackupForegroundService : Service() {
                     )
                 }
                 FgsTimeoutOverrideManager.applyIfNeeded(applicationContext)
+                if (isAlarmScheduleTick) {
+                    try {
+                        ScheduleWorker.runDeviceScheduleTick(applicationContext, trigger = "alarm")
+                    } finally {
+                        val hasRunningOps = runCatching {
+                            AppEngineEnvironmentFactory.peekSharedEngine()
+                                ?.observeProgress()?.value?.any { !it.done } == true
+                        }.getOrDefault(false)
+                        if (!hasRunningOps) {
+                            cancelOngoingNotification(applicationContext)
+                            stopSelf()
+                        }
+                    }
+                }
             }
         }
         return START_NOT_STICKY
@@ -163,6 +178,7 @@ class BackupForegroundService : Service() {
         const val INCOMPLETE_MSG_NOTIFICATION_ID = 17105
         const val ACTION_STOP = "com.revbackup.app.action.STOP_BACKUP_SERVICE"
         const val ACTION_START = "com.revbackup.app.action.START_BACKUP_SERVICE"
+        const val ACTION_RUN_SCHEDULE_TICK = "com.revbackup.app.action.RUN_SCHEDULE_TICK"
         const val EXTRA_TITLE = "extra_title"
 
         fun ensureChannel(context: Context) {

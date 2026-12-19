@@ -37,8 +37,17 @@ object FgsTimeoutOverrideManager {
         val cfgFile = java.io.File(java.io.File(context.filesDir, "revbackup"), "config.json")
         if (!cfgFile.exists()) return@runCatching false
         val o = org.json.JSONObject(cfgFile.readText())
-        o.optBoolean("extend_datasync_timeout", o.optBoolean("extend_schedule_data_sync_timeout", false))
+        o.optBoolean(
+            "extend_datasync_timeout",
+            o.optBoolean(
+                "extend_schedule_data_sync_timeout",
+                o.optBoolean("extend_data_sync_fgs_timeout_for_schedules", false)
+            )
+        )
     }.getOrDefault(false)
+
+    private fun isValidNumericTimeout(raw: String): Boolean =
+        raw.isNotEmpty() && raw.length <= 12 && raw.all { it.isDigit() }
 
     suspend fun applyIfNeeded(context: Context): Boolean = mutex.withLock {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return@withLock false
@@ -51,7 +60,7 @@ object FgsTimeoutOverrideManager {
         return@withLock withContext(Dispatchers.IO) {
             val existingRes = RevDaemonClient.getDeviceConfig(appCtx, backend, NS_ACTIVITY_MANAGER, KEY_FGS_TIMEOUT)
             val rawVal = existingRes.optString("value", "").trim()
-            val origExists = rawVal.isNotEmpty() && !rawVal.equals("null", ignoreCase = true)
+            val origExists = isValidNumericTimeout(rawVal) && rawVal != EXTENDED_TIMEOUT_MS
 
             prefs.edit()
                 .putBoolean(KEY_ACTIVE, true)
@@ -64,7 +73,7 @@ object FgsTimeoutOverrideManager {
                 appCtx, backend, NS_ACTIVITY_MANAGER, KEY_FGS_TIMEOUT, EXTENDED_TIMEOUT_MS
             )
             if (!applied) {
-                prefs.edit().putBoolean(KEY_ACTIVE, false).apply()
+                prefs.edit().putBoolean(KEY_ACTIVE, false).commit()
             }
             applied
         }
@@ -76,20 +85,23 @@ object FgsTimeoutOverrideManager {
         if (!prefs.getBoolean(KEY_ACTIVE, false)) return@withLock true
 
         val origExists = prefs.getBoolean(KEY_ORIG_EXISTS, false)
-        val origValue = prefs.getString(KEY_ORIG_VALUE, "").orEmpty()
+        val origValue = prefs.getString(KEY_ORIG_VALUE, "").orEmpty().trim()
+        val hasValidOrig = origExists && isValidNumericTimeout(origValue)
 
         return@withLock withContext(Dispatchers.IO) {
             val backend = PrivilegeManager.resolveDaemonBackend(appCtx)
             val ok = when {
-                backend != null && origExists && origValue.isNotBlank() ->
+                backend != null && hasValidOrig ->
                     RevDaemonClient.putDeviceConfig(appCtx, backend, NS_ACTIVITY_MANAGER, KEY_FGS_TIMEOUT, origValue)
                 backend != null ->
                     RevDaemonClient.deleteDeviceConfig(appCtx, backend, NS_ACTIVITY_MANAGER, KEY_FGS_TIMEOUT)
                 else -> {
-                    // Fallback direct root revert if daemon isn't bound yet on boot/startup
-                    val shellRes = if (origExists && origValue.isNotBlank()) {
+                    // Fallback direct root revert if daemon isn't bound yet on boot/startup.
+                    // Never clear KEY_ACTIVE if this fails (e.g., Shizuku device before Shizuku starts)
+                    // so the override is still reverted once Shizuku or the app becomes available.
+                    val shellRes = if (hasValidOrig) {
                         RootShell.execRoot(
-                            "device_config put $NS_ACTIVITY_MANAGER $KEY_FGS_TIMEOUT ${RootShell.shellSingleQuote(origValue)}",
+                            "device_config put $NS_ACTIVITY_MANAGER $KEY_FGS_TIMEOUT $origValue",
                             timeoutSec = 6
                         )
                     } else {
@@ -101,11 +113,11 @@ object FgsTimeoutOverrideManager {
                     shellRes.exitCode == 0
                 }
             }
-            if (ok || backend == null) {
+            if (ok) {
                 prefs.edit()
                     .putBoolean(KEY_ACTIVE, false)
                     .remove(KEY_ORIG_VALUE)
-                    .apply()
+                    .commit()
             }
             ok
         }

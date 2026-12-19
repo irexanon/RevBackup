@@ -241,6 +241,13 @@ interface RevScheduleFacade {
         trigger: String = "manual",
         tempTenthsC: Int = 300
     ): RevResult<ScheduleTickSummary>
+
+    suspend fun runQuickAction(
+        actionKeyOrId: String,
+        allowedAppTypes: Set<String> = setOf("user"),
+        enableTargetState: Boolean? = null,
+        destId: String = "local"
+    ): RevResult<String>
 }
 
 object RevEngineFactory {

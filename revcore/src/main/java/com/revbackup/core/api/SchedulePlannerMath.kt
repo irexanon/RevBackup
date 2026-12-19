@@ -8,8 +8,8 @@ import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
 /**
- * Pure schedule timing, retry-backoff, and exact next-alarm calculation shared
- * by `:revcore` [RevScheduleRunner] and `:app` [ExactAlarmScheduler].
+ * Pure schedule timing, battery-condition gating, retry-backoff, and exact next-alarm calculation
+ * shared by `:revcore` [com.revbackup.core.engine.RevScheduleRunner] and `:app` exact alarm scheduler.
  */
 object SchedulePlannerMath {
 
@@ -20,8 +20,13 @@ object SchedulePlannerMath {
     const val BLOCK_LOW_BATTERY = "BlockedLowBattery"
     const val BLOCK_HOT_DEVICE = "BlockedHotDevice"
     const val BLOCK_MISSING_PERMISSIONS = "BlockedMissingPermissions"
+    const val BLOCK_FGS_QUOTA = "BlockedFgsQuota"
     const val RETRY_DELAY_MS = 15L * 60L * 1000L
     const val MAX_RETRY_ATTEMPTS = 2
+
+    const val BATTERY_CONDITION_NONE = "none"
+    const val BATTERY_CONDITION_CHARGING = "charging"
+    const val BATTERY_CONDITION_MIN_PERCENT = "minimum_percent"
 
     fun humanizeBlockReason(code: String): String = when (code) {
         BLOCK_NO_WIFI -> "Waiting for Wi-Fi"
@@ -31,8 +36,53 @@ object SchedulePlannerMath {
         BLOCK_LOW_BATTERY -> "Battery below minimum"
         BLOCK_HOT_DEVICE -> "Paused — device too warm"
         BLOCK_MISSING_PERMISSIONS -> "Missing required permission"
+        BLOCK_FGS_QUOTA -> "Blocked by dataSync FGS 6h/24h quota"
         "" -> ""
         else -> code
+    }
+
+    /**
+     * Evaluates Swift Backup v5.1.1 battery requirement modes:
+     * - `NONE`: neither charging nor minimum battery percentage is required.
+     * - `CHARGING`: requires external power (`isCharging == true`), ignores `minBattery`.
+     * - `MINIMUM_PERCENT`: requires `batteryPercent >= minBattery` (clamped 10..100, default 50).
+     * When `job.batteryCondition` is blank (legacy schedules), falls back cleanly:
+     * `requireCharging == true` -> `CHARGING`, `minBattery <= 0` -> `NONE`, else `MINIMUM_PERCENT(minBattery)`.
+     */
+    fun evaluateBatteryBlock(
+        job: ScheduleJob,
+        isCharging: Boolean,
+        batteryPercent: Int
+    ): Pair<String, String>? {
+        val rawMode = job.batteryCondition.trim().lowercase(Locale.US)
+        val effectiveMode = when (rawMode) {
+            BATTERY_CONDITION_NONE -> BATTERY_CONDITION_NONE
+            BATTERY_CONDITION_CHARGING -> BATTERY_CONDITION_CHARGING
+            BATTERY_CONDITION_MIN_PERCENT, "min_percent", "percent" -> BATTERY_CONDITION_MIN_PERCENT
+            else -> when {
+                job.requireCharging -> BATTERY_CONDITION_CHARGING
+                job.minBattery <= 0 -> BATTERY_CONDITION_NONE
+                else -> BATTERY_CONDITION_MIN_PERCENT
+            }
+        }
+        return when (effectiveMode) {
+            BATTERY_CONDITION_NONE -> null
+            BATTERY_CONDITION_CHARGING -> {
+                if (!isCharging) BLOCK_NOT_CHARGING to "Waiting for charger" else null
+            }
+            else -> {
+                val threshold = if (rawMode.isNotEmpty() && job.minBattery <= 0) {
+                    50
+                } else {
+                    job.minBattery.coerceIn(10, 100)
+                }
+                if (batteryPercent < threshold) {
+                    BLOCK_LOW_BATTERY to "Battery $batteryPercent% below $threshold% minimum"
+                } else {
+                    null
+                }
+            }
+        }
     }
 
     fun parseIsoMillis(iso: String): Long {
@@ -70,7 +120,8 @@ object SchedulePlannerMath {
         val parts = job.atTime.split(":")
         val targetHour = parts.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 23) ?: 2
         val targetMin = parts.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 59) ?: 30
-        val stepDays = if (job.cron.equals("weekly", ignoreCase = true)) 7 else 1
+        val isSingleDayWeekly = job.cron.equals("weekly", ignoreCase = true) && job.days.distinct().size <= 1
+        val lastMs = parseIsoMillis(job.lastRun)
 
         for (offset in 0..14) {
             val probe = (cal.clone() as Calendar).apply {
@@ -80,17 +131,14 @@ object SchedulePlannerMath {
                 set(Calendar.SECOND, 0)
                 set(Calendar.MILLISECOND, 0)
             }
-            if (probe.timeInMillis <= nowMs + 30_000L) continue
+            if (probe.timeInMillis <= nowMs) continue
             val dow = probe.get(Calendar.DAY_OF_WEEK) - 1
             if (job.days.isEmpty() || dow in job.days) {
-                return if (stepDays == 7 && job.lastRun.isNotBlank()) {
-                    val lastMs = parseIsoMillis(job.lastRun)
-                    if (lastMs > 0L && probe.timeInMillis - lastMs < TimeUnit.DAYS.toMillis(6)) {
-                        continue
-                    } else probe.timeInMillis
-                } else {
-                    probe.timeInMillis
+                if (lastMs > 0L) {
+                    val minGap = if (isSingleDayWeekly) TimeUnit.DAYS.toMillis(6) else TimeUnit.HOURS.toMillis(20)
+                    if (probe.timeInMillis - lastMs < minGap) continue
                 }
+                return probe.timeInMillis
             }
         }
         return nowMs + TimeUnit.DAYS.toMillis(1)

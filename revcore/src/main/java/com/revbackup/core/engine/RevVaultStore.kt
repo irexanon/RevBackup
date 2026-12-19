@@ -935,6 +935,20 @@ class RevVaultStore(val env: EngineEnvironment) {
                 o.optJSONArray("days")?.let { a -> for (j in 0 until a.length()) days.add(a.optInt(j)) }
                 val specialCats = mutableListOf<String>()
                 o.optJSONArray("special_categories")?.let { a -> for (j in 0 until a.length()) specialCats.add(a.optString(j)) }
+                val quickActionIds = mutableListOf<Int>()
+                o.optJSONArray("quick_action_ids")?.let { a ->
+                    for (j in 0 until a.length()) {
+                        val idVal = a.optInt(j, 0)
+                        if (idVal > 0) quickActionIds.add(idVal)
+                    }
+                }
+                val allowedAppTypes = linkedSetOf<String>()
+                o.optJSONArray("allowed_app_types")?.let { a ->
+                    for (j in 0 until a.length()) {
+                        val t = a.optString(j).trim().lowercase(Locale.US)
+                        if (t.isNotEmpty()) allowedAppTypes.add(t)
+                    }
+                }
                 ScheduleJob(
                     id = o.optString("id"),
                     name = o.optString("name", o.optString("id")),
@@ -963,7 +977,10 @@ class RevVaultStore(val env: EngineEnvironment) {
                     consecutiveFailures = o.optInt("consecutive_failures", 0),
                     nextRunAtMs = o.optLong("next_run_at_ms", 0L),
                     sortOrder = o.optInt("sort_order", i),
-                    configId = o.optString("config_id", "")
+                    configId = o.optString("config_id", ""),
+                    batteryCondition = o.optString("battery_condition", ""),
+                    quickActionIds = quickActionIds,
+                    allowedAppTypes = allowedAppTypes
                 )
             }.sortedWith(compareBy<ScheduleJob> { it.sortOrder }.thenBy { it.name.lowercase(Locale.US) })
         }.getOrDefault(emptyList())
@@ -1029,6 +1046,9 @@ class RevVaultStore(val env: EngineEnvironment) {
                 put("next_run_at_ms", j.nextRunAtMs)
                 put("sort_order", if (j.sortOrder >= 0) j.sortOrder else idx)
                 put("config_id", j.configId)
+                put("battery_condition", j.batteryCondition)
+                put("quick_action_ids", JSONArray(j.quickActionIds))
+                put("allowed_app_types", JSONArray(j.allowedAppTypes.toList()))
             })
         }
         writeAtomicStateText(schedulesFile, arr.toString(2))

@@ -463,7 +463,10 @@ data class ScheduleJob(
     val consecutiveFailures: Int = 0,
     val nextRunAtMs: Long = 0L,
     val sortOrder: Int = 0,
-    val configId: String = ""
+    val configId: String = "",
+    val batteryCondition: String = "", // "" (legacy) | "none" | "charging" | "minimum_percent"
+    val quickActionIds: List<Int> = emptyList(), // 101..104, 201..203, 301, 302
+    val allowedAppTypes: Set<String> = emptySet() // union of "user", "system", "favorite"
 )
 
 data class AuditLogEntry(

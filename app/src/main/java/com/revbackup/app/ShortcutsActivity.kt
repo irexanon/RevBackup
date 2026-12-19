@@ -70,12 +70,39 @@ class ShortcutsActivity : ComponentActivity() {
                 )
             }
             KIND_QUICK_ACTION -> {
-                startActivity(
-                    Intent(this, MainActivity::class.java).apply {
-                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                        putExtra(EXTRA_SHORTCUT_ACTION, targetId)
+                val isExecutableQuickAction =
+                    com.revbackup.core.engine.RevQuickActionsEngine.resolveAppQuickActionId(targetId) != null ||
+                        targetId.trim().uppercase().startsWith("ID_")
+                if (isExecutableQuickAction) {
+                    Toast.makeText(applicationContext, "Starting $label…", Toast.LENGTH_SHORT).show()
+                    val appCtx = applicationContext
+                    val allowedRaw = intent?.getStringArrayExtra(EXTRA_ALLOWED_APP_TYPES)
+                        ?.toSet()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?: setOf("user")
+                    CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                        val prefsRepo = AppPreferencesRepository(appCtx)
+                        val engine = AppEngineEnvironmentFactory.getSharedEngine(appCtx, prefsRepo)
+                        engine.probeEnvironment(reattachOps = false)
+                        engine.schedules.runQuickAction(
+                            actionKeyOrId = targetId,
+                            allowedAppTypes = allowedRaw
+                        )
                     }
-                )
+                    startActivity(
+                        Intent(this, MainActivity::class.java).apply {
+                            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                            putExtra(EXTRA_OPEN_PROGRESS, true)
+                        }
+                    )
+                } else {
+                    startActivity(
+                        Intent(this, MainActivity::class.java).apply {
+                            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                            putExtra(EXTRA_SHORTCUT_ACTION, targetId)
+                        }
+                    )
+                }
             }
             else -> {
                 startActivity(
@@ -94,6 +121,7 @@ class ShortcutsActivity : ComponentActivity() {
         const val EXTRA_LABEL = "rev_shortcut_label"
         const val EXTRA_OPEN_PROGRESS = "rev_open_progress"
         const val EXTRA_SHORTCUT_ACTION = "rev_shortcut_action"
+        const val EXTRA_ALLOWED_APP_TYPES = "rev_shortcut_allowed_app_types"
 
         const val KIND_SCHEDULE = "schedule"
         const val KIND_APP_CONFIG = "app_config"

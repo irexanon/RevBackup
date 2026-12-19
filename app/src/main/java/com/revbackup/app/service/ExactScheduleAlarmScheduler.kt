@@ -53,6 +53,7 @@ object ExactScheduleAlarmScheduler {
         val engine = AppEngineEnvironmentFactory.getSharedEngine(context)
         val schedules = engine.schedules.loadSchedules().getOrNull().orEmpty()
         syncAll(context, schedules)
+        BootReceiverController.syncWithSchedules(context, schedules)
     }
 
     private fun buildPendingIntent(context: Context): PendingIntent {

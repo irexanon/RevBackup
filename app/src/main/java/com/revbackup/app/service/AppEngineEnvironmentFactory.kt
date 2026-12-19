@@ -36,8 +36,17 @@ object AppEngineEnvironmentFactory {
     ): RevEngine {
         sharedEngine?.let { return it }
         return synchronized(engineLock) {
-            sharedEngine ?: RevEngineFactory.create(create(context.applicationContext, prefsRepo)).also {
-                sharedEngine = it
+            sharedEngine ?: RevEngineFactory.create(create(context.applicationContext, prefsRepo)).also { engine ->
+                sharedEngine = engine
+                val appCtx = context.applicationContext
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                    if (engine.observeProgress().value.none { !it.done }) {
+                        runCatching { FgsTimeoutOverrideManager.revertIfActive(appCtx) }
+                    }
+                    val schedules = engine.schedules.loadSchedules().getOrNull().orEmpty()
+                    ExactScheduleAlarmScheduler.syncAll(appCtx, schedules)
+                    BootReceiverController.syncWithSchedules(appCtx, schedules)
+                }
             }
         }
     }
@@ -91,6 +100,11 @@ object AppEngineEnvironmentFactory {
 
             override fun onHandBackDefaultSmsRole(previousSmsPackage: String?) {
                 BackupForegroundService.postSmsRoleHandBackNotification(appCtx, previousSmsPackage)
+            }
+
+            override fun onSchedulesChanged(schedules: List<com.revbackup.core.model.ScheduleJob>) {
+                ExactScheduleAlarmScheduler.syncAll(appCtx, schedules)
+                BootReceiverController.syncWithSchedules(appCtx, schedules)
             }
         }
 
