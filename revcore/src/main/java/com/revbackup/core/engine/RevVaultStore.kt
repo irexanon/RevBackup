@@ -1044,15 +1044,22 @@ class RevVaultStore(val env: EngineEnvironment) {
             return Result.success(freeBytes)
         }
         if (freeBytes <= 0L) return Result.success(freeBytes)
+        val reserveBytes = minReserveBytes.coerceAtLeast(0L)
+        if (reserveBytes > 0L && freeBytes <= reserveBytes) {
+            return Result.failure(
+                IllegalStateException("ERR_LOW_SPACE: Very low storage space (${formatBytes(freeBytes)} free)")
+            )
+        }
         val reqClean = requiredBytes.coerceAtLeast(0L)
-        val overheadMargin = if (minReserveBytes > 0L) {
+        val overheadMargin = if (reserveBytes > 0L) {
             maxOf(16L * 1024L * 1024L, reqClean / 100L)
         } else 0L
-        val needed = reqClean + overheadMargin + minReserveBytes.coerceAtLeast(0L)
-        return if (freeBytes < needed) {
+        val needed = reqClean + overheadMargin
+        val availableAfterReserve = freeBytes - reserveBytes
+        return if (availableAfterReserve < needed) {
             Result.failure(
                 IllegalStateException(
-                    "ERR_LOW_SPACE: Need ${formatBytes(needed)} free space, only ${formatBytes(freeBytes)} available"
+                    "ERR_LOW_SPACE: Need ${formatBytes(needed + reserveBytes)} free space, only ${formatBytes(freeBytes)} available"
                 )
             )
         } else {
@@ -1066,13 +1073,21 @@ class RevVaultStore(val env: EngineEnvironment) {
         status: String,
         detail: String,
         code: String = "",
-        timingSpans: Map<String, Long> = emptyMap()
+        timingSpans: Map<String, Long> = emptyMap(),
+        stageTimings: List<StageTiming> = emptyList()
     ) =
         withContext(Dispatchers.IO) {
             runCatching {
-                val spanSuffix = if (timingSpans.isNotEmpty()) {
-                    " [" + timingSpans.entries.joinToString(", ") { "${it.key}=${it.value}ms" } + "]"
-                } else ""
+                val effectiveSpans = if (timingSpans.isNotEmpty()) {
+                    timingSpans
+                } else {
+                    stageTimings.associate { it.name to it.durationMs }
+                }
+                val spanSuffix = when {
+                    stageTimings.isNotEmpty() -> " [" + stageTimings.joinToString(", ") { it.formatCompact() } + "]"
+                    effectiveSpans.isNotEmpty() -> " [" + effectiveSpans.entries.joinToString(", ") { "${it.key}=${it.value}ms" } + "]"
+                    else -> ""
+                }
                 val fullDetail = detail + spanSuffix
                 val obj = JSONObject().apply {
                     put("ts", nowIso())
@@ -1081,8 +1096,13 @@ class RevVaultStore(val env: EngineEnvironment) {
                     put("status", status)
                     put("detail", fullDetail)
                     put("code", code)
-                    if (timingSpans.isNotEmpty()) {
-                        put("timing_spans", JSONObject(timingSpans))
+                    if (effectiveSpans.isNotEmpty()) {
+                        put("timing_spans", JSONObject(effectiveSpans))
+                    }
+                    if (stageTimings.isNotEmpty()) {
+                        val arr = org.json.JSONArray()
+                        stageTimings.forEach { arr.put(it.toJson()) }
+                        put("stage_timings", arr)
                     }
                 }
                 synchronized(stateLock) {

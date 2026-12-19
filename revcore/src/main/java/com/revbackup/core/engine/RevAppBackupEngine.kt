@@ -22,10 +22,15 @@ import com.revbackup.core.model.*
 import com.revbackup.core.privilege.PrivilegeProvider
 import com.revbackup.core.privilege.RootShell
 import com.revbackup.core.privilege.StandardPrivilegeProvider
+import com.revbackup.core.sba.RevNativeBridge
+import com.revbackup.core.sba.SbaLayoutManager
+import com.revbackup.core.sba.SbaLiveEngine
 import com.revbackup.core.security.RevSecurityGuards
 import com.revbackup.core.store.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -61,14 +66,21 @@ class RevAppBackupEngine(
     private fun resolvePassphrase(pkg: String): String = store.resolvePassphrase(pkg)
     private fun decryptFileAesGcm(input: File, out: File, pass: String) = store.decryptFileAesGcmPublic(input, out, pass)
     private fun sha256OfFile(f: File): String = store.sha256Public(f)
-    private suspend fun appendAudit(op: String, target: String, status: String, detail: String, code: String = "") =
-        store.appendAudit(op, target, status, detail, code)
+    private suspend fun appendAudit(
+        op: String,
+        target: String,
+        status: String,
+        detail: String,
+        code: String = "",
+        timingSpans: Map<String, Long> = emptyMap(),
+        stageTimings: List<StageTiming> = emptyList()
+    ) = store.appendAudit(op, target, status, detail, code, timingSpans, stageTimings)
 
     private fun checkTargetFreeSpace(
         targetDir: File,
         requiredBytes: Long,
         cfg: AppEngineConfig,
-        minReserveBytes: Long = 32L * 1024L * 1024L
+        minReserveBytes: Long = 50L * 1024L * 1024L
     ): Result<Long> {
         if (cfg.skipSpaceChecks || !cfg.spacePreflight) return Result.success(Long.MAX_VALUE)
         var probe: File? = targetDir
@@ -78,11 +90,21 @@ class RevAppBackupEngine(
         val validProbe = probe ?: return Result.success(Long.MAX_VALUE)
         val freeBytes = runCatching { StatFs(validProbe.absolutePath).availableBytes }.getOrDefault(0L)
         if (freeBytes <= 0L) return Result.success(freeBytes)
-        val needed = requiredBytes.coerceAtLeast(0L) + minReserveBytes
-        return if (freeBytes < needed) {
+        if (freeBytes <= minReserveBytes) {
+            return Result.failure(
+                IllegalStateException(
+                    "ERR_LOW_SPACE: Very low storage space (${formatBytes(freeBytes)} available)"
+                )
+            )
+        }
+        val reqClean = requiredBytes.coerceAtLeast(0L)
+        val overhead = maxOf(16L * 1024L * 1024L, reqClean / 100L)
+        val needed = reqClean + overhead
+        val avail = freeBytes - minReserveBytes
+        return if (avail < needed) {
             Result.failure(
                 IllegalStateException(
-                    "ERR_LOW_SPACE: Need ${formatBytes(needed)} free space, only ${formatBytes(freeBytes)} available"
+                    "ERR_LOW_SPACE: Need ${formatBytes(needed + minReserveBytes)} free space, only ${formatBytes(freeBytes)} available"
                 )
             )
         } else {
@@ -115,6 +137,7 @@ class RevAppBackupEngine(
     ): Result<BackupRecord> = withContext(Dispatchers.IO) {
         var allocatedDir: File? = null
         var commitFinished = false
+        val timer = StageTimer()
         try {
             val res = runCatching {
                 val skipReason = RevSecurityGuards.skipReasonForPackage(
@@ -124,6 +147,13 @@ class RevAppBackupEngine(
                 )
                 if (skipReason != null) {
                     error("ERR_SKIPPED_PACKAGE: $skipReason")
+                }
+                if (finalizeCommit && !skipExternalParts && !request.dryRun && request.mode == BackupMode.FULL) {
+                    if (RevNativeBridge.isAvailable) {
+                        return@withContext SbaLiveEngine.backupAppLocalSba(store, app, request, onProgress)
+                    } else {
+                        SbaLayoutManager.logNativeFallbackOnce { android.util.Log.w("RevBackup", it) }
+                    }
                 }
                 val unavailableParts = mutableListOf<UnifiedBackupPart>()
                 if (!skipExternalParts) {
@@ -267,69 +297,73 @@ class RevAppBackupEngine(
             allocatedDir = backupDir
 
             // Save app icon locally so uninstalled backups retain their icon cleanly (reuse cached icon.png for same versionCode)
-            runCatching {
-                val targetIcon = File(backupDir, "icon.png")
-                val vcSuffix = "_${app.versionCode}"
-                val reusableIcon = unified.scopeRoot(BackupKind.APP, app.packageName)
-                    .listFiles()
-                    ?.firstOrNull { sibling ->
-                        sibling.isDirectory &&
-                            sibling != backupDir &&
-                            sibling.name.endsWith(vcSuffix) &&
-                            File(sibling, "icon.png").let { it.isFile && it.length() > 64L }
-                    }
-                    ?.let { File(it, "icon.png") }
-                if (reusableIcon != null) {
-                    reusableIcon.copyTo(targetIcon, overwrite = true)
-                } else {
-                    val drawable = store.env.packageManager.getApplicationIcon(app.packageName)
-                    val bmp = if (drawable is BitmapDrawable && drawable.bitmap != null) {
-                        drawable.bitmap
-                    } else {
-                        Bitmap.createBitmap(
-                            drawable.intrinsicWidth.coerceIn(48, 128),
-                            drawable.intrinsicHeight.coerceIn(48, 128),
-                            Bitmap.Config.ARGB_8888
-                        ).also { b ->
-                            val c = Canvas(b)
-                            drawable.setBounds(0, 0, c.width, c.height)
-                            drawable.draw(c)
+            timer.measure("icon") {
+                runCatching {
+                    val targetIcon = File(backupDir, "icon.png")
+                    val vcSuffix = "_${app.versionCode}"
+                    val reusableIcon = unified.scopeRoot(BackupKind.APP, app.packageName)
+                        .listFiles()
+                        ?.firstOrNull { sibling ->
+                            sibling.isDirectory &&
+                                sibling != backupDir &&
+                                sibling.name.endsWith(vcSuffix) &&
+                                File(sibling, "icon.png").let { it.isFile && it.length() > 64L }
                         }
+                        ?.let { File(it, "icon.png") }
+                    if (reusableIcon != null) {
+                        reusableIcon.copyTo(targetIcon, overwrite = true)
+                    } else {
+                        val drawable = store.env.packageManager.getApplicationIcon(app.packageName)
+                        val bmp = if (drawable is BitmapDrawable && drawable.bitmap != null) {
+                            drawable.bitmap
+                        } else {
+                            Bitmap.createBitmap(
+                                drawable.intrinsicWidth.coerceIn(48, 128),
+                                drawable.intrinsicHeight.coerceIn(48, 128),
+                                Bitmap.Config.ARGB_8888
+                            ).also { b ->
+                                val c = Canvas(b)
+                                drawable.setBounds(0, 0, c.width, c.height)
+                                drawable.draw(c)
+                            }
+                        }
+                        FileOutputStream(targetIcon).use { bmp.compress(Bitmap.CompressFormat.PNG, 95, it) }
                     }
-                    FileOutputStream(targetIcon).use { bmp.compress(Bitmap.CompressFormat.PNG, 95, it) }
                 }
             }
 
             var requestedPermCount = 0
-            val (grantedPerms, deniedPerms) = runCatching {
-                val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    store.env.packageManager.getPackageInfo(
-                        app.packageName,
-                        PackageManager.PackageInfoFlags.of(PackageManager.GET_PERMISSIONS.toLong())
-                    )
-                } else {
-                    @Suppress("DEPRECATION")
-                    store.env.packageManager.getPackageInfo(app.packageName, PackageManager.GET_PERMISSIONS)
-                }
-                val names = pi.requestedPermissions.orEmpty()
-                requestedPermCount = names.size
-                val flags = pi.requestedPermissionsFlags ?: IntArray(0)
-                val granted = mutableListOf<String>()
-                val denied = mutableListOf<String>()
-                for (idx in names.indices) {
-                    val permName = names[idx]
-                    val isGranted = idx < flags.size && (flags[idx] and PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0
-                    if (isGranted) {
-                        granted.add(permName)
+            val (grantedPerms, deniedPerms) = timer.measure("perms_query") {
+                runCatching {
+                    val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        store.env.packageManager.getPackageInfo(
+                            app.packageName,
+                            PackageManager.PackageInfoFlags.of(PackageManager.GET_PERMISSIONS.toLong())
+                        )
                     } else {
-                        val pInfo = runCatching { store.env.packageManager.getPermissionInfo(permName, 0) }.getOrNull()
-                        val isRuntime = pInfo != null &&
-                            ((pInfo.protectionLevel and PermissionInfo.PROTECTION_MASK_BASE) == PermissionInfo.PROTECTION_DANGEROUS)
-                        if (isRuntime) denied.add(permName)
+                        @Suppress("DEPRECATION")
+                        store.env.packageManager.getPackageInfo(app.packageName, PackageManager.GET_PERMISSIONS)
                     }
-                }
-                granted to denied
-            }.getOrDefault(emptyList<String>() to emptyList<String>())
+                    val names = pi.requestedPermissions.orEmpty()
+                    requestedPermCount = names.size
+                    val flags = pi.requestedPermissionsFlags ?: IntArray(0)
+                    val granted = mutableListOf<String>()
+                    val denied = mutableListOf<String>()
+                    for (idx in names.indices) {
+                        val permName = names[idx]
+                        val isGranted = idx < flags.size && (flags[idx] and PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0
+                        if (isGranted) {
+                            granted.add(permName)
+                        } else {
+                            val pInfo = runCatching { store.env.packageManager.getPermissionInfo(permName, 0) }.getOrNull()
+                            val isRuntime = pInfo != null &&
+                                ((pInfo.protectionLevel and PermissionInfo.PROTECTION_MASK_BASE) == PermissionInfo.PROTECTION_DANGEROUS)
+                            if (isRuntime) denied.add(permName)
+                        }
+                    }
+                    granted to denied
+                }.getOrDefault(emptyList<String>() to emptyList<String>())
+            }
 
             val sharedLibs = app.sharedLibs.ifEmpty {
                 runCatching {
@@ -355,7 +389,7 @@ class RevAppBackupEngine(
                 val targetApkArchive = File(backupDir, if (shouldEncrypt) "apk.zip.rvb2" else "apk.zip")
                 finalApkArchive = targetApkArchive
                 // Write temp file in the SAME directory as targetApkArchive so atomicReplaceFile() is zero-copy.
-                val apkTmp = File(backupDir, ".rev_apk_${System.currentTimeMillis()}.tmp")
+                val apkTmp = File(backupDir, ".${targetApkArchive.name}.root-${System.nanoTime()}")
                 val apkStartMs = System.currentTimeMillis()
                 val apkDigest = MessageDigest.getInstance("SHA-256")
                 var apkOk = false
@@ -403,6 +437,8 @@ class RevAppBackupEngine(
                     if (!apkOk) apkTmp.delete()
                 }
                 apkSha = apkDigest.digest().joinToString("") { "%02x".format(it) }
+                val apkPackMs = System.currentTimeMillis() - apkStartMs
+                timer.record("apk_pack", apkPackMs, apkBytes)
                 partsList.add(
                     UnifiedBackupPart(
                         partId = "apk",
@@ -410,7 +446,7 @@ class RevAppBackupEngine(
                         sha256 = apkSha,
                         sizeBytes = targetApkArchive.length(),
                         status = PartStatus.SUCCESS,
-                        durationMs = System.currentTimeMillis() - apkStartMs
+                        durationMs = apkPackMs
                     )
                 )
                 totalArchiveSize += targetApkArchive.length()
@@ -443,23 +479,25 @@ class RevAppBackupEngine(
                     return@forEachIndexed
                 }
                 val finalPart = File(backupDir, if (shouldEncrypt) "${itemType.apiKey}.zip.rvb2" else "${itemType.apiKey}.zip")
-                val partTmp = File(backupDir, ".rev_part_${System.currentTimeMillis()}_${itemType.apiKey}.tmp")
+                val partTmp = File(backupDir, ".${finalPart.name}.root-${System.nanoTime()}")
                 val basePct = 60 + (idx * 8)
                 onProgress(basePct, "archiving", itemType.apiKey)
                 var partEntries = 0
                 var partOk = false
+                val partDigest = MessageDigest.getInstance("SHA-256")
                 runCatching {
                     try {
                         FileOutputStream(partTmp).use { rawFos ->
+                            val digestOut = DigestOutputStream(BufferedOutputStream(rawFos, 256 * 1024), partDigest)
                             val baseOut = if (shouldEncrypt) {
                                 RevVaultCrypto.openEncryptingStream(
-                                    rawOut = BufferedOutputStream(rawFos, 256 * 1024),
+                                    rawOut = digestOut,
                                     passphrase = effectivePass,
                                     role = RevVaultCrypto.ROLE_APP_ARCHIVE,
                                     useSessionSubkey = true
                                 )
                             } else {
-                                BufferedOutputStream(rawFos, 256 * 1024)
+                                digestOut
                             }
                             ZipOutputStream(baseOut).use { zos ->
                                 zos.setLevel(
@@ -492,6 +530,7 @@ class RevAppBackupEngine(
                                     partEntries++
                                 }
                             }
+                            digestOut.flush()
                         }
                         if (partEntries > 0) {
                             RevPosixFs.atomicReplaceFile(partTmp, finalPart, fsyncFile = false)
@@ -501,12 +540,15 @@ class RevAppBackupEngine(
                         if (!partOk) partTmp.delete()
                     }
                     if (partOk && finalPart.exists()) {
+                        val partPackMs = System.currentTimeMillis() - partStart
+                        val partSha = partDigest.digest().joinToString("") { "%02x".format(it) }
+                        timer.record("part_${itemType.apiKey}_pack", partPackMs, finalPart.length())
                         totalArchiveSize += finalPart.length()
                         partsList.add(
                             UnifiedBackupPart(
                                 partId = itemType.apiKey,
                                 archiveFile = finalPart.name,
-                                sha256 = sha256OfFile(finalPart),
+                                sha256 = partSha,
                                 sizeBytes = finalPart.length(),
                                 status = PartStatus.SUCCESS,
                                 durationMs = System.currentTimeMillis() - partStart,
@@ -546,13 +588,8 @@ class RevAppBackupEngine(
                 }
             }
 
-            onProgress(85, "verifying", "sha256")
-            if (request.verify && wantsApk && finalApkArchive != null) {
-                val recheck = sha256OfFile(finalApkArchive!!)
-                if (recheck != apkSha) {
-                    error("ERR_VERIFY: Checksum mismatch after write")
-                }
-            }
+            // Phase 2 (Swift parity): no post-write read-back SHA-256 verification;
+            // checksums were computed inline during write via DigestOutputStream.
 
             val nowMs = System.currentTimeMillis()
             val createdIso = UnifiedManifestCodec.formatMsToIso(nowMs)
@@ -564,6 +601,7 @@ class RevAppBackupEngine(
                 put("items", JSONArray(partsList.filter { it.status == PartStatus.SUCCESS }.map { it.partId }))
             }
 
+            val commitStartNs = System.nanoTime()
             val committed = unified.commitBackup(
                 dir = backupDir,
                 manifest = UnifiedManifest(
@@ -583,6 +621,7 @@ class RevAppBackupEngine(
                     userId = request.userId,
                     parts = partsList,
                     note = request.note,
+                    timingSpans = timer.toDurationMap(),
                     appMeta = UnifiedAppMeta(
                         packageName = app.packageName,
                         versionName = app.versionName,
@@ -603,6 +642,7 @@ class RevAppBackupEngine(
                 extraRawFields = extraRaw,
                 finalizeCommit = finalizeCommit
             )
+            timer.record("manifest_commit", (System.nanoTime() - commitStartNs) / 1_000_000L)
             commitFinished = true
 
             if (finalizeCommit) {
@@ -618,11 +658,13 @@ class RevAppBackupEngine(
                     target = app.packageName,
                     status = if (committed.runStatus == RunStatus.COMPLETED_WITH_ISSUES) "partial" else "ok",
                     detail = "Saved ${finalBackedTypes.joinToString("+")} (${formatBytes(committed.sizeBytes)}${if (shouldEncrypt) ", encrypted" else ""})",
-                    code = "ERR_NONE"
+                    code = "ERR_NONE",
+                    timingSpans = timer.toDurationMap(),
+                    stageTimings = timer.snapshot()
                 )
             }
 
-            committed.toBackupRecord()
+            committed.toBackupRecord().copy(timingSpans = timer.toDurationMap())
             }
             res.onFailure { if (it is CancellationException) throw it }
             res
@@ -712,10 +754,31 @@ class RevAppBackupEngine(
         preUnsealedManifestJson: JSONObject? = null,
         preMatchedPassphrase: String? = null,
         hasDependentParts: Boolean = false,
+        installMutex: Mutex? = null,
         onProgress: (Int, String, String) -> Unit
     ): Result<RevPrivilegedAppEngine.RestoreExecutionOutcome> = withContext(Dispatchers.IO) {
+        val timer = StageTimer()
         val res = runCatching {
             val dir = File(ref)
+            if (preUnsealedManifestJson == null && SbaLayoutManager.isSbaBackupDir(dir) && !SbaLayoutManager.isLegacyBackupDir(dir)) {
+                if (!RevNativeBridge.isAvailable) {
+                    SbaLayoutManager.logNativeFallbackOnce { android.util.Log.w("RevBackup", it) }
+                }
+                return@withContext SbaLiveEngine.restoreAppLocalSba(
+                    store = store,
+                    dir = dir,
+                    passphrase = passphrase,
+                    selectedItems = selectedItems,
+                    installer = installer,
+                    silentBackend = silentBackend,
+                    installerPackage = installerPackage,
+                    allowDowngrade = allowDowngrade,
+                    targetUserId = if (targetUserIdOverride >= 0) targetUserIdOverride else 0,
+                    installMutex = installMutex,
+                    onProgress = onProgress
+                )
+            }
+            val unsealStartNs = System.nanoTime()
             val rawManifest = if (preUnsealedManifestJson != null) {
                 preUnsealedManifestJson
             } else {
@@ -748,6 +811,7 @@ class RevAppBackupEngine(
                 usedFallbackPass = unsealRes.usedFallbackPassword
                 unifiedMf = UnifiedManifestCodec.fromJson(unsealRes.manifest, dir, BackupKind.APP)
             }
+            timer.record("unseal", (System.nanoTime() - unsealStartNs) / 1_000_000L)
 
             val encrypted = unifiedMf.encrypted
             if (encrypted && candidatePasswords.isEmpty()) {
@@ -806,11 +870,34 @@ class RevAppBackupEngine(
                         (ai.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
                     } ?: false
                     val backupVc = unifiedMf.appMeta?.versionCode ?: 0L
+                    val backupApkSize = rawManifest.optLong("apk_size_bytes", 0L)
+                    val installedApkSize = installedPi?.applicationInfo?.sourceDir
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { runCatching { File(it).length() }.getOrDefault(0L) } ?: 0L
+                    val isSameVersion = installedVc > 0L && backupVc > 0L && installedVc == backupVc &&
+                        (backupApkSize <= 0L || installedApkSize <= 0L || backupApkSize == installedApkSize)
                     val isDowngrade = installedVc > 0L && backupVc > 0L && backupVc < installedVc
 
+                    // Swift Backup parity: skip APK install when the exact same version (+ size when known) is already installed.
+                    if (isSameVersion && !inPlaceDowngrade) {
+                        val skipMsg = "Skipped APK installation: same version (v$installedVc) is already installed"
+                        val apkDt = System.currentTimeMillis() - apkStart
+                        timingSpans["apk"] = apkDt
+                        timer.record("apk_same_version_skip", apkDt)
+                        summaryParts.add(0, skipMsg)
+                        partOutcomes.add(
+                            PartOutcome(
+                                partId = "apk",
+                                label = "APK",
+                                status = PartOutcomeStatus.SKIPPED,
+                                durationMs = apkDt,
+                                errorCode = "ERR_SAME_VERSION",
+                                errorMessage = skipMsg
+                            )
+                        )
                     // Swift Backup parity: never downgrade system apps, and when restoring APK + Data onto a newer
                     // installed version with downgrade disabled, skip APK extraction/install and continue data restore.
-                    if (isDowngrade && isInstalledSystemApp) {
+                    } else if (isDowngrade && isInstalledSystemApp) {
                         val skipMsg = "Skipped APK installation: system apps must not be downgraded (installed v$installedVc > backup v$backupVc)"
                         val apkDt = System.currentTimeMillis() - apkStart
                         timingSpans["apk"] = apkDt
@@ -848,24 +935,103 @@ class RevAppBackupEngine(
                         val apkPart = unifiedMf.parts.firstOrNull { it.partId == "apk" }
                         val archiveName = apkPart?.archiveFile?.ifBlank { null }
                             ?: rawManifest.optString("archive_file", "apk.zip")
-                        val expectedSha = (apkPart?.sha256?.ifBlank { null }
-                            ?: rawManifest.optString("sha256", "")).trim()
                         val archiveFile = File(dir, archiveName)
                         if (!archiveFile.exists()) error("ERR_MISSING_ARCHIVE: $archiveName not found")
 
                         val apkSizeEst = (apkPart?.sizeBytes?.takeIf { it > 0L } ?: archiveFile.length()).coerceAtLeast(1L)
-                        checkTargetFreeSpace(stageDir, apkSizeEst, cfg).getOrThrow()
-                        checkTargetFreeSpace(Environment.getDataDirectory(), apkSizeEst, cfg).getOrThrow()
+                        timer.measure("space_check") {
+                            checkTargetFreeSpace(Environment.getDataDirectory(), apkSizeEst, cfg).getOrThrow()
+                        }
+
+                        val effectiveInstaller = when {
+                            installerPackage.isNotBlank() -> installerPackage
+                            cfg.forcePlayStoreInstaller -> "com.android.vending"
+                            else -> unifiedMf.appMeta?.installerPackage.orEmpty()
+                        }
+
+                        val isEncApk = encrypted || RevVaultCrypto.isEncryptedContainer(archiveFile)
+
+                        // Phase 2 fast path (Swift parity): for standard PackageInstaller sessions,
+                        // stream APKs straight from the archive into PackageInstaller.Session.openWrite
+                        // with zero temp APK files and zero separate whole-file SHA pass.
+                        if (silentBackend == null && !isDowngrade) {
+                            onProgress(45, "streaming-apk", "apk")
+                            val streamStartNs = System.nanoTime()
+                            val localInstallTimings = linkedMapOf<String, Long>()
+                            suspend fun runStreamInstall(): String {
+                                val rawBaseStream = BufferedInputStream(FileInputStream(archiveFile), 256 * 1024)
+                                return rawBaseStream.use { rawIn ->
+                                    val nonClosingRaw = NonClosingStream(rawIn)
+                                    val apkStream = try {
+                                        if (isEncApk) {
+                                            val dec = RevPasswordKeyring.openDecryptingStreamOverRawWithFallback(
+                                                fileForProbe = archiveFile,
+                                                rawStream = nonClosingRaw,
+                                                primaryPassphrase = workingPass,
+                                                oldPasswords = oldPasses
+                                            )
+                                            if (dec.matchedPassphrase.isNotBlank()) workingPass = dec.matchedPassphrase
+                                            dec.stream
+                                        } else {
+                                            nonClosingRaw
+                                        }
+                                    } catch (e: Throwable) {
+                                        if (RevPasswordKeyring.isWrongPasswordError(e)) {
+                                            error("ERR_WRONG_PASSWORD: Wrong password or corrupted archive")
+                                        }
+                                        throw e
+                                    }
+                                    try {
+                                        apkStream.use { decOrRaw ->
+                                            ZipInputStream(NonClosingStream(decOrRaw)).use { zis ->
+                                                installer.installApksFromZipStream(
+                                                    packageName = pkg,
+                                                    zipInputStream = zis,
+                                                    totalSizeHint = apkSizeEst,
+                                                    installerPackage = effectiveInstaller,
+                                                    onProgress = onProgress,
+                                                    expectedVersionCode = backupVc,
+                                                    timingsOut = localInstallTimings,
+                                                    afterStreamDrain = {
+                                                        val aeadDrain = ByteArray(64 * 1024)
+                                                        while (decOrRaw.read(aeadDrain) >= 0) {
+                                                            // authenticate final AEAD chunk before commit
+                                                        }
+                                                    }
+                                                ).getOrThrow()
+                                            }
+                                        }
+                                    } catch (e: Throwable) {
+                                        if (RevPasswordKeyring.isWrongPasswordError(e)) {
+                                            error("ERR_WRONG_PASSWORD: Wrong password or corrupted archive")
+                                        }
+                                        throw e
+                                    }
+                                }
+                            }
+                            val streamedMsg = if (installMutex != null) {
+                                installMutex.withLock { runStreamInstall() }
+                            } else {
+                                runStreamInstall()
+                            }
+                            val lb = localInstallTimings["bytes"] ?: apkSizeEst
+                            localInstallTimings.forEach { (k, v) ->
+                                if (k != "bytes") timer.record("apk_$k", v, if (k == "session_write") lb else 0L)
+                            }
+                            timer.record("apk_install", (System.nanoTime() - streamStartNs) / 1_000_000L, lb)
+                            return@runCatching streamedMsg to lb
+                        }
+
+                        timer.measure("space_check_stage") {
+                            checkTargetFreeSpace(stageDir, apkSizeEst, cfg).getOrThrow()
+                        }
 
                         onProgress(45, "extracting", "apk")
+                        val apkExtractStartNs = System.nanoTime()
                         val apkStage = File(stageDir, "apks").apply { mkdirs() }
                         val canonicalRoot = apkStage.canonicalPath + File.separator
                         val extractedApks = mutableListOf<File>()
-                        val isEncApk = encrypted || RevVaultCrypto.isEncryptedContainer(archiveFile)
-                        val shaDigest = if (expectedSha.isNotEmpty()) MessageDigest.getInstance("SHA-256") else null
-                        val rawBaseStream: InputStream = BufferedInputStream(FileInputStream(archiveFile), 256 * 1024).let { bis ->
-                            if (shaDigest != null) DigestInputStream(bis, shaDigest) else bis
-                        }
+                        val rawBaseStream: InputStream = BufferedInputStream(FileInputStream(archiveFile), 256 * 1024)
 
                         rawBaseStream.use { rawIn ->
                             val nonClosingRaw = NonClosingStream(rawIn)
@@ -924,7 +1090,7 @@ class RevAppBackupEngine(
                                             entry = zis.nextEntry
                                         }
                                     }
-                                    // Drain remaining ZIP central directory bytes through AEAD stream so final GCM tag is always verified
+                                    // Drain remaining ZIP central directory bytes through AEAD stream so final tag is always verified
                                     val aeadDrain = ByteArray(64 * 1024)
                                     while (decOrRaw.read(aeadDrain) >= 0) {
                                         // authenticate final chunk
@@ -936,18 +1102,9 @@ class RevAppBackupEngine(
                                 }
                                 throw e
                             }
-
-                            if (shaDigest != null) {
-                                val drainBuf = ByteArray(64 * 1024)
-                                while (rawIn.read(drainBuf) >= 0) {
-                                    // Drain remaining ZIP central directory / AEAD final tag bytes for full-file SHA-256
-                                }
-                                val actualSha = shaDigest.digest().joinToString("") { "%02x".format(it) }
-                                if (!actualSha.equals(expectedSha, ignoreCase = true)) {
-                                    error("ERR_VERIFY: APK archive SHA-256 mismatch")
-                                }
-                            }
                         }
+                        val extractedApkTotalBytes = extractedApks.sumOf { it.length() }
+                        timer.record("apk_extract", (System.nanoTime() - apkExtractStartNs) / 1_000_000L, extractedApkTotalBytes)
                         if (extractedApks.isEmpty()) {
                             error("ERR_NO_APK: No APK files extracted from $archiveName")
                         }
@@ -957,12 +1114,6 @@ class RevAppBackupEngine(
                                 if (n == "base.apk" || n == "base-master.apk" || n.startsWith("base_")) 0 else 1
                             }.thenBy { it.name }
                         )
-
-                        val effectiveInstaller = when {
-                            installerPackage.isNotBlank() -> installerPackage
-                            cfg.forcePlayStoreInstaller -> "com.android.vending"
-                            else -> unifiedMf.appMeta?.installerPackage.orEmpty()
-                        }
 
                         suspend fun isInstalledAtVersion(expectedVc: Long): Boolean {
                             return if (effectiveUserId == 0) {
@@ -1125,7 +1276,9 @@ class RevAppBackupEngine(
                             }
                         }
 
-                        val installMsg = when {
+                        val apkInstallStartNs = System.nanoTime()
+                        val localInstallTimings = linkedMapOf<String, Long>()
+                        suspend fun executeInstall(): String = when {
                             downgradeInstallMsg != null -> downgradeInstallMsg
                             silentBackend != null -> {
                                 onProgress(75, "installing", pkg)
@@ -1137,6 +1290,7 @@ class RevAppBackupEngine(
                                     installerPackage = effectiveInstaller,
                                     userId = effectiveUserId
                                 )
+                                timer.mergeFromJson("apk", dRes.optJSONObject("timings"))
                                 val verifiedSilent = dRes.optBoolean("ok", false) && isInstalledAtVersion(backupVc)
                                 if (verifiedSilent) {
                                     "Installed $pkg silently via RevCore"
@@ -1149,7 +1303,9 @@ class RevAppBackupEngine(
                                         packageName = pkg,
                                         apkFiles = extractedApks,
                                         onProgress = onProgress,
-                                        expectedVersionCode = backupVc
+                                        expectedVersionCode = backupVc,
+                                        timingsOut = localInstallTimings,
+                                        installerPackage = effectiveInstaller
                                     ).getOrElse { fbErr ->
                                         error("ERR_INSTALL: ${fbErr.message} (silent install failed: $silentErr)")
                                     }
@@ -1161,11 +1317,25 @@ class RevAppBackupEngine(
                                     packageName = pkg,
                                     apkFiles = extractedApks,
                                     onProgress = onProgress,
-                                    expectedVersionCode = backupVc
+                                    expectedVersionCode = backupVc,
+                                    timingsOut = localInstallTimings,
+                                    installerPackage = effectiveInstaller
                                 ).getOrThrow()
                             }
                         }
-                        installMsg to extractedApks.sumOf { it.length() }
+                        val installMsg = if (installMutex != null) {
+                            installMutex.withLock { executeInstall() }
+                        } else {
+                            executeInstall()
+                        }
+                        if (localInstallTimings.isNotEmpty()) {
+                            val lb = localInstallTimings["bytes"] ?: 0L
+                            localInstallTimings.forEach { (k, v) ->
+                                if (k != "bytes") timer.record("apk_$k", v, if (k == "session_write") lb else 0L)
+                            }
+                        }
+                        timer.record("apk_install", (System.nanoTime() - apkInstallStartNs) / 1_000_000L, extractedApkTotalBytes)
+                        installMsg to extractedApkTotalBytes
                     }
                     val apkDt = System.currentTimeMillis() - apkStart
                     timingSpans["apk"] = apkDt
@@ -1309,7 +1479,6 @@ class RevAppBackupEngine(
 
                         val baseArcName = part.archiveFile.lowercase().removeSuffix(".rvb2").removeSuffix(".enc")
                         val isTarArchive = baseArcName.contains(".tar")
-                        val expectedPartSha = part.sha256.trim()
                         var restoredFiles = 0
                         if (isTarArchive) {
                             val isEncTar = encrypted || RevVaultCrypto.isEncryptedContainer(arcFile)
@@ -1326,7 +1495,7 @@ class RevAppBackupEngine(
                                     ),
                                     passphrase = pass,
                                     cleanRestore = false,
-                                    expectedSha256 = expectedPartSha
+                                    expectedSha256 = ""
                                 )
                                 if (s.entriesProcessed == 0) {
                                     s = RevArchiveEngine.unpackArchiveToTargets(
@@ -1341,7 +1510,7 @@ class RevAppBackupEngine(
                                         ),
                                         passphrase = pass,
                                         cleanRestore = false,
-                                        expectedSha256 = expectedPartSha
+                                        expectedSha256 = ""
                                     )
                                 }
                                 return s
@@ -1364,16 +1533,11 @@ class RevAppBackupEngine(
                             }
                             restoredFiles = stats.entriesProcessed
                         } else {
-                            val zipStage = File(stageDir, "part_$type").apply {
-                                deleteRecursively()
-                                mkdirs()
-                            }
-                            val canonicalStage = zipStage.canonicalPath + File.separator
+                            // Phase 2 (Swift parity): direct merge-extract into targetDir using
+                            // sibling temp file .<name>.root-<nanoTime> + atomic rename per file.
+                            val canonicalTarget = targetDir.canonicalPath + File.separator
                             val isEncZip = encrypted || RevVaultCrypto.isEncryptedContainer(arcFile)
-                            val shaDigest = if (expectedPartSha.isNotEmpty()) MessageDigest.getInstance("SHA-256") else null
-                            val rawBaseStream: InputStream = BufferedInputStream(FileInputStream(arcFile), 256 * 1024).let { bis ->
-                                if (shaDigest != null) DigestInputStream(bis, shaDigest) else bis
-                            }
+                            val rawBaseStream: InputStream = BufferedInputStream(FileInputStream(arcFile), 256 * 1024)
                             rawBaseStream.use { rawIn ->
                                 val nonClosingRaw = NonClosingStream(rawIn)
                                 val partStream = try {
@@ -1405,27 +1569,35 @@ class RevAppBackupEngine(
                                                 if (entry.name.contains("..") || entry.name.startsWith("/")) {
                                                     error("ERR_UNSAFE_ARCHIVE: Unsafe entry '${entry.name}' in $type")
                                                 }
-                                                val out = File(zipStage, entry.name)
-                                                if (!out.canonicalPath.startsWith(canonicalStage)) {
+                                                val out = File(targetDir, entry.name)
+                                                if (!out.canonicalPath.startsWith(canonicalTarget)) {
                                                     error("ERR_UNSAFE_ARCHIVE: Entry escapes target root in $type")
                                                 }
                                                 if (entry.isDirectory) {
                                                     out.mkdirs()
                                                 } else {
                                                     out.parentFile?.mkdirs()
-                                                    BufferedOutputStream(FileOutputStream(out), 256 * 1024).use { fos ->
-                                                        while (true) {
-                                                            val n = zis.read(copyBuf)
-                                                            if (n <= 0) break
-                                                            totalExtracted += n
-                                                            if (totalExtracted > MAX_ZIP_EXTRACT_BYTES) {
-                                                                error("ERR_UNSAFE_ARCHIVE: Zip extraction exceeded safety limit in $type")
+                                                    val tmpOut = File(out.parentFile ?: targetDir, ".${out.name}.root-${System.nanoTime()}")
+                                                    var wroteOk = false
+                                                    try {
+                                                        BufferedOutputStream(FileOutputStream(tmpOut), 256 * 1024).use { fos ->
+                                                            while (true) {
+                                                                val n = zis.read(copyBuf)
+                                                                if (n <= 0) break
+                                                                totalExtracted += n
+                                                                if (totalExtracted > MAX_ZIP_EXTRACT_BYTES) {
+                                                                    error("ERR_UNSAFE_ARCHIVE: Zip extraction exceeded safety limit in $type")
+                                                                }
+                                                                fos.write(copyBuf, 0, n)
                                                             }
-                                                            fos.write(copyBuf, 0, n)
                                                         }
+                                                        if (entry.time > 0L) runCatching { tmpOut.setLastModified(entry.time) }
+                                                        RevPosixFs.atomicReplaceFile(tmpOut, out, fsyncFile = false)
+                                                        wroteOk = true
+                                                        restoredFiles++
+                                                    } finally {
+                                                        if (!wroteOk) tmpOut.delete()
                                                     }
-                                                    if (entry.time > 0L) runCatching { out.setLastModified(entry.time) }
-                                                    restoredFiles++
                                                 }
                                                 zis.closeEntry()
                                                 entry = zis.nextEntry
@@ -1442,19 +1614,7 @@ class RevAppBackupEngine(
                                     }
                                     throw e
                                 }
-                                if (shaDigest != null) {
-                                    val drainBuf = ByteArray(64 * 1024)
-                                    while (rawIn.read(drainBuf) >= 0) {
-                                        // Drain remaining trailer bytes for full-file SHA-256 verification
-                                    }
-                                    val actualSha = shaDigest.digest().joinToString("") { "%02x".format(it) }
-                                    if (!actualSha.equals(expectedPartSha, ignoreCase = true)) {
-                                        error("ERR_VERIFY: Checksum mismatch for $type")
-                                    }
-                                }
                             }
-                            zipStage.copyRecursively(targetDir, overwrite = true)
-                            runCatching { zipStage.deleteRecursively() }
                         }
                         if (restoredFiles == 0 && arcFile.length() > 0L) {
                             error("ERR_EMPTY_EXTRACT: Archive ${part.archiveFile} extracted 0 entries")
@@ -1463,6 +1623,7 @@ class RevAppBackupEngine(
                     }
                     val dt = System.currentTimeMillis() - partStart
                     timingSpans[type] = dt
+                    timer.record("part_${type}_unpack", dt, part.sizeBytes)
                     partAttempt.onSuccess { restoredFiles ->
                         summaryParts.add("$restoredFiles $type file(s)")
                         partOutcomes.add(
@@ -1509,6 +1670,10 @@ class RevAppBackupEngine(
                     else -> "Verified backup contents."
                 }
                 onProgress(100, if (runStatus == OperationRunStatus.FAILED) "failed" else "restored", pkg)
+                val mergedSpans = linkedMapOf<String, Long>().apply {
+                    putAll(timingSpans)
+                    putAll(timer.toDurationMap())
+                }
                 appendAudit(
                     op = "restore",
                     target = pkg,
@@ -1518,13 +1683,15 @@ class RevAppBackupEngine(
                         else -> "error"
                     },
                     detail = finalMsg,
-                    code = if (runStatus == OperationRunStatus.SUCCESS) "ERR_NONE" else "ERR_RESTORE"
+                    code = if (runStatus == OperationRunStatus.SUCCESS) "ERR_NONE" else "ERR_RESTORE",
+                    timingSpans = mergedSpans,
+                    stageTimings = timer.snapshot()
                 )
                 RevPrivilegedAppEngine.RestoreExecutionOutcome(
                     summary = finalMsg,
                     partResults = partOutcomes,
                     runStatus = runStatus,
-                    timingSpans = timingSpans
+                    timingSpans = mergedSpans
                 )
             } finally {
                 stageDir.deleteRecursively()

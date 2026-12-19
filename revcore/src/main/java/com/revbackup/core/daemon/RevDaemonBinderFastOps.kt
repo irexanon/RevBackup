@@ -206,23 +206,27 @@ internal object RevDaemonBinderFastOps {
         installerPackage: String,
         userId: Int,
         allowDowngrade: Boolean,
-        grantRuntimePermissions: Boolean
+        grantRuntimePermissions: Boolean,
+        timingsOut: MutableMap<String, Long>? = null
     ): Pair<Boolean, String>? {
         if (apkFiles.isEmpty()) return false to "No APK files supplied"
         val installerSvc = getPackageInstallerService() ?: return null
         val totalSize = apkFiles.sumOf { it.length() }
+        val createStartNs = System.nanoTime()
 
         // Build SessionParams with exact same flags as Swift Backup / pm install-create
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setSize(totalSize)
             setAppPackageName(packageName)
-            if (installerPackage == "com.android.vending") {
-                if (Build.VERSION.SDK_INT >= 31) {
-                    runCatching { setInstallReason(4) } // PackageManager.INSTALL_REASON_USER
-                }
-                if (Build.VERSION.SDK_INT >= 33) {
-                    runCatching { setPackageSource(2) } // PackageInstaller.PACKAGE_SOURCE_STORE
-                }
+            if (Build.VERSION.SDK_INT >= 31) {
+                runCatching { setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED) }
+                runCatching { setInstallReason(4) } // PackageManager.INSTALL_REASON_USER
+            }
+            if (Build.VERSION.SDK_INT >= 33) {
+                runCatching { setPackageSource(2) } // PackageInstaller.PACKAGE_SOURCE_STORE
+            }
+            if (Build.VERSION.SDK_INT >= 34 && installerPackage.isNotBlank() && RevSecurityGuards.isValidPackageName(installerPackage)) {
+                runCatching { setInstallerPackageName(installerPackage) }
             }
         }
         // Apply hidden installFlags (INSTALL_REPLACE_EXISTING | INSTALL_ALLOW_TEST | optional downgrade/grant/low-sdk)
@@ -319,6 +323,9 @@ internal object RevDaemonBinderFastOps {
             return null
         }
 
+        timingsOut?.put("session_create", (System.nanoTime() - createStartNs) / 1_000_000L)
+        val writeStartNs = System.nanoTime()
+        var writtenBytes = 0L
         val copyBuf = ByteArray(256 * 1024)
         for ((idx, apk) in apkFiles.withIndex()) {
             val writeOk = runCatching {
@@ -330,6 +337,7 @@ internal object RevDaemonBinderFastOps {
                             val n = inp.read(copyBuf)
                             if (n <= 0) break
                             out.write(copyBuf, 0, n)
+                            writtenBytes += n
                         }
                     }
                     out.flush()
@@ -342,6 +350,8 @@ internal object RevDaemonBinderFastOps {
                 return null
             }
         }
+        timingsOut?.put("session_write", (System.nanoTime() - writeStartNs) / 1_000_000L)
+        timingsOut?.put("bytes", writtenBytes)
 
         // Build synchronous IntentSender backed by an in-process IIntentSender Binder
         val latch = CountDownLatch(1)
@@ -385,6 +395,7 @@ internal object RevDaemonBinderFastOps {
             return null
         }
 
+        val commitStartNs = System.nanoTime()
         val committed = runCatching {
             val m2 = session.javaClass.methods.firstOrNull {
                 it.name == "commit" &&
@@ -406,6 +417,7 @@ internal object RevDaemonBinderFastOps {
         }
 
         val received = runCatching { latch.await(180, TimeUnit.SECONDS) }.getOrDefault(false)
+        timingsOut?.put("session_commit", (System.nanoTime() - commitStartNs) / 1_000_000L)
         if (!received) {
             abandonQuietly()
             return false to "PackageInstaller commit timed out after 180s"

@@ -500,7 +500,7 @@ object RevPosixFs {
         if (!moved) {
             if (!tmpFile.renameTo(targetFile)) {
                 // Cross-filesystem fallback: stage a sibling on the destination filesystem and atomic-rename
-                val sibling = File(targetFile.parentFile, ".${targetFile.name}.swap.${System.nanoTime()}.tmp")
+                val sibling = File(targetFile.parentFile, ".${targetFile.name}.root-${System.nanoTime()}")
                 try {
                     tmpFile.copyTo(sibling, overwrite = true)
                     runCatching { RandomAccessFile(sibling, "rw").use { it.fd.sync() } }

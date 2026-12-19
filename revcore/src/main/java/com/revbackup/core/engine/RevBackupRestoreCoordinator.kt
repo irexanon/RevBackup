@@ -525,7 +525,9 @@ internal class RevBackupRestoreCoordinator(
 
             tracker.lastFailedBatchApps.value = failedApps
             val totalElapsedMs = System.currentTimeMillis() - startMs
+            val totalBatchBytes = bytesDoneAtomic.get()
             val batchTiming = mapOf("batch_total" to totalElapsedMs)
+            val batchStageTimings = listOf(StageTiming("batch_total", totalElapsedMs, totalBatchBytes))
             val failCount = fails.values.sum()
             val runStatus = when {
                 failCount == 0 && issueApps == 0 && okCount > 0 -> OperationRunStatus.SUCCESS
@@ -559,7 +561,8 @@ internal class RevBackupRestoreCoordinator(
                 status = runStatus.name,
                 detail = summary,
                 code = if (runStatus == OperationRunStatus.SUCCESS) "ERR_NONE" else "ERR_BATCH_PARTIAL",
-                timingSpans = batchTiming
+                timingSpans = batchTiming,
+                stageTimings = batchStageTimings
             )
             tracker.upsertOp(
                 OperationProgress(
@@ -652,7 +655,8 @@ internal class RevBackupRestoreCoordinator(
                         OperationRunStatus.COMPLETED_WITH_ISSUES -> "ERR_PARTIAL"
                         else -> "ERR_RESTORE"
                     },
-                    timingSpans = outcome.timingSpans
+                    timingSpans = outcome.timingSpans,
+                    stageTimings = outcome.stageTimings
                 )
                 tracker.upsertOp(
                     OperationProgress(
@@ -722,8 +726,11 @@ internal class RevBackupRestoreCoordinator(
             var lastErr = ""
             val startMs = System.currentTimeMillis()
             val stateMutex = Mutex()
+            val installMutex = Mutex()
             val completedCount = AtomicInteger(0)
-            val restoreConcurrency = if (backend != null && backups.size > 1) 2 else 1
+            // Phase 2 (Swift parity): overlap extraction/prep of app N+1 with APK install of app N
+            // while serializing PackageInstaller/pm commits via installMutex.
+            val restoreConcurrency = if (backups.size > 1) 2 else 1
             val workerSem = Semaphore(restoreConcurrency)
             try {
                 coroutineScope {
@@ -773,6 +780,7 @@ internal class RevBackupRestoreCoordinator(
                                         includeMagiskDenyList = includeMagiskDenyList || cfgForBatch.includeMagiskDenyList,
                                         allowInteractiveFallback = false,
                                         targetUserIdOverride = batchTargetUserId,
+                                        installMutex = installMutex,
                                         onProgress = progressCb
                                     )
                                 } else {
@@ -789,6 +797,7 @@ internal class RevBackupRestoreCoordinator(
                                         allowInteractiveFallback = false,
                                         privilegeProvider = privilege,
                                         targetUserIdOverride = batchTargetUserId,
+                                        installMutex = installMutex,
                                         onProgress = progressCb
                                     )
                                 }
@@ -876,7 +885,9 @@ internal class RevBackupRestoreCoordinator(
                 }
             }
             val totalElapsedMs = System.currentTimeMillis() - startMs
+            val totalRestoreBytes = partOutcomes.filter { it.status == PartOutcomeStatus.SUCCESS }.sumOf { it.bytesProcessed }
             val batchTiming = mapOf("batch_total" to totalElapsedMs)
+            val batchStageTimings = listOf(StageTiming("batch_total", totalElapsedMs, totalRestoreBytes))
             val failCount = fails.values.sum()
             val runStatus = when {
                 failCount == 0 && issueApps == 0 && okCount > 0 -> OperationRunStatus.SUCCESS
@@ -904,7 +915,8 @@ internal class RevBackupRestoreCoordinator(
                 status = runStatus.name,
                 detail = summary,
                 code = if (runStatus == OperationRunStatus.SUCCESS) "ERR_NONE" else "ERR_BATCH_PARTIAL",
-                timingSpans = batchTiming
+                timingSpans = batchTiming,
+                stageTimings = batchStageTimings
             )
             tracker.upsertOp(
                 OperationProgress(

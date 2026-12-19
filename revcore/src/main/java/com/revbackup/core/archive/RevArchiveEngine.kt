@@ -197,8 +197,7 @@ object RevArchiveEngine {
         outArchiveFile.parentFile?.mkdirs()
         val encrypted = passphrase.isNotBlank()
         val tmpParent = tempDir?.takeIf { it.exists() || it.mkdirs() } ?: outArchiveFile.parentFile!!
-        val tmpSuffix = if (encrypted) ".rvb.tmp" else ".zst.tmp"
-        val tmpOutFile = File(tmpParent, ".${outArchiveFile.name}.${UUID.randomUUID().toString().take(8)}$tmpSuffix")
+        val tmpOutFile = File(tmpParent, ".${outArchiveFile.name}.root-${System.nanoTime()}")
 
         val warnings = mutableListOf<String>()
         var entries = 0
@@ -1161,7 +1160,7 @@ object RevArchiveEngine {
         cleanRestore: Boolean = false,
         skipExisting: Boolean = false,
         stagingParentDir: File? = null,
-        preCommitVerify: () -> Unit = {},
+        preCommitVerify: (() -> Unit)? = null,
         isCancelled: () -> Boolean = { false },
         onWarning: (String) -> Unit = {},
         onProgress: (percent: Int, currentItem: String, bytesDone: Long, totalBytes: Long) -> Unit = { _, _, _, _ -> }
@@ -1214,28 +1213,35 @@ object RevArchiveEngine {
             return uid to gid
         }
 
+        // Swift Backup parity: merge-extract writes directly into targetDir via atomic per-file temp+rename
+        // (no staging dir, no wipe; existing files remain untouched on error). Keep staging only for cleanRestore
+        // or when a caller explicitly requests preCommitVerify (e.g. standalone whole-file SHA verification).
+        val directMergeMode = !cleanRestore && preCommitVerify == null
+
         try {
-            // Stage INSIDE target.targetDir whenever writable so every extracted file/dir automatically
-            // inherits the kernel's live SELinux context (`app_data_file:s0:cXX,cYY`) on the same FS
-            // (eliminates `restorecon -RF` walk and enables O(top-level) clean swap — Swift Backup parity).
             for (target in targets) {
                 target.targetDir.mkdirs()
                 val directMedia = RevPosixFs.isDirectMediaBackingPath(target.targetDir)
                 isDirectMediaByTarget[target] = directMedia
                 directMediaGidByTarget[target] = if (target.targetGid in setOf(1023, 1078, 1079)) target.targetGid else 1023
-                val insideWritable = target.targetDir.exists() && target.targetDir.isDirectory && target.targetDir.canWrite()
-                val parent = if (insideWritable) {
-                    target.targetDir
+                if (directMergeMode) {
+                    stageDirs[target] = target.targetDir
+                    stageInsideTarget[target] = true
                 } else {
-                    target.targetDir.parentFile?.takeIf { it.exists() && it.canWrite() }
-                        ?: stagingParentDir?.takeIf { it.exists() || it.mkdirs() }
-                        ?: target.targetDir.parentFile
-                        ?: target.targetDir
+                    val insideWritable = target.targetDir.exists() && target.targetDir.isDirectory && target.targetDir.canWrite()
+                    val parent = if (insideWritable) {
+                        target.targetDir
+                    } else {
+                        target.targetDir.parentFile?.takeIf { it.exists() && it.canWrite() }
+                            ?: stagingParentDir?.takeIf { it.exists() || it.mkdirs() }
+                            ?: target.targetDir.parentFile
+                            ?: target.targetDir
+                    }
+                    val stage = File(parent, ".rev_stage_${UUID.randomUUID().toString().take(8)}")
+                    stage.mkdirs()
+                    stageDirs[target] = stage
+                    stageInsideTarget[target] = (parent == target.targetDir)
                 }
-                val stage = File(parent, ".rev_stage_${UUID.randomUUID().toString().take(8)}")
-                stage.mkdirs()
-                stageDirs[target] = stage
-                stageInsideTarget[target] = (parent == target.targetDir)
                 hasSymlinkInStage[target] = false
                 createdStageDirs[target] = HashSet()
                 entryMetaByTarget[target] = LinkedHashMap()
@@ -1434,7 +1440,72 @@ object RevArchiveEngine {
                                 } else {
                                     hdr.mode
                                 }
-                                if (sparseSpec != null) {
+                                if (directMergeMode) {
+                                    // Direct merge-extract: write to sibling temp .<name>.root-<nanoTime> and atomic-rename
+                                    val writeFile = File(outFile.parentFile ?: target.targetDir, ".${outFile.name}.root-${System.nanoTime()}")
+                                    var replaceOk = false
+                                    try {
+                                        if (sparseSpec != null) {
+                                            var remainingPayload = entrySize
+                                            val extents = if (sparseSpec.formatMajor == 1 && sparseSpec.formatMinor == 0 && sparseSpec.extents.isEmpty()) {
+                                                val (parsedExtents, headerConsumed) = RevTarWire.readPax10SparseHeader(tarStream)
+                                                remainingPayload = (entrySize - headerConsumed).coerceAtLeast(0L)
+                                                parsedExtents
+                                            } else {
+                                                sparseSpec.extents
+                                            }
+                                            RandomAccessFile(writeFile, "rw").use { raf ->
+                                                raf.setLength(sparseSpec.realSize.coerceAtLeast(0L))
+                                                for (ext in extents) {
+                                                    if (isCancelled()) throw InterruptedException("ERR_CANCELLED: Restore cancelled")
+                                                    raf.seek(ext.offset)
+                                                    var left = minOf(ext.length, remainingPayload)
+                                                    while (left > 0L) {
+                                                        if (isCancelled()) throw InterruptedException("ERR_CANCELLED: Restore cancelled")
+                                                        val want = minOf(ioBuf.size.toLong(), left).toInt()
+                                                        val read = tarStream.read(ioBuf, 0, want)
+                                                        if (read <= 0) {
+                                                            throw EOFException("ERR_TRUNCATED_ARCHIVE: Unexpected EOF while reading sparse '$rawName' ($left bytes remaining)")
+                                                        }
+                                                        raf.write(ioBuf, 0, read)
+                                                        left -= read
+                                                        remainingPayload -= read
+                                                        bytesDone += read
+                                                    }
+                                                }
+                                                RevPosixFs.applyOwnershipAndModeFd(raf.fd, writeFile, uid, gid, fileMode)
+                                            }
+                                            if (remainingPayload > 0L) {
+                                                RevTarWire.skipFully(tarStream, remainingPayload, ioBuf)
+                                            }
+                                            skipTarPadding(tarStream, entrySize, ioBuf)
+                                        } else {
+                                            FileOutputStream(writeFile).use { fos ->
+                                                var left = entrySize
+                                                while (left > 0L) {
+                                                    if (isCancelled()) throw InterruptedException("ERR_CANCELLED: Restore cancelled")
+                                                    val want = minOf(ioBuf.size.toLong(), left).toInt()
+                                                    val read = tarStream.read(ioBuf, 0, want)
+                                                    if (read <= 0) {
+                                                        throw EOFException("ERR_TRUNCATED_ARCHIVE: Unexpected EOF while reading '$rawName' ($left bytes remaining)")
+                                                    }
+                                                    fos.write(ioBuf, 0, read)
+                                                    left -= read
+                                                    bytesDone += read
+                                                }
+                                                RevPosixFs.applyOwnershipAndModeFd(fos.fd, writeFile, uid, gid, fileMode)
+                                            }
+                                            skipTarPadding(tarStream, entrySize, ioBuf)
+                                        }
+                                        if (hdr.mtime > 0L) {
+                                            runCatching { writeFile.setLastModified(hdr.mtime * 1000L) }
+                                        }
+                                        RevPosixFs.atomicReplaceFile(writeFile, outFile, fsyncFile = false)
+                                        replaceOk = true
+                                    } finally {
+                                        if (!replaceOk) runCatching { writeFile.delete() }
+                                    }
+                                } else if (sparseSpec != null) {
                                     var remainingPayload = entrySize
                                     val extents = if (sparseSpec.formatMajor == 1 && sparseSpec.formatMinor == 0 && sparseSpec.extents.isEmpty()) {
                                         val (parsedExtents, headerConsumed) = RevTarWire.readPax10SparseHeader(tarStream)
@@ -1487,7 +1558,7 @@ object RevArchiveEngine {
                                     }
                                     skipTarPadding(tarStream, entrySize, ioBuf)
                                 }
-                                if (hdr.mtime > 0L) {
+                                if (!directMergeMode && hdr.mtime > 0L) {
                                     runCatching { outFile.setLastModified(hdr.mtime * 1000L) }
                                 }
                                 targetMeta[relPath] = StagedEntryMeta(
@@ -1527,32 +1598,49 @@ object RevArchiveEngine {
             }
 
             // Verify inline SHA-256 (when requested) BEFORE touching targetDir
-            preCommitVerify()
+            preCommitVerify?.invoke()
 
-            // Archive is fully authenticated and extracted to same-FS staging dirs (with fchown/fchmod already applied).
-            // Now commit each staged tree into targetDir (O(top-level) swap on cleanRestore).
-            for ((target, stageDir) in stageDirs) {
-                if (isCancelled()) throw InterruptedException("ERR_CANCELLED: Restore cancelled")
-                val metaMap = entryMetaByTarget[target].orEmpty()
-                if (cleanRestore && !skipExisting) {
-                    replaceTargetFromStagedTree(
-                        stageDir = stageDir,
-                        targetDir = target.targetDir,
-                        target = target,
-                        metaByRelPath = metaMap,
-                        ioBuf = ioBuf,
-                        onWarning = ::warn
-                    )
-                } else {
-                    mergeStagedTree(
-                        stageDir = stageDir,
-                        targetDir = target.targetDir,
-                        target = target,
-                        metaByRelPath = metaMap,
-                        ioBuf = ioBuf,
-                        skipExisting = skipExisting,
-                        onWarning = ::warn
-                    )
+            // In directMergeMode, every file was already extracted straight into targetDir with atomic rename
+            // and inline fchown/fchmod. Only staged modes need the post-extract swap/merge pass.
+            if (directMergeMode) {
+                for (target in targets) {
+                    val metaMap = entryMetaByTarget[target].orEmpty()
+                    for ((relPath, meta) in metaMap) {
+                        if (meta.kind == RevPosixFs.PosixFileKind.DIRECTORY) {
+                            val dirFile = File(target.targetDir, relPath)
+                            val (uid, gid) = resolveUidGid(target, relPath)
+                            if (dirFile.isDirectory) {
+                                RevPosixFs.applyOwnershipAndMode(dirFile, uid, gid, meta.mode, false, meta.mtimeSec, null)
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Archive is fully authenticated and extracted to same-FS staging dirs (with fchown/fchmod already applied).
+                // Now commit each staged tree into targetDir (O(top-level) swap on cleanRestore).
+                for ((target, stageDir) in stageDirs) {
+                    if (isCancelled()) throw InterruptedException("ERR_CANCELLED: Restore cancelled")
+                    val metaMap = entryMetaByTarget[target].orEmpty()
+                    if (cleanRestore && !skipExisting) {
+                        replaceTargetFromStagedTree(
+                            stageDir = stageDir,
+                            targetDir = target.targetDir,
+                            target = target,
+                            metaByRelPath = metaMap,
+                            ioBuf = ioBuf,
+                            onWarning = ::warn
+                        )
+                    } else {
+                        mergeStagedTree(
+                            stageDir = stageDir,
+                            targetDir = target.targetDir,
+                            target = target,
+                            metaByRelPath = metaMap,
+                            ioBuf = ioBuf,
+                            skipExisting = skipExisting,
+                            onWarning = ::warn
+                        )
+                    }
                 }
             }
 
@@ -1650,8 +1738,10 @@ object RevArchiveEngine {
                 skippedRestoreconViaXattr = skippedRestorecon && fallbackRestoreconDirs.isEmpty()
             )
         } finally {
-            for (stageDir in stageDirs.values) {
-                runCatching { RevPosixFs.deleteRecursivelyNoFollow(stageDir) }
+            if (!directMergeMode) {
+                for (stageDir in stageDirs.values) {
+                    runCatching { RevPosixFs.deleteRecursivelyNoFollow(stageDir) }
+                }
             }
         }
     }

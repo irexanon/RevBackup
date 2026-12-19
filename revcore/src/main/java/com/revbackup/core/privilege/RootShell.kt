@@ -250,7 +250,7 @@ object RootShell {
                     pkg="$1"; dir="$2"; mrk="$3"; shift 3
                     if [ -d "${'$'}dir" ] && [ -f "${'$'}mrk" ]; then
                         hit=$(find "${'$'}dir" -mindepth 1 -maxdepth 3 \
-                            -not -path '*/cache*' -not -path '*/code_cache*' -not -path '*/no_backup*' \
+                            -not -path '*/cache*' -not -path '*/code_cache*' \
                             -newer "${'$'}mrk" -print -quit 2>/dev/null)
                         if [ -n "${'$'}hit" ]; then printf '%s\n' "${'$'}pkg"; fi
                     fi

@@ -9,6 +9,7 @@ import com.revbackup.core.model.BackupDetailInfo
 import com.revbackup.core.model.BackupRecord
 import com.revbackup.core.model.PathBackupRecord
 import com.revbackup.core.model.SpecialBackupRecord
+import com.revbackup.core.sba.SbaLayoutManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -222,6 +223,11 @@ class UnifiedBackupStore(val vault: RevVaultStore) {
         val dir = File(ref)
         if (!dir.exists() || !dir.isDirectory) return@withContext null
         if (!includePending && isPendingBackupDir(dir)) return@withContext null
+        if (SbaLayoutManager.isSbaBackupDir(dir) && !SbaLayoutManager.isLegacyBackupDir(dir)) {
+            return@withContext runCatching {
+                SbaLayoutManager.toUnifiedManifest(SbaLayoutManager.readMetadata(dir), dir)
+            }.getOrNull()
+        }
         UnifiedManifestCodec.fromDirectory(dir, passphrase = passphrase)
     }
 
@@ -335,6 +341,12 @@ class UnifiedBackupStore(val vault: RevVaultStore) {
             legacyLockFile.delete()
         }
         patchManifestField(dir) { put("locked", locked) }
+        if (SbaLayoutManager.isSbaBackupDir(dir) && !SbaLayoutManager.isLegacyBackupDir(dir)) {
+            runCatching {
+                val meta = SbaLayoutManager.readMetadata(dir)
+                SbaLayoutManager.writeMetadataAtomic(dir, meta.copy(isProtected = locked))
+            }
+        }
         inspectBackupWithStoredKeys(dir)?.let { vault.indexRepository.upsertUnifiedBackup(it) }
         vault.appendAudit("lock-backup", dir.name, "ok", if (locked) "Locked $ref" else "Unlocked $ref", "ERR_NONE")
         true
@@ -383,6 +395,12 @@ class UnifiedBackupStore(val vault: RevVaultStore) {
             patchManifestField(dir) {
                 put("note", note)
                 put("tags", JSONArray(tags))
+            }
+            if (SbaLayoutManager.isSbaBackupDir(dir) && !SbaLayoutManager.isLegacyBackupDir(dir)) {
+                runCatching {
+                    val meta = SbaLayoutManager.readMetadata(dir)
+                    SbaLayoutManager.writeMetadataAtomic(dir, meta.copy(note = note))
+                }
             }
         }
         inspectBackupWithStoredKeys(dir)?.let { vault.indexRepository.upsertUnifiedBackup(it) }
@@ -571,7 +589,8 @@ class UnifiedBackupStore(val vault: RevVaultStore) {
             if (!dir.isDirectory) return
             if (isPendingBackupDir(dir)) return
             val mfFile = File(dir, "manifest.json")
-            if (!mfFile.exists()) return
+            val isSba = !mfFile.exists() && SbaLayoutManager.isSbaBackupDir(dir)
+            if (!mfFile.exists() && !isSba) return
             val canon = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
             if (!seenCanonical.add(canon)) return
             val parsed = inspectBackupWithStoredKeys(dir, hintedKind) ?: return
@@ -640,7 +659,14 @@ class UnifiedBackupStore(val vault: RevVaultStore) {
     ): UnifiedManifest? {
         if (!dir.isDirectory || isPendingBackupDir(dir)) return null
         val mf = File(dir, "manifest.json")
-        if (!mf.exists()) return null
+        if (!mf.exists()) {
+            if (SbaLayoutManager.isSbaBackupDir(dir)) {
+                return runCatching {
+                    SbaLayoutManager.toUnifiedManifest(SbaLayoutManager.readMetadata(dir), dir)
+                }.getOrNull()
+            }
+            return null
+        }
         if (!RevSealedMetadata.hasSealedMetadata(dir)) {
             return UnifiedManifestCodec.fromDirectory(dir, inferredKind = hintedKind)
         }

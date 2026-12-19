@@ -233,6 +233,7 @@ class RevDaemonImpl(
         }
         return runCatching {
             val outFile = File(resolvedOut)
+            val packStartNs = System.nanoTime()
             val stats = RevArchiveEngine.packTreesToArchive(
                 sources = listOf(RevArchiveEngine.TreeSource(src, "", excludeCache, includeGlobs?.toList().orEmpty(), excludeGlobs?.toList().orEmpty())),
                 outArchiveFile = outFile,
@@ -243,7 +244,14 @@ class RevDaemonImpl(
                     runCatching { callback?.onProgress(pct, "packing", item, done, total) }
                 }
             )
+            val packMs = (System.nanoTime() - packStartNs) / 1_000_000L
             RevPosixFs.alignMediaOwnership(outFile)
+            val timings = JSONObject()
+                .put("pack_total", packMs)
+                .put("bytes", stats.bytesProcessed)
+            if (packMs > 0L && stats.bytesProcessed > 0L) {
+                timings.put("mb_s", Math.round(((stats.bytesProcessed.toDouble() / 1_048_576.0) / (packMs.toDouble() / 1000.0)) * 10.0) / 10.0)
+            }
             JSONObject()
                 .put("ok", true)
                 .put("entries", stats.entriesProcessed)
@@ -253,6 +261,7 @@ class RevDaemonImpl(
                 .put("sha256", stats.archiveSha256)
                 .put("skippedSpecial", stats.skippedSpecial)
                 .put("warnings", JSONArray(stats.warnings))
+                .put("timings", timings)
                 .toString()
         }.getOrElse { err ->
             errorJson("ERR_PACK", err.message ?: "Pack directory failed")
@@ -272,6 +281,7 @@ class RevDaemonImpl(
             return errorJson("ERR_PATH_REJECTED", "Archive or target path is outside allowed boundaries")
         }
         return runCatching {
+            val unpackStartNs = System.nanoTime()
             val stats = RevArchiveEngine.unpackArchiveToTargets(
                 archiveFile = File(resolvedArchive),
                 targets = listOf(
@@ -288,12 +298,20 @@ class RevDaemonImpl(
                     runCatching { callback?.onProgress(pct, "unpacking", item, done, total) }
                 }
             )
+            val unpackMs = (System.nanoTime() - unpackStartNs) / 1_000_000L
+            val timings = JSONObject()
+                .put("unpack_total", unpackMs)
+                .put("bytes", stats.bytesProcessed)
+            if (unpackMs > 0L && stats.bytesProcessed > 0L) {
+                timings.put("mb_s", Math.round(((stats.bytesProcessed.toDouble() / 1_048_576.0) / (unpackMs.toDouble() / 1000.0)) * 10.0) / 10.0)
+            }
             JSONObject()
                 .put("ok", true)
                 .put("entries", stats.entriesProcessed)
                 .put("bytes", stats.bytesProcessed)
                 .put("skippedSpecial", stats.skippedSpecial)
                 .put("warnings", JSONArray(stats.warnings))
+                .put("timings", timings)
                 .toString()
         }.getOrElse { err ->
             errorJson("ERR_UNPACK", err.message ?: "Unpack directory failed")
@@ -417,6 +435,7 @@ class RevDaemonImpl(
                     RevPosixFs.alignMediaOwnership(parent)
                 }
             }
+            val packStartNs = System.nanoTime()
             val stats = RevArchiveEngine.packTreesToArchive(
                 sources = sources,
                 outArchiveFile = outFile,
@@ -427,7 +446,14 @@ class RevDaemonImpl(
                     runCatching { callback?.onProgress(pct, "packing-data", item, done, total) }
                 }
             )
+            val packMs = (System.nanoTime() - packStartNs) / 1_000_000L
             RevPosixFs.alignMediaOwnership(outFile)
+            val timings = JSONObject()
+                .put("pack_total", packMs)
+                .put("bytes", stats.bytesProcessed)
+            if (packMs > 0L && stats.bytesProcessed > 0L) {
+                timings.put("mb_s", Math.round(((stats.bytesProcessed.toDouble() / 1_048_576.0) / (packMs.toDouble() / 1000.0)) * 10.0) / 10.0)
+            }
             JSONObject()
                 .put("ok", true)
                 .put("empty", stats.entriesProcessed == 0)
@@ -438,6 +464,7 @@ class RevDaemonImpl(
                 .put("sha256", stats.archiveSha256)
                 .put("skippedSpecial", stats.skippedSpecial)
                 .put("warnings", JSONArray(stats.warnings))
+                .put("timings", timings)
                 .toString()
         }.getOrElse { err ->
             errorJson("ERR_PACK", err.message ?: "App data backup failed")
@@ -544,6 +571,7 @@ class RevDaemonImpl(
             return errorJson("ERR_INVALID_TARGET", "No restore targets specified")
         }
         return runCatching {
+            val unpackStartNs = System.nanoTime()
             val stats = RevArchiveEngine.unpackArchiveToTargets(
                 archiveFile = File(resolvedArchivePath),
                 targets = targets,
@@ -554,6 +582,13 @@ class RevDaemonImpl(
                     runCatching { callback?.onProgress(pct, "restoring-data", item, done, total) }
                 }
             )
+            val unpackMs = (System.nanoTime() - unpackStartNs) / 1_000_000L
+            val timings = JSONObject()
+                .put("unpack_total", unpackMs)
+                .put("bytes", stats.bytesProcessed)
+            if (unpackMs > 0L && stats.bytesProcessed > 0L) {
+                timings.put("mb_s", Math.round(((stats.bytesProcessed.toDouble() / 1_048_576.0) / (unpackMs.toDouble() / 1000.0)) * 10.0) / 10.0)
+            }
             JSONObject()
                 .put("ok", true)
                 .put("entries", stats.entriesProcessed)
@@ -561,6 +596,7 @@ class RevDaemonImpl(
                 .put("sha256", stats.archiveSha256)
                 .put("skippedSpecial", stats.skippedSpecial)
                 .put("warnings", JSONArray(stats.warnings))
+                .put("timings", timings)
                 .toString()
         }.getOrElse { err ->
             val msg = err.message ?: "App data restore failed"
@@ -620,6 +656,7 @@ class RevDaemonImpl(
             runCatching {
             // Fast path (Swift Backup v5.1.1 parity): direct in-process IPackageInstaller Binder session
             // with ZERO `pm` subprocess spawns and ZERO subprocess stdin pipes!
+            val binderTimings = linkedMapOf<String, Long>()
             val binderRes = RevDaemonSystemOps.withInstallVerifierGuard {
                 RevDaemonBinderFastOps.installApksViaBinderFast(
                     packageName = packageName,
@@ -627,15 +664,24 @@ class RevDaemonImpl(
                     installerPackage = installerPackage,
                     userId = userId,
                     allowDowngrade = allowDowngrade,
-                    grantRuntimePermissions = grantRuntimePermissions
+                    grantRuntimePermissions = grantRuntimePermissions,
+                    timingsOut = binderTimings
                 )
             }
             if (binderRes != null) {
                 val (ok, msg) = binderRes
                 if (ok) {
+                    val tJson = JSONObject()
+                    binderTimings.forEach { (k, v) -> tJson.put(k, v) }
+                    val wb = binderTimings["bytes"] ?: 0L
+                    val wm = binderTimings["session_write"] ?: 0L
+                    if (wb > 0L && wm > 0L) {
+                        tJson.put("mb_s", Math.round(((wb.toDouble() / 1_048_576.0) / (wm.toDouble() / 1000.0)) * 10.0) / 10.0)
+                    }
                     return JSONObject()
                         .put("ok", true)
                         .put("message", "Installed $packageName silently ($modeLabel-binder, user $userId)")
+                        .put("timings", tJson)
                         .toString()
                 }
                 val pkgState = RevDaemonSystemOps.queryPackageState(packageName, userId)
@@ -688,6 +734,7 @@ class RevDaemonImpl(
                 }
             }
 
+            val shellCreateStartNs = System.nanoTime()
             var useNativeCmd = true
             var (createCode, createOut) = RevDaemonSystemOps.runFixedProcess(buildCreateCmd(true, true), 30)
             var sessionId = Regex("\\[(\\d+)]").find(createOut)?.groupValues?.get(1)
@@ -707,6 +754,8 @@ class RevDaemonImpl(
             if (sessionId == null) {
                 return errorJson("ERR_INSTALL_CREATE", "install-create failed ($createCode): $createOut")
             }
+            val shellCreateMs = (System.nanoTime() - shellCreateStartNs) / 1_000_000L
+            val shellWriteStartNs = System.nanoTime()
 
             val toolPrefix = if (useNativeCmd) listOf("cmd", "package") else listOf("pm")
             for ((idx, apk) in files.withIndex()) {
@@ -746,12 +795,24 @@ class RevDaemonImpl(
                     return errorJson("ERR_INSTALL_WRITE", "install-write failed for ${apk.name}: $detail")
                 }
             }
+            val shellWriteMs = (System.nanoTime() - shellWriteStartNs) / 1_000_000L
+            val shellCommitStartNs = System.nanoTime()
 
             val (commitCode, commitOut) = RevDaemonSystemOps.withInstallVerifierGuard {
                 RevDaemonSystemOps.runFixedProcess(toolPrefix + listOf("install-commit", sessionId), 180)
             }
+            val shellCommitMs = (System.nanoTime() - shellCommitStartNs) / 1_000_000L
+            val shellTimings = JSONObject()
+                .put("session_create", shellCreateMs)
+                .put("session_write", shellWriteMs)
+                .put("session_commit", shellCommitMs)
+                .put("bytes", totalSize)
             if (commitCode == 0 && commitOut.contains("Success", ignoreCase = true)) {
-                JSONObject().put("ok", true).put("message", "Installed $packageName silently ($modeLabel, user $userId)").toString()
+                JSONObject()
+                    .put("ok", true)
+                    .put("message", "Installed $packageName silently ($modeLabel, user $userId)")
+                    .put("timings", shellTimings)
+                    .toString()
             } else {
                 val pkgState = RevDaemonSystemOps.queryPackageState(packageName, userId)
                 if (pkgState.optBoolean("hidden", false) && !pkgState.optBoolean("installed", false)) {
@@ -1293,6 +1354,69 @@ class RevDaemonImpl(
         if (outFd == null) return errorJson("ERR_INVALID_FD", "Missing output ParcelFileDescriptor")
         return runCatching {
             val req = JSONObject(requestJson)
+            if (req.optString("format") == "sba1" && com.revbackup.core.sba.RevNativeBridge.isAvailable) {
+                val rootsArr = req.optJSONArray("roots") ?: JSONArray()
+                val dirs = ArrayList<String>(rootsArr.length())
+                val names = ArrayList<String>(rootsArr.length())
+                for (i in 0 until rootsArr.length()) {
+                    val o = rootsArr.getJSONObject(i)
+                    val resolved = resolveBypassPath(o.getString("dir"))
+                    if (!RevSecurityGuards.isAllowedReadPath(resolved)) {
+                        outFd.close()
+                        return errorJson("ERR_PATH_REJECTED", "Source path outside allowed read boundaries")
+                    }
+                    dirs.add(resolved)
+                    names.add(o.getString("entry"))
+                }
+                val handle = com.revbackup.core.sba.RevNativeBridge.nativeCreateProgressHandle()
+                val startNs = System.nanoTime()
+                try {
+                    val worker = Thread {
+                        com.revbackup.core.sba.RevNativeBridge.nativePackTreeToFd(
+                            outFd = outFd.fd,
+                            sourceDirs = dirs.toTypedArray(),
+                            entryNames = names.toTypedArray(),
+                            excludeCache = req.optBoolean("excludeCache", true),
+                            zstdLevel = req.optInt("zstdLevel", 1),
+                            encMethod = req.optInt("encMethod", 0),
+                            passphrase = req.optString("passphrase", "").ifEmpty { null },
+                            argon2Iters = req.optInt("argon2Iters", 3),
+                            argon2MemKib = req.optInt("argon2MemKib", 16384),
+                            argon2Par = req.optInt("argon2Par", 2),
+                            chunkSize = req.optInt("chunkSize", 1024 * 1024),
+                            archiveMetaJson = req.optString("archiveMetaJson", "{}"),
+                            progressHandle = handle
+                        )
+                    }.apply { start() }
+                    var sleepMs = 20L
+                    while (true) {
+                        val snap = com.revbackup.core.sba.RevNativeBridge.readProgress(handle)
+                        runCatching { callback?.onProgress(50, "packing-sba-native", "", snap.bytesProcessed, snap.entriesProcessed) }
+                        if (snap.done) break
+                        Thread.sleep(sleepMs)
+                        sleepMs = (sleepMs * 2L).coerceAtMost(250L)
+                    }
+                    worker.join()
+                    val snap = com.revbackup.core.sba.RevNativeBridge.readProgress(handle)
+                    val errMsg = com.revbackup.core.sba.RevNativeBridge.nativeReadProgressError(handle)
+                    runCatching { outFd.close() }
+                    if (snap.errorCode != 0) {
+                        return errorJson("ERR_SBA_PACK", errMsg.ifBlank { "Native SBA pack failed: ${snap.errorCode}" })
+                    }
+                    val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+                    return JSONObject()
+                        .put("ok", true)
+                        .put("native", true)
+                        .put("entries", snap.entriesProcessed)
+                        .put("bytes", snap.bytesProcessed)
+                        .put("empty", snap.entriesProcessed == 0L)
+                        .put("warnings", snap.warnings)
+                        .put("durationMs", elapsedMs)
+                        .toString()
+                } finally {
+                    com.revbackup.core.sba.RevNativeBridge.nativeDestroyProgressHandle(handle)
+                }
+            }
             val passphrase = req.optString("passphrase", "")
             val codecSpec = req.optString("codec", "")
             val zstdLevel = req.optInt("zstdLevel", RevArchiveEngine.resolveZstdLevel(codecSpec, 1))
@@ -1375,6 +1499,64 @@ class RevDaemonImpl(
         if (inFd == null) return errorJson("ERR_INVALID_FD", "Missing input ParcelFileDescriptor")
         return runCatching {
             val req = JSONObject(requestJson)
+            if (req.optString("format") == "sba1" && com.revbackup.core.sba.RevNativeBridge.isAvailable) {
+                val rootsArr = req.optJSONArray("roots") ?: JSONArray()
+                val names = ArrayList<String>(rootsArr.length())
+                val dirs = ArrayList<String>(rootsArr.length())
+                for (i in 0 until rootsArr.length()) {
+                    val o = rootsArr.getJSONObject(i)
+                    val resolved = resolveBypassPath(o.getString("dir"))
+                    if (!RevSecurityGuards.isAllowedWritePath(resolved)) {
+                        inFd.close()
+                        return errorJson("ERR_PATH_REJECTED", "Target path outside allowed write boundaries")
+                    }
+                    names.add(o.getString("entry"))
+                    dirs.add(resolved)
+                }
+                val handle = com.revbackup.core.sba.RevNativeBridge.nativeCreateProgressHandle()
+                val startNs = System.nanoTime()
+                try {
+                    val worker = Thread {
+                        com.revbackup.core.sba.RevNativeBridge.nativeUnpackFdToTree(
+                            inFd = inFd.fd,
+                            entryNames = names.toTypedArray(),
+                            targetDirs = dirs.toTypedArray(),
+                            passphrase = req.optString("passphrase", "").ifEmpty { null },
+                            targetUid = req.optInt("targetUid", -1),
+                            targetGid = req.optInt("targetGid", -1),
+                            cacheGid = req.optInt("cacheGid", -1),
+                            restoreSelinux = req.optBoolean("restoreSelinux", true),
+                            progressHandle = handle
+                        )
+                    }.apply { start() }
+                    var sleepMs = 20L
+                    while (true) {
+                        val snap = com.revbackup.core.sba.RevNativeBridge.readProgress(handle)
+                        runCatching { callback?.onProgress(50, "unpacking-sba-native", "", snap.bytesProcessed, snap.entriesProcessed) }
+                        if (snap.done) break
+                        Thread.sleep(sleepMs)
+                        sleepMs = (sleepMs * 2L).coerceAtMost(250L)
+                    }
+                    worker.join()
+                    val snap = com.revbackup.core.sba.RevNativeBridge.readProgress(handle)
+                    val errMsg = com.revbackup.core.sba.RevNativeBridge.nativeReadProgressError(handle)
+                    runCatching { inFd.close() }
+                    if (snap.errorCode != 0) {
+                        return errorJson("ERR_SBA_UNPACK", errMsg.ifBlank { "Native SBA unpack failed: ${snap.errorCode}" })
+                    }
+                    val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+                    return JSONObject()
+                        .put("ok", true)
+                        .put("native", true)
+                        .put("entries", snap.entriesProcessed)
+                        .put("bytes", snap.bytesProcessed)
+                        .put("warnings", snap.warnings)
+                        .put("durationMs", elapsedMs)
+                        .toString()
+                } finally {
+                    com.revbackup.core.sba.RevNativeBridge.nativeDestroyProgressHandle(handle)
+                }
+            }
             val passphrase = req.optString("passphrase", "")
             val cleanRestore = req.optBoolean("cleanRestore", false)
             val skipExisting = req.optBoolean("skipExisting", false)

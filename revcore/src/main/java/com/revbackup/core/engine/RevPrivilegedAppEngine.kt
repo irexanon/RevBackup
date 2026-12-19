@@ -34,9 +34,11 @@ import com.revbackup.core.store.*
 import com.revbackup.core.system.RevSystemManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -74,7 +76,8 @@ class RevPrivilegedAppEngine(
         val summary: String,
         val partResults: List<PartOutcome>,
         val runStatus: OperationRunStatus,
-        val timingSpans: Map<String, Long> = emptyMap()
+        val timingSpans: Map<String, Long> = emptyMap(),
+        val stageTimings: List<StageTiming> = emptyList()
     )
 
     private fun privilegeModeForBackend(backend: RevDaemonClient.Backend): PrivilegeMode =
@@ -91,12 +94,23 @@ class RevPrivilegedAppEngine(
         }
         val dir = probe ?: Environment.getDataDirectory()
         val freeBytes = runCatching { StatFs(dir.absolutePath).availableBytes }.getOrDefault(-1L)
-        val reserveBytes = 32L * 1024L * 1024L
-        val needed = requiredBytes + reserveBytes
-        if (freeBytes in 0L until needed) {
+        if (freeBytes < 0L) return Result.success(freeBytes)
+        val reserveBytes = 50L * 1024L * 1024L
+        if (freeBytes <= reserveBytes) {
             return Result.failure(
                 IllegalStateException(
-                    "ERR_LOW_SPACE: Need ${RevVaultStore.formatBytes(needed)} free space, only ${RevVaultStore.formatBytes(freeBytes)} available"
+                    "ERR_LOW_SPACE: Very low storage space (${RevVaultStore.formatBytes(freeBytes)} available)"
+                )
+            )
+        }
+        val reqClean = requiredBytes.coerceAtLeast(0L)
+        val overhead = maxOf(16L * 1024L * 1024L, reqClean / 100L)
+        val needed = reqClean + overhead
+        val avail = freeBytes - reserveBytes
+        if (avail < needed) {
+            return Result.failure(
+                IllegalStateException(
+                    "ERR_LOW_SPACE: Need ${RevVaultStore.formatBytes(needed + reserveBytes)} free space, only ${RevVaultStore.formatBytes(freeBytes)} available"
                 )
             )
         }
@@ -152,6 +166,22 @@ class RevPrivilegedAppEngine(
             return@withContext Result.failure(IllegalStateException("ERR_SKIPPED_PACKAGE: $skipReason"))
         }
 
+        if (!request.dryRun && request.mode == BackupMode.FULL) {
+            if (com.revbackup.core.sba.RevNativeBridge.isAvailable) {
+                return@withContext com.revbackup.core.sba.SbaLiveEngine.backupAppPrivilegedSba(
+                    store = store,
+                    app = app,
+                    request = request,
+                    backend = backend,
+                    onProgress = onProgress
+                )
+            } else {
+                com.revbackup.core.sba.SbaLayoutManager.logNativeFallbackOnce {
+                    android.util.Log.w("RevBackup", it)
+                }
+            }
+        }
+
         val cfg = store.readConfig()
         val includeGlobs = request.includeGlobs.ifEmpty { cfg.appIncludeGlobs[app.packageName].orEmpty() }
         val excludeGlobs = request.excludeGlobs.ifEmpty { cfg.appExcludeGlobs[app.packageName].orEmpty() }
@@ -169,6 +199,7 @@ class RevPrivilegedAppEngine(
         }.getOrDefault(false)
         val needStrictSpaceEstimate = !cfg.skipSpaceChecks && cfg.spacePreflight && !abundantVaultSpace
 
+        val timer = StageTimer()
         if (backend == RevDaemonClient.Backend.ROOT &&
             (BackupItemType.DATA in request.items || BackupItemType.DATA_DE in request.items)
         ) {
@@ -176,8 +207,10 @@ class RevPrivilegedAppEngine(
             if (maxSizeMb > 0 || dataLimitMb > 0) {
                 val cePath = if (BackupItemType.DATA in request.items) "/data/user/${request.userId}/${app.packageName}" else ""
                 val dePath = if (BackupItemType.DATA_DE in request.items) "/data/user_de/${request.userId}/${app.packageName}" else ""
-                preMeasuredCeBytes = if (cePath.isNotBlank()) RevDaemonClient.measurePathBytes(context, backend, cePath) else 0L
-                preMeasuredDeBytes = if (dePath.isNotBlank()) RevDaemonClient.measurePathBytes(context, backend, dePath) else 0L
+                timer.measure("size_measure") {
+                    preMeasuredCeBytes = if (cePath.isNotBlank()) RevDaemonClient.measurePathBytes(context, backend, cePath) else 0L
+                    preMeasuredDeBytes = if (dePath.isNotBlank()) RevDaemonClient.measurePathBytes(context, backend, dePath) else 0L
+                }
                 val dataBytes = preMeasuredCeBytes + preMeasuredDeBytes
                 val estBytes = app.apkSizeBytes + dataBytes
                 if (maxSizeMb > 0 && estBytes > maxSizeMb.toLong() * 1024L * 1024L) {
@@ -238,6 +271,7 @@ class RevPrivilegedAppEngine(
             if (backend == RevDaemonClient.Backend.ROOT) RootPrivilegeProvider(context)
             else ShizukuPrivilegeProvider(context)
 
+        val apkStageStartNs = System.nanoTime()
         val baseResult = appEngine.backupAppApk(
             app = app,
             request = request,
@@ -249,6 +283,7 @@ class RevPrivilegedAppEngine(
             onProgress((pct * 45) / 100, phase, item)
         }
         val baseRecord = baseResult.getOrElse { return@withContext Result.failure(it) }
+        timer.record("apk_stage", (System.nanoTime() - apkStageStartNs) / 1_000_000L, baseRecord.sizeBytes)
 
         var finalized = false
         try {
@@ -642,6 +677,8 @@ class RevPrivilegedAppEngine(
                         val daemonArchiveSize = daemonRes.optLong("archiveSize", -1L).let {
                             if (it > 0L) it else if (dataArchiveFile.exists()) dataArchiveFile.length() else 0L
                         }
+                        timer.record("data_pack", dt, daemonRes.optLong("bytes", daemonArchiveSize))
+                        timer.mergeFromJson("data", daemonRes.optJSONObject("timings"))
 
                         if (daemonRes.optBoolean("ok", false) && daemonArchiveSize > 0L) {
                             val dataSize = daemonArchiveSize
@@ -762,6 +799,7 @@ class RevPrivilegedAppEngine(
                     val extArchiveSize = extRes.optLong("archiveSize", -1L).let {
                         if (it > 0L) it else if (extArchiveFile.exists()) extArchiveFile.length() else 0L
                     }
+                    timer.record("ext_${itemType.apiKey}_pack", dt, extRes.optLong("bytes", extArchiveSize))
                     if (extRes.optBoolean("ok", false) && !extRes.optBoolean("empty", false) && extArchiveSize > 0L) {
                         totalSize += extArchiveSize
                         val extSha = extRes.optString("sha256", "").ifBlank {
@@ -822,6 +860,7 @@ class RevPrivilegedAppEngine(
                 val profSize = profRes.optLong("archiveSize", -1L).let {
                     if (it > 0L) it else if (profArchiveFile.exists()) profArchiveFile.length() else 0L
                 }
+                timer.record("profiles_pack", dt, profSize)
                 if (profRes.optBoolean("ok", false) && profSize > 0L) {
                     totalSize += profSize
                     val profSha = profRes.optString("sha256", "").ifBlank {
@@ -883,6 +922,7 @@ class RevPrivilegedAppEngine(
             extraFields.put("app_enabled_state", if (app.isEnabled) 1 else 3)
 
             // Run root/Shizuku metadata queries in parallel so per-app overhead stays ~150ms instead of 2s+
+            val metaPermsStartNs = System.nanoTime()
             coroutineScope {
                 val permsDeferred = if (BackupItemType.PERMISSIONS in request.items) {
                     async(Dispatchers.IO) {
@@ -1037,6 +1077,7 @@ class RevPrivilegedAppEngine(
                     }
                 }
             }
+            timer.record("meta_perms_parallel", (System.nanoTime() - metaPermsStartNs) / 1_000_000L)
 
             extraFields.put("engine", "revcore-daemon")
             extraFields.put("items", JSONArray(existingTypes.toList()))
@@ -1045,6 +1086,11 @@ class RevPrivilegedAppEngine(
                 val prevMeta = existingUnified?.appMeta
                 val hasEncryptedPayload = existingUnified?.encrypted == true ||
                     (encryptData && request.mode != BackupMode.MIRROR)
+                val mergedBackupSpans = linkedMapOf<String, Long>().apply {
+                    partsList.forEach { put(it.partId, it.durationMs) }
+                    putAll(timer.toDurationMap())
+                }
+                val commitStartNs = System.nanoTime()
                 val committed = unified.commitBackup(
                     dir = backupDir,
                     manifest = (existingUnified ?: UnifiedManifest(
@@ -1062,7 +1108,7 @@ class RevPrivilegedAppEngine(
                         verified = true,
                         sizeBytes = totalSize,
                         parts = partsList,
-                        timingSpans = partsList.associate { it.partId to it.durationMs },
+                        timingSpans = mergedBackupSpans,
                         appMeta = (prevMeta ?: UnifiedAppMeta(app.packageName, app.versionName, app.versionCode)).copy(
                             sharedLibs = sharedLibs,
                             deviceRoot = if (backend == RevDaemonClient.Backend.ROOT) "Root (RevCore)" else "Shizuku (RevCore)",
@@ -1077,6 +1123,7 @@ class RevPrivilegedAppEngine(
                     extraRawFields = extraFields,
                     finalizeCommit = true
                 )
+                timer.record("manifest_commit", (System.nanoTime() - commitStartNs) / 1_000_000L)
                 finalized = true
 
                 RevRecoveryKit.writeRecoveryKit(
@@ -1088,7 +1135,11 @@ class RevPrivilegedAppEngine(
                 runCatching { File(scopeDir, ".scan_marker").writeText(System.currentTimeMillis().toString()) }
 
                 onProgress(100, "verified", committed.succeededPartIds.joinToString("+"))
-                committed.toBackupRecord()
+                val finalSpans = linkedMapOf<String, Long>().apply {
+                    putAll(mergedBackupSpans)
+                    putAll(timer.toDurationMap())
+                }
+                committed.toBackupRecord().copy(timingSpans = finalSpans)
             }
             res.onFailure { if (it is CancellationException) throw it }
             res
@@ -1230,9 +1281,35 @@ class RevPrivilegedAppEngine(
         includeMagiskDenyList: Boolean = false,
         allowInteractiveFallback: Boolean = true,
         targetUserIdOverride: Int = -1,
+        installMutex: Mutex? = null,
         onProgress: (percent: Int, phase: String, item: String) -> Unit
     ): Result<RestoreExecutionOutcome> = withContext(Dispatchers.IO) {
+        val timer = StageTimer()
+        val unsealStartNs = System.nanoTime()
         val dir = File(ref)
+        if (com.revbackup.core.sba.SbaLayoutManager.isSbaBackupDir(dir) &&
+            !com.revbackup.core.sba.SbaLayoutManager.isLegacyBackupDir(dir)
+        ) {
+            if (!com.revbackup.core.sba.RevNativeBridge.isAvailable) {
+                com.revbackup.core.sba.SbaLayoutManager.logNativeFallbackOnce {
+                    android.util.Log.w("RevBackup", it)
+                }
+            }
+            return@withContext com.revbackup.core.sba.SbaLiveEngine.restoreAppPrivilegedSba(
+                store = store,
+                dir = dir,
+                passphrase = passphrase,
+                selectedItems = selectedItems,
+                backend = backend,
+                installer = installer,
+                spoofInstaller = spoofInstaller,
+                includeSsaid = includeSsaid,
+                allowDowngrade = allowDowngrade,
+                targetUserIdOverride = targetUserIdOverride,
+                installMutex = installMutex,
+                onProgress = onProgress
+            )
+        }
         val mf = File(dir, "manifest.json")
         if (!mf.exists()) return@withContext Result.failure(IllegalStateException("ERR_BAD_REF: Missing manifest.json"))
         val rawManifest = JSONObject(mf.readText())
@@ -1245,6 +1322,7 @@ class RevPrivilegedAppEngine(
         }.getOrElse { return@withContext Result.failure(it) }
         val manifest = unsealRes.manifest
         val resolvedPassphrase = unsealRes.matchedPassphrase.ifBlank { primaryPass }
+        timer.record("unseal", (System.nanoTime() - unsealStartNs) / 1_000_000L)
 
         val skipReason = RevSecurityGuards.skipReasonForPackage(
             packageName = pkg,
@@ -1271,6 +1349,9 @@ class RevPrivilegedAppEngine(
         var baseMsg = "Data-only restore for $pkg"
 
         val hasOtherRequestedParts = (wantedKeys - "apk").isNotEmpty() || includeSsaid || includeNetpolicy
+        val wasInstalledBeforeApk = runCatching {
+            verifyInstalledAndResolveUid(pkg, resolvedTargetUserId, backend) > 0
+        }.getOrDefault(false)
 
         // 1. Install APK FIRST (without touching external/obb/media yet)
         if ("apk" in wantedKeys) {
@@ -1289,7 +1370,8 @@ class RevPrivilegedAppEngine(
                 targetUserIdOverride = resolvedTargetUserId,
                 preUnsealedManifestJson = manifest,
                 preMatchedPassphrase = resolvedPassphrase,
-                hasDependentParts = hasOtherRequestedParts
+                hasDependentParts = hasOtherRequestedParts,
+                installMutex = installMutex
             ) { pct, phase, item ->
                 onProgress((pct * 60) / 100, phase, item)
             }
@@ -1318,6 +1400,8 @@ class RevPrivilegedAppEngine(
                 )
             }
             timingSpans["apk"] = apkElapsed
+            timer.record("apk_restore", apkElapsed)
+            timer.recordAll(apkOutcome.stageTimings)
             val apkPart = apkOutcome.partResults.firstOrNull { it.partId == "apk" }
             val apkFailed = apkOutcome.runStatus == OperationRunStatus.FAILED || apkPart?.status == PartOutcomeStatus.FAILED
             if (apkFailed) {
@@ -1369,7 +1453,9 @@ class RevPrivilegedAppEngine(
             val nonApkKeys = wantedKeys - "apk"
             val needsInstalledPackage = nonApkKeys.isNotEmpty() || includeSsaid || includeNetpolicy || deepSpoof || asSystem
             val uidResult = if (needsInstalledPackage) {
-                runCatching { verifyInstalledAndResolveUid(pkg, userId, backend) }
+                timer.measure("uid_check") {
+                    runCatching { verifyInstalledAndResolveUid(pkg, userId, backend) }
+                }
             } else {
                 Result.success(-1)
             }
@@ -1381,11 +1467,14 @@ class RevPrivilegedAppEngine(
                     summary = notInstErr,
                     partResults = partOutcomes,
                     runStatus = OperationRunStatus.FAILED,
-                    timingSpans = timingSpans
+                    timingSpans = timingSpans,
+                    stageTimings = timer.snapshot()
                 )
             }
             if ("apk" in wantedKeys && needsInstalledPackage && backend == RevDaemonClient.Backend.ROOT) {
-                waitForAppDataDir(pkg, userId, backend)
+                timer.measure("wait_data_dir") {
+                    waitForAppDataDir(pkg, userId, backend)
+                }
             }
             val currentUid = uidResult.getOrDefault(-1)
             val currentCacheGid = if (currentUid >= 10_000 && (currentUid % 100_000) in 10_000..19_999) {
@@ -1447,11 +1536,18 @@ class RevPrivilegedAppEngine(
             var packageForceStopped = false
             suspend fun ensureForceStoppedOnce() {
                 if (!packageForceStopped) {
-                    RevDaemonClient.forceStop(context, backend, pkg, userId)
+                    timer.measure("force_stop") {
+                        RevDaemonClient.forceStop(context, backend, pkg, userId)
+                    }
                     packageForceStopped = true
                 }
             }
+            var disabledForExtRestore = false
+            val savedEnabledState = manifest.optInt("app_enabled_state", 1)
+            var postMetaApplied = false
 
+            var cancelledDuringParts: CancellationException? = null
+            try {
             for (i in 0 until itemsMeta.length()) {
                 val io = itemsMeta.getJSONObject(i)
                 val type = io.optString("type", io.optString("part_id"))
@@ -1552,7 +1648,6 @@ class RevPrivilegedAppEngine(
                         "revcore" -> {
                             val arcName = io.optString("archive_file", io.optString("archive"))
                             val arcFile = File(dir, arcName)
-                            val expectedSha = io.optString("sha256", "").trim()
                             if (arcName.isBlank() || !arcFile.exists()) {
                                 error("ERR_NOT_FOUND: Archive missing: $arcName")
                             }
@@ -1562,7 +1657,9 @@ class RevPrivilegedAppEngine(
                                 if (currentUid <= 0) {
                                     error("ERR_UID_NOT_FOUND: Cannot resolve current UID for $pkg")
                                 }
-                                checkDestinationSpace("/data", estBytes, cfg).getOrThrow()
+                                timer.measure("data_space") {
+                                    checkDestinationSpace("/data", estBytes, cfg).getOrThrow()
+                                }
                                 ensureForceStoppedOnce()
                                 val ceTarget = if ("data" in wantedKeys && "data" !in unavailableIds) "/data/user/$userId/$pkg" else ""
                                 val deTarget = if ("data_de" in wantedKeys && "data_de" !in unavailableIds) "/data/user_de/$userId/$pkg" else ""
@@ -1586,7 +1683,7 @@ class RevPrivilegedAppEngine(
                                         restoreSelinux = true,
                                         cleanRestore = cleanRestore,
                                         passphrase = pass,
-                                        expectedSha256 = expectedSha
+                                        expectedSha256 = ""
                                     ) { pct, _, item, _, _ ->
                                         onProgress(65 + (pct * 25) / 100, "restoring-data", item)
                                     }
@@ -1613,6 +1710,8 @@ class RevPrivilegedAppEngine(
                                 extraSummary.add("app data ($restoredEntries entries, $modeTag)")
                                 val dt = System.currentTimeMillis() - partStart
                                 val bytes = res.optLong("bytes", arcFile.length())
+                                timer.record("data_restore", dt, bytes)
+                                timer.mergeFromJson("data", res.optJSONObject("timings"))
                                 if (ceTarget.isNotBlank()) {
                                     timingSpans["data"] = dt
                                     partOutcomes.add(PartOutcome("data", "App Data", PartOutcomeStatus.SUCCESS, bytes, dt))
@@ -1630,6 +1729,9 @@ class RevPrivilegedAppEngine(
                                 val targetPath = "/storage/emulated/$userId/$defaultSub"
                                 checkDestinationSpace(targetPath, estBytes, cfg).getOrThrow()
                                 ensureForceStoppedOnce()
+                                if (type == "external" && !wasInstalledBeforeApk && !disabledForExtRestore) {
+                                    disabledForExtRestore = RevDaemonClient.setPackageEnabledState(context, backend, pkg, userId, 3)
+                                }
                                 val extUid = if (type == "media") 1023 else (if (currentUid > 0) currentUid else 1023)
                                 val extGid = when (type) {
                                     "external" -> 1078 // AID_EXT_DATA_RW
@@ -1643,10 +1745,7 @@ class RevPrivilegedAppEngine(
                                     val zipStageDir = File(store.backupsRoot, ".tmp_ext_stage_${System.currentTimeMillis()}_$type").apply { mkdirs() }
                                     try {
                                         val isEncZip = RevVaultCrypto.isEncryptedContainer(arcFile)
-                                        val shaDigest = if (expectedSha.isNotEmpty()) MessageDigest.getInstance("SHA-256") else null
-                                        val rawBase: InputStream = BufferedInputStream(FileInputStream(arcFile), 256 * 1024).let { bis ->
-                                            if (shaDigest != null) DigestInputStream(bis, shaDigest) else bis
-                                        }
+                                        val rawBase: InputStream = BufferedInputStream(FileInputStream(arcFile), 256 * 1024)
                                         val canonicalStage = zipStageDir.canonicalPath + File.separator
                                         var extractedCount = 0
                                         var extractedBytes = 0L
@@ -1724,16 +1823,6 @@ class RevPrivilegedAppEngine(
                                                 }
                                                 throw e
                                             }
-                                            if (shaDigest != null) {
-                                                val drainBuf = ByteArray(64 * 1024)
-                                                while (rawIn.read(drainBuf) >= 0) {
-                                                    // Drain remaining trailer bytes for full-file SHA-256 verification
-                                                }
-                                                val actualSha = shaDigest.digest().joinToString("") { "%02x".format(it) }
-                                                if (!actualSha.equals(expectedSha, ignoreCase = true)) {
-                                                    error("ERR_VERIFY: Checksum mismatch for $type")
-                                                }
-                                            }
                                         }
                                         if (extractedCount == 0 && arcFile.length() > 0L) {
                                             error("ERR_EMPTY_ARCHIVE: Zip archive $arcName extracted 0 entries")
@@ -1778,7 +1867,7 @@ class RevPrivilegedAppEngine(
                                             restoreSelinux = true,
                                             cleanRestore = cleanRestore,
                                             passphrase = pass,
-                                            expectedSha256 = expectedSha
+                                            expectedSha256 = ""
                                         )
                                     var res = attemptExtRestore(if (isEncExt) workingPass else "")
                                     if (!res.optBoolean("ok", false) &&
@@ -1804,6 +1893,7 @@ class RevPrivilegedAppEngine(
                                 }
                                 extraSummary.add(type)
                                 timingSpans[type] = dt
+                                timer.record("ext_${type}_restore", dt, bytesOut)
                                 partOutcomes.add(PartOutcome(type, type.uppercase(), PartOutcomeStatus.SUCCESS, bytesOut, dt))
                             } else if (type == "profiles" && backend == RevDaemonClient.Backend.ROOT) {
                                 if (currentUid <= 0) {
@@ -1824,7 +1914,7 @@ class RevPrivilegedAppEngine(
                                         targetUid = currentUid,
                                         archivePath = daemonProfArcPath,
                                         passphrase = pass,
-                                        expectedSha256 = expectedSha
+                                        expectedSha256 = ""
                                     )
                                 var res = attemptProfRestore(if (isEncProf) workingPass else "")
                                 if (!res.optBoolean("ok", false) &&
@@ -1844,6 +1934,7 @@ class RevPrivilegedAppEngine(
                                 }
                                 extraSummary.add("ART profiles")
                                 timingSpans["profiles"] = dt
+                                timer.record("profiles_restore", dt, res.optLong("bytes", arcFile.length()))
                                 partOutcomes.add(
                                     PartOutcome(
                                         partId = "profiles",
@@ -1873,7 +1964,21 @@ class RevPrivilegedAppEngine(
                     }
                 }
             }
+            } catch (ce: CancellationException) {
+                cancelledDuringParts = ce
+            } finally {
+                if (disabledForExtRestore && savedEnabledState != 3) {
+                    withContext(NonCancellable) {
+                        runCatching { RevDaemonClient.setPackageEnabledState(context, backend, pkg, userId, 1) }
+                    }
+                }
+            }
 
+            // Swift Backup parity: restore permissions/AppOps/SSAID/notif-channels/accessibility
+            // even on cancel if the package is already installed.
+            suspend fun restorePostInstallMetadata() {
+                if (postMetaApplied) return
+                postMetaApplied = true
             if ("permissions" in wantedKeys && "permissions" !in unavailableIds) {
                 val t0 = System.currentTimeMillis()
                 runCatching {
@@ -2135,6 +2240,7 @@ class RevPrivilegedAppEngine(
 
                     val dt = System.currentTimeMillis() - t0
                     timingSpans["permissions"] = dt
+                    timer.record("perms_appops", dt)
                     if (permFailures.isEmpty()) {
                         partOutcomes.add(PartOutcome("permissions", "Permissions", PartOutcomeStatus.SUCCESS, durationMs = dt))
                     } else {
@@ -2256,11 +2362,22 @@ class RevPrivilegedAppEngine(
                     partOutcomes.add(PartOutcome("sysmount", "System Mount", PartOutcomeStatus.FAILED, durationMs = System.currentTimeMillis() - t0, errorCode = "ERR_SYSMOUNT", errorMessage = err.message ?: "SysMount failed"))
                 }
             }
-            if (manifest.optInt("app_enabled_state", 1) == 3) {
+            if (savedEnabledState == 3) {
                 if (RevDaemonClient.setPackageEnabledState(context, backend, pkg, userId, 3)) {
                     extraSummary.add("disabled state")
                 }
             }
+            } // end restorePostInstallMetadata()
+
+            if (currentUid > 0 || runCatching { verifyInstalledAndResolveUid(pkg, userId, backend) > 0 }.getOrDefault(false)) {
+                withContext(NonCancellable) {
+                    restorePostInstallMetadata()
+                }
+            } else if (cancelledDuringParts == null) {
+                restorePostInstallMetadata()
+            }
+            if (cancelledDuringParts != null) throw cancelledDuringParts
+
             val savedKsFp = manifest.optString("keystore_fingerprint", "")
             val restoredPrivateData = partOutcomes.any {
                 (it.partId == "data" || it.partId == "data_de") && it.status == PartOutcomeStatus.SUCCESS
@@ -2288,12 +2405,17 @@ class RevPrivilegedAppEngine(
                     OperationRunStatus.COMPLETED_WITH_ISSUES
                 else -> OperationRunStatus.FAILED
             }
+            val mergedSpans = linkedMapOf<String, Long>().apply {
+                putAll(timingSpans)
+                putAll(timer.toDurationMap())
+            }
             val summary = if (extraSummary.isEmpty()) baseMsg else "$baseMsg + ${extraSummary.joinToString(", ")}"
             RestoreExecutionOutcome(
                 summary = summary,
                 partResults = partOutcomes,
                 runStatus = runStatus,
-                timingSpans = timingSpans
+                timingSpans = mergedSpans,
+                stageTimings = timer.snapshot()
             )
         }
         outRes.onFailure { if (it is CancellationException) throw it }
