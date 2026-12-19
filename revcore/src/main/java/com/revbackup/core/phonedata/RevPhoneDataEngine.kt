@@ -138,17 +138,21 @@ class RevPhoneDataEngine(
                 }
                 if (!ok) allGrantedViaDaemon = false
             }
-            if (!allGrantedViaDaemon) {
+            if (!allGrantedViaDaemon && com.revbackup.core.security.RevSecurityGuards.isValidPackageName(pkg)) {
                 runCatching {
+                    val qPkg = com.revbackup.core.privilege.RootShell.shellSingleQuote(pkg)
+                    val permRegex = Regex("^[A-Za-z0-9_.]+$")
                     val cmd = buildString {
-                        append("cmd appops set --user $myUserId $pkg ACCESS_RESTRICTED_SETTINGS allow; ")
+                        append("cmd appops set --user $myUserId $qPkg ACCESS_RESTRICTED_SETTINGS allow; ")
                         if ("messages" in categories && android.os.Build.VERSION.SDK_INT >= 35) {
-                            append("cmd appops set --user $myUserId --uid $pkg READ_RESTRICTED_MESSAGES allow; ")
+                            append("cmd appops set --user $myUserId --uid $qPkg READ_RESTRICTED_MESSAGES allow; ")
                         }
                         if (write && "messages" in categories) {
-                            append("appops set --user $myUserId $pkg WRITE_SMS allow; ")
+                            append("appops set --user $myUserId $qPkg WRITE_SMS allow; ")
                         }
-                        missing.forEach { append("pm grant --user $myUserId $pkg $it; ") }
+                        missing.filter { permRegex.matches(it) }.forEach { perm ->
+                            append("pm grant --user $myUserId $qPkg ${com.revbackup.core.privilege.RootShell.shellSingleQuote(perm)}; ")
+                        }
                         append("true")
                     }
                     val rootRes = com.revbackup.core.privilege.RootShell.execRoot(cmd)

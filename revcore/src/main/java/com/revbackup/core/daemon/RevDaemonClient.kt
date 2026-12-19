@@ -8,17 +8,21 @@ import android.os.DeadObjectException
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.RemoteException
+import android.os.TransactionTooLargeException
 import com.revbackup.core.ipc.IRevDaemon
 import com.revbackup.core.ipc.IRevProgressCallback
 import com.topjohnwu.superuser.ipc.RootService
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import rikka.shizuku.Shizuku
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Typed coroutine Binder client for RevDaemon (libsu RootService or Shizuku UserService).
@@ -27,12 +31,26 @@ import rikka.shizuku.Shizuku
 object RevDaemonClient {
     enum class Backend { ROOT, SHIZUKU }
 
+    private const val MAX_INLINE_TEXT_CHARS = 192 * 1024
+
     private val bindMutex = Mutex()
     @Volatile private var activeBackend: Backend? = null
     @Volatile private var cachedDaemon: IRevDaemon? = null
+    @Volatile private var lastBindErrorCode: String = "ERR_DAEMON_UNAVAILABLE"
+    @Volatile private var lastBindErrorMessage: String = "Daemon unavailable"
     private var activeRootConn: ServiceConnection? = null
     private var activeShizukuConn: ServiceConnection? = null
     private var activeShizukuArgs: Shizuku.UserServiceArgs? = null
+    private var activeBinder: IBinder? = null
+    private var activeDeathRecipient: IBinder.DeathRecipient? = null
+
+    private fun isBinderHealthy(binder: IBinder?): Boolean =
+        binder != null && binder.isBinderAlive && runCatching { binder.pingBinder() }.getOrDefault(false)
+
+    fun isBoundAndAlive(backend: Backend): Boolean {
+        val current = cachedDaemon ?: return false
+        return activeBackend == backend && isBinderHealthy(current.asBinder())
+    }
 
     private fun progressCallback(
         onProgress: (Int, String, String, Long, Long) -> Unit
@@ -50,23 +68,49 @@ object RevDaemonClient {
         backend: Backend,
         timeoutMs: Long = 10_000L
     ): IRevDaemon? = bindMutex.withLock {
-        if (!isAndroidRuntime) return@withLock null
+        if (!isAndroidRuntime) {
+            lastBindErrorCode = "ERR_DAEMON_UNAVAILABLE"
+            lastBindErrorMessage = "Non-Android JVM runtime"
+            return@withLock null
+        }
         val current = cachedDaemon
-        if (current != null && activeBackend == backend && current.asBinder().isBinderAlive) {
+        if (current != null && activeBackend == backend && isBinderHealthy(current.asBinder())) {
             return@withLock current
         }
         when (backend) {
-            Backend.ROOT -> if (com.revbackup.core.privilege.RootShell.probeRootBackend() == com.revbackup.core.model.RootBackend.NONE) return@withLock null
-            Backend.SHIZUKU -> if (!runCatching { Shizuku.pingBinder() }.getOrDefault(false)) return@withLock null
+            Backend.ROOT -> if (com.revbackup.core.privilege.RootShell.probeRootBackend() == com.revbackup.core.model.RootBackend.NONE) {
+                lastBindErrorCode = "ERR_DAEMON_UNAVAILABLE"
+                lastBindErrorMessage = "RootService is unavailable (root access not granted)"
+                return@withLock null
+            }
+            Backend.SHIZUKU -> if (!runCatching { Shizuku.pingBinder() }.getOrDefault(false)) {
+                lastBindErrorCode = "ERR_DAEMON_UNAVAILABLE"
+                lastBindErrorMessage = "Shizuku service is not running"
+                return@withLock null
+            }
         }
         unbindLocked(context.applicationContext)
         val appCtx = context.applicationContext
         val deferred = CompletableDeferred<IRevDaemon?>()
+        val expired = AtomicBoolean(false)
 
         val conn = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                if (expired.get() || !isBinderHealthy(service)) {
+                    deferred.complete(null)
+                    return
+                }
                 val iface = service?.let { IRevDaemon.Stub.asInterface(it) }
                 if (iface != null) {
+                    val death = IBinder.DeathRecipient {
+                        if (cachedDaemon === iface) {
+                            cachedDaemon = null
+                            activeBackend = null
+                        }
+                    }
+                    runCatching { service.linkToDeath(death, 0) }
+                    activeBinder = service
+                    activeDeathRecipient = death
                     cachedDaemon = iface
                     activeBackend = backend
                     deferred.complete(iface)
@@ -81,27 +125,44 @@ object RevDaemonClient {
             }
         }
 
-        withContext(Dispatchers.Main.immediate) {
-            when (backend) {
-                Backend.ROOT -> {
-                    activeRootConn = conn
-                    val intent = Intent(appCtx, RevRootService::class.java)
-                    RootService.bind(intent, conn)
-                }
-                Backend.SHIZUKU -> {
-                    val args = Shizuku.UserServiceArgs(ComponentName(appCtx, RevShizukuService::class.java))
-                        .daemon(false)
-                        .processNameSuffix("rev_shizuku")
-                        .version(2)
-                    activeShizukuArgs = args
-                    activeShizukuConn = conn
-                    Shizuku.bindUserService(args, conn)
+        try {
+            withContext(Dispatchers.Main.immediate) {
+                when (backend) {
+                    Backend.ROOT -> {
+                        activeRootConn = conn
+                        val intent = Intent(appCtx, RevRootService::class.java)
+                        RootService.bind(intent, conn)
+                    }
+                    Backend.SHIZUKU -> {
+                        val args = Shizuku.UserServiceArgs(ComponentName(appCtx, RevShizukuService::class.java))
+                            .daemon(false)
+                            .processNameSuffix("rev_shizuku")
+                            .version(2)
+                        activeShizukuArgs = args
+                        activeShizukuConn = conn
+                        Shizuku.bindUserService(args, conn)
+                    }
                 }
             }
+        } catch (ce: CancellationException) {
+            expired.set(true)
+            unbindLocked(appCtx)
+            throw ce
+        } catch (e: Throwable) {
+            expired.set(true)
+            unbindLocked(appCtx)
+            lastBindErrorCode = "ERR_DAEMON_BIND_FAILED"
+            lastBindErrorMessage = "${backend.name} daemon bind failed: ${e.message ?: e.javaClass.simpleName}"
+            return@withLock null
         }
 
         val bound = withTimeoutOrNull(timeoutMs) { deferred.await() }
-        if (bound == null) unbindLocked(appCtx)
+        if (bound == null) {
+            expired.set(true)
+            unbindLocked(appCtx)
+            lastBindErrorCode = "ERR_DAEMON_BIND_TIMEOUT"
+            lastBindErrorMessage = "${if (backend == Backend.ROOT) "RootService" else "Shizuku"} handshake timed out after ${timeoutMs}ms"
+        }
         bound
     }
 
@@ -109,22 +170,35 @@ object RevDaemonClient {
         context: Context,
         backend: Backend,
         defaultValue: T,
+        allowRetryOnDisconnect: Boolean = true,
         block: (IRevDaemon) -> T
     ): T = withContext(Dispatchers.IO) {
-        for (attempt in 0..1) {
+        val maxAttempt = if (allowRetryOnDisconnect) 1 else 0
+        for (attempt in 0..maxAttempt) {
+            coroutineContext.ensureActive()
             val daemon = getOrBind(context, backend) ?: return@withContext defaultValue
             try {
                 return@withContext block(daemon)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: TransactionTooLargeException) {
+                return@withContext defaultValue
             } catch (e: DeadObjectException) {
                 unbind(context)
-                if (attempt == 1) return@withContext defaultValue
+                if (attempt == maxAttempt) return@withContext defaultValue
+                coroutineContext.ensureActive()
             } catch (e: RemoteException) {
-                unbind(context)
-                if (attempt == 1) return@withContext defaultValue
+                if (!isBinderHealthy(daemon.asBinder())) {
+                    unbind(context)
+                    if (attempt == maxAttempt) return@withContext defaultValue
+                    coroutineContext.ensureActive()
+                } else {
+                    return@withContext defaultValue
+                }
             } catch (e: SecurityException) {
                 return@withContext defaultValue
             } catch (e: Exception) {
-                if (attempt == 1) return@withContext defaultValue
+                return@withContext defaultValue
             }
         }
         defaultValue
@@ -134,37 +208,72 @@ object RevDaemonClient {
         context: Context,
         backend: Backend,
         fallbackCode: String = "ERR_DAEMON_UNAVAILABLE",
+        allowRetryOnDisconnect: Boolean = true,
         block: (IRevDaemon) -> String
     ): JSONObject = withContext(Dispatchers.IO) {
-        for (attempt in 0..1) {
+        val maxAttempt = if (allowRetryOnDisconnect) 1 else 0
+        for (attempt in 0..maxAttempt) {
+            coroutineContext.ensureActive()
             val daemon = getOrBind(context, backend)
-                ?: return@withContext JSONObject().put("ok", false).put("code", fallbackCode).put("message", "Daemon unavailable")
+                ?: return@withContext JSONObject()
+                    .put("ok", false)
+                    .put("code", if (lastBindErrorCode.isNotBlank()) lastBindErrorCode else fallbackCode)
+                    .put("message", lastBindErrorMessage.ifBlank { "Daemon unavailable" })
             try {
                 return@withContext JSONObject(block(daemon))
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: TransactionTooLargeException) {
+                return@withContext JSONObject()
+                    .put("ok", false)
+                    .put("code", "ERR_BINDER_PAYLOAD_TOO_LARGE")
+                    .put("message", e.message ?: "Binder transaction exceeded 1 MiB payload limit")
             } catch (e: DeadObjectException) {
                 unbind(context)
-                if (attempt == 1) {
-                    return@withContext JSONObject().put("ok", false).put("code", "ERR_DAEMON_DEAD").put("message", e.message ?: "Daemon connection died")
+                if (attempt == maxAttempt) {
+                    return@withContext JSONObject()
+                        .put("ok", false)
+                        .put("code", "ERR_DAEMON_DEAD")
+                        .put("message", e.message ?: "Daemon disconnected during IPC")
                 }
+                coroutineContext.ensureActive()
             } catch (e: RemoteException) {
-                unbind(context)
-                if (attempt == 1) {
-                    return@withContext JSONObject().put("ok", false).put("code", "ERR_DAEMON_REMOTE").put("message", e.message ?: "Daemon remote error")
+                val binderDead = !isBinderHealthy(daemon.asBinder())
+                if (binderDead) {
+                    unbind(context)
+                    if (attempt == maxAttempt) {
+                        return@withContext JSONObject()
+                            .put("ok", false)
+                            .put("code", "ERR_DAEMON_DEAD")
+                            .put("message", e.message ?: "Daemon disconnected during IPC")
+                    }
+                    coroutineContext.ensureActive()
+                } else {
+                    return@withContext JSONObject()
+                        .put("ok", false)
+                        .put("code", "ERR_DAEMON_REMOTE")
+                        .put("message", e.message ?: "Daemon remote error")
                 }
             } catch (e: SecurityException) {
-                return@withContext JSONObject().put("ok", false).put("code", "ERR_UNAUTHORIZED_CALLER").put("message", e.message ?: "Daemon caller unauthorized")
+                return@withContext JSONObject()
+                    .put("ok", false)
+                    .put("code", "ERR_UNAUTHORIZED_CALLER")
+                    .put("message", e.message ?: "Daemon caller unauthorized")
             } catch (e: Exception) {
-                return@withContext JSONObject().put("ok", false).put("code", "ERR_DAEMON_JSON").put("message", e.message ?: "Invalid daemon response")
+                return@withContext JSONObject()
+                    .put("ok", false)
+                    .put("code", "ERR_DAEMON_JSON")
+                    .put("message", e.message ?: "Invalid daemon response")
             }
         }
-        JSONObject().put("ok", false).put("code", fallbackCode).put("message", "Daemon unavailable")
+        JSONObject().put("ok", false).put("code", fallbackCode).put("message", lastBindErrorMessage.ifBlank { "Daemon unavailable" })
     }
 
     private suspend fun callDaemonBoolean(
         context: Context,
         backend: Backend,
         block: (IRevDaemon) -> Boolean
-    ): Boolean = callDaemon(context, backend, false, block)
+    ): Boolean = callDaemon(context, backend, false, block = block)
 
     suspend fun ping(context: Context, backend: Backend): JSONObject? = withContext(Dispatchers.IO) {
         val res = callDaemonJson(context, backend) { it.ping() }
@@ -196,11 +305,39 @@ object RevDaemonClient {
     suspend fun measurePathBytes(context: Context, backend: Backend, path: String): Long =
         callDaemon(context, backend, 0L) { it.measurePathBytes(path) }
 
-    suspend fun readTextFile(context: Context, backend: Backend, path: String): String =
-        callDaemon(context, backend, "") { it.readTextFile(path).orEmpty() }
+    suspend fun readTextFile(context: Context, backend: Backend, path: String): String = withContext(Dispatchers.IO) {
+        val inline = callDaemon(context, backend, "") { it.readTextFile(path).orEmpty() }
+        if (inline.isNotEmpty()) return@withContext inline
+        val pfd = openFileDescriptor(context, backend, path, "r") ?: return@withContext ""
+        try {
+            ParcelFileDescriptor.AutoCloseInputStream(pfd).bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            ""
+        }
+    }
 
-    suspend fun writeTextFile(context: Context, backend: Backend, path: String, content: String): Boolean =
-        callDaemonBoolean(context, backend) { it.writeTextFile(path, content) }
+    suspend fun writeTextFile(context: Context, backend: Backend, path: String, content: String): Boolean = withContext(Dispatchers.IO) {
+        if (content.length <= MAX_INLINE_TEXT_CHARS) {
+            return@withContext callDaemonBoolean(context, backend) { it.writeTextFile(path, content) }
+        }
+        val pfd = openFileDescriptor(context, backend, path, "wt") ?: return@withContext false
+        try {
+            ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { rawOut ->
+                rawOut.writer(Charsets.UTF_8).use { w ->
+                    w.write(content)
+                    w.flush()
+                }
+                runCatching { pfd.fileDescriptor.sync() }
+            }
+            true
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            false
+        }
+    }
 
     suspend fun mkdirs(context: Context, backend: Backend, path: String): Boolean =
         callDaemonBoolean(context, backend) { it.mkdirs(path) }
@@ -642,7 +779,7 @@ object RevDaemonClient {
         requestJson: String,
         outFd: ParcelFileDescriptor,
         onProgress: (Int, String, String, Long, Long) -> Unit = { _, _, _, _, _ -> }
-    ): JSONObject = callDaemonJson(context, backend) { d ->
+    ): JSONObject = callDaemonJson(context, backend, allowRetryOnDisconnect = false) { d ->
         d.packArchiveToFd(requestJson, outFd, progressCallback(onProgress))
     }
 
@@ -652,7 +789,7 @@ object RevDaemonClient {
         inFd: ParcelFileDescriptor,
         requestJson: String,
         onProgress: (Int, String, String, Long, Long) -> Unit = { _, _, _, _, _ -> }
-    ): JSONObject = callDaemonJson(context, backend) { d ->
+    ): JSONObject = callDaemonJson(context, backend, allowRetryOnDisconnect = false) { d ->
         d.unpackArchiveFromFd(inFd, requestJson, progressCallback(onProgress))
     }
 
@@ -724,6 +861,13 @@ object RevDaemonClient {
     }
 
     private suspend fun unbindLocked(appCtx: Context) {
+        val prevBinder = activeBinder
+        val prevDeath = activeDeathRecipient
+        if (prevBinder != null && prevDeath != null) {
+            runCatching { prevBinder.unlinkToDeath(prevDeath, 0) }
+        }
+        activeBinder = null
+        activeDeathRecipient = null
         if (activeRootConn != null || activeShizukuConn != null || activeShizukuArgs != null) {
             withContext(Dispatchers.Main.immediate) {
                 activeRootConn?.let { conn ->

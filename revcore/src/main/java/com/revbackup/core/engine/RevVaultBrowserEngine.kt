@@ -190,8 +190,9 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
 
             if (files.isEmpty() && !src.isFile) {
                 val mirror = File(context.cacheDir, "rootmirror_${System.currentTimeMillis()}").apply { mkdirs() }
-                val r = RootShell.execRoot(
-                    "cp -a '${src.absolutePath}/.' '${mirror.absolutePath}/' && chmod -R a+rX '${mirror.absolutePath}'",
+                val r = RootShell.execRootArgs(
+                    "cp -a -- \"\$1/.\" \"\$2/\" && chmod -R a+rX -- \"\$2\"",
+                    listOf(src.absolutePath, mirror.absolutePath),
                     timeoutSec = 600
                 )
                 if (r.exitCode == 0) {
@@ -211,30 +212,33 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
 
             val startMs = System.currentTimeMillis()
             val noComp = CompressionCodec.fromApiKey(compression) == CompressionCodec.NONE
-            ZipOutputStream(BufferedOutputStream(FileOutputStream(zipFile))).use { zos ->
-                zos.setLevel(if (noComp) java.util.zip.Deflater.NO_COMPRESSION else java.util.zip.Deflater.BEST_SPEED)
-                if (files.isEmpty()) {
-                    // Match Swift Backup: empty folders back up cleanly as a valid Base backup.
-                    val dirEntry = ZipEntry("${src.name.trimEnd('/')}/").apply {
-                        if (preserveTimestamps && src.lastModified() > 0L) time = src.lastModified()
-                    }
-                    zos.putNextEntry(dirEntry)
-                    zos.closeEntry()
-                    onProgress(75, "archiving", src.name)
-                } else {
-                    files.forEachIndexed { idx, file ->
-                        val rel = if (src.isFile) file.name else file.relativeTo(base).path
-                        val entry = ZipEntry(rel).apply {
-                            if (preserveTimestamps) time = file.lastModified()
+            try {
+                ZipOutputStream(BufferedOutputStream(FileOutputStream(zipFile))).use { zos ->
+                    zos.setLevel(if (noComp) java.util.zip.Deflater.NO_COMPRESSION else java.util.zip.Deflater.BEST_SPEED)
+                    if (files.isEmpty()) {
+                        // Match Swift Backup: empty folders back up cleanly as a valid Base backup.
+                        val dirEntry = ZipEntry("${src.name.trimEnd('/')}/").apply {
+                            if (preserveTimestamps && src.lastModified() > 0L) time = src.lastModified()
                         }
-                        zos.putNextEntry(entry)
-                        BufferedInputStream(FileInputStream(file)).use { it.copyTo(zos, 64 * 1024) }
+                        zos.putNextEntry(dirEntry)
                         zos.closeEntry()
-                        onProgress(20 + ((idx + 1) * 55 / files.size.coerceAtLeast(1)), "archiving", rel)
+                        onProgress(75, "archiving", src.name)
+                    } else {
+                        files.forEachIndexed { idx, file ->
+                            val rel = if (src.isFile) file.name else file.relativeTo(base).path
+                            val entry = ZipEntry(rel).apply {
+                                if (preserveTimestamps) time = file.lastModified()
+                            }
+                            zos.putNextEntry(entry)
+                            BufferedInputStream(FileInputStream(file)).use { it.copyTo(zos, 64 * 1024) }
+                            zos.closeEntry()
+                            onProgress(20 + ((idx + 1) * 55 / files.size.coerceAtLeast(1)), "archiving", rel)
+                        }
                     }
                 }
+            } finally {
+                if (base != src) runCatching { base.deleteRecursively() }
             }
-            if (base != src) runCatching { base.deleteRecursively() }
 
             val encrypted = passphrase.isNotBlank()
             val finalFile = if (encrypted) {

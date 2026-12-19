@@ -66,7 +66,8 @@ class RunRestoreUseCase(
         val skipReason = RevSecurityGuards.skipReasonForPackage(
             packageName = resolvedPkg,
             activeMode = privilege.mode,
-            selfPackage = selfPackageName
+            selfPackage = selfPackageName,
+            shizukuBackendActive = daemonBackend == RevDaemonClient.Backend.SHIZUKU
         )
         if (skipReason != null) {
             return RevResult.Err(RevError.InvalidInput(skipReason, "ERR_SKIPPED_PACKAGE"))

@@ -95,7 +95,7 @@ object SecurityValidators {
      * POSIX-safe single-quote escaping for passing positional arguments to shell scripts.
      */
     fun shellSingleQuote(value: String): String =
-        "'" + value.replace("'", "'\"'\"'") + "'"
+        "'" + value.replace("'", "'\\''") + "'"
 
     fun computeSha256(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")

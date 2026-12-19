@@ -251,10 +251,12 @@ internal object RevDaemonBinderFastOps {
         }.getOrDefault(false)
         if (!flagsApplied) return null
 
-        val preferredInstaller = when {
-            installerPackage.isNotBlank() && RevSecurityGuards.isValidPackageName(installerPackage) -> installerPackage
-            else -> "com.android.shell"
-        }
+        val hasValidTargetInstaller =
+            installerPackage.isNotBlank() && RevSecurityGuards.isValidPackageName(installerPackage)
+        val preferredInstaller = if (hasValidTargetInstaller) installerPackage else "com.android.shell"
+        // Under ADB Shizuku (uid 2000), createSession's callingPackage argument MUST belong to uid 2000 ("com.android.shell"),
+        // while SessionParams.setInstallerPackageName(installerPackage) on Android 14+ sets the target install source.
+        val initialSessionCaller = if (Process.myUid() == 2000) "com.android.shell" else preferredInstaller
 
         fun invokeCreateSession(installerPkg: String): Int? = runCatching {
             val cls = installerSvc.javaClass
@@ -282,14 +284,21 @@ internal object RevDaemonBinderFastOps {
             null
         }.getOrNull()
 
-        var usedFallbackShellInstaller = false
-        val sessionId = invokeCreateSession(preferredInstaller) ?: run {
-            if (preferredInstaller != "com.android.shell" && Process.myUid() == 2000) {
+        var usedFallbackShellInstaller = (initialSessionCaller == "com.android.shell" && preferredInstaller != "com.android.shell")
+        val sessionId = invokeCreateSession(initialSessionCaller) ?: run {
+            var retryId: Int? = null
+            if (initialSessionCaller != "com.android.shell") {
                 usedFallbackShellInstaller = true
-                invokeCreateSession("com.android.shell")
-            } else {
-                null
+                retryId = invokeCreateSession("com.android.shell")
             }
+            // On Android 14+ de-Googled / MicroG ROMs where Play Store is absent, SessionParams.setInstallerPackageName
+            // can cause createSession to reject the unknown target installer package; clear and retry cleanly.
+            if (retryId == null && Build.VERSION.SDK_INT >= 34 && hasValidTargetInstaller) {
+                runCatching { params.setInstallerPackageName(null) }
+                usedFallbackShellInstaller = true
+                retryId = invokeCreateSession("com.android.shell")
+            }
+            retryId
         } ?: return null
 
         fun abandonQuietly() {
@@ -382,6 +391,16 @@ internal object RevDaemonBinderFastOps {
         }
 
         val intentSender: IntentSender = runCatching {
+            // Prefer Parcel.writeStrongBinder + IntentSender.readIntentSenderOrNullFromParcel (Swift InstallerSourceProxy parity)
+            val parcel = Parcel.obtain()
+            try {
+                parcel.writeStrongBinder(iIntentSenderBinder)
+                parcel.setDataPosition(0)
+                IntentSender.readIntentSenderOrNullFromParcel(parcel)
+            } finally {
+                parcel.recycle()
+            }
+        }.getOrNull() ?: runCatching {
             val iisCls = Class.forName("android.content.IIntentSender")
             val stubCls = Class.forName("android.content.IIntentSender\$Stub")
             val iisProxy = stubCls.getMethod("asInterface", IBinder::class.java).invoke(null, iIntentSenderBinder)
@@ -896,9 +915,9 @@ internal object RevDaemonBinderFastOps {
     fun setApplicationEnabledSettingFast(packageName: String, userId: Int, enabledState: Int): Boolean {
         if (!RevSecurityGuards.isValidPackageName(packageName) || userId < 0 || userId > 9999) return false
         if (enabledState !in 0..4) return false
-        return runCatching {
-            val pm = getPackageManager() ?: return false
-            val m = cachedPmSetAppEnabled ?: pm.javaClass.getMethod(
+        val pm = getPackageManager() ?: return false
+        val m = runCatching {
+            cachedPmSetAppEnabled ?: pm.javaClass.getMethod(
                 "setApplicationEnabledSetting",
                 String::class.java,
                 Int::class.javaPrimitiveType,
@@ -906,9 +925,22 @@ internal object RevDaemonBinderFastOps {
                 Int::class.javaPrimitiveType,
                 String::class.java
             ).also { cachedPmSetAppEnabled = it }
-            m.invoke(pm, packageName, enabledState, 0, userId, "com.android.shell")
-            true
-        }.getOrDefault(false)
+        }.getOrNull() ?: return false
+        // Android 14/15 PackageManagerService validates callingPackage against Binder.getCallingUid():
+        // uid 2000 owns "com.android.shell", whereas uid 0 must pass null / "root" (passing "com.android.shell" as uid 0 throws SecurityException).
+        val callerCandidates = if (Process.myUid() == 2000) {
+            listOf<String?>("com.android.shell")
+        } else {
+            listOf<String?>(null, "root", "com.android.shell")
+        }
+        for (caller in callerCandidates) {
+            val ok = runCatching {
+                m.invoke(pm, packageName, enabledState, 0, userId, caller)
+                true
+            }.getOrDefault(false)
+            if (ok) return true
+        }
+        return false
     }
 
     /**

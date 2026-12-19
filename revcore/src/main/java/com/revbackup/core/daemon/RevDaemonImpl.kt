@@ -34,11 +34,22 @@ class RevDaemonImpl(
     @Volatile
     private var cachedExpectedAppId: Int = if (expectedCallerUid > 0) expectedCallerUid % 100_000 else -1
 
+    private fun isActualRootUid(): Boolean = Process.myUid() == 0
+
     private fun resolveBypassPath(rawPath: String): String {
         // Only actual uid 0 (Root daemon or root-backed Shizuku) can access /data/media/<userId> directly;
         // ADB Shizuku (uid 2000 / shell) must remain on /storage/emulated/<userId> due to SELinux media_rw isolation.
-        val isActualRoot = Process.myUid() == 0
-        return RevPathResolver.resolvePrivilegedPath(rawPath, userId = 0, isRooted = isActualRoot)
+        return RevPathResolver.resolvePrivilegedPath(rawPath, userId = 0, isRooted = isActualRootUid())
+    }
+
+    private fun rejectIfRootRequiredForPath(rawOrResolvedPath: String): String? {
+        if (!isActualRootUid() && RevSecurityGuards.isRootOnlyPath(rawOrResolvedPath)) {
+            return errorJson(
+                "ERR_ROOT_REQUIRED",
+                "Root access (uid 0) is required to access $rawOrResolvedPath; Shizuku (ADB) cannot access private app or system directories"
+            )
+        }
+        return null
     }
 
     // Serializes PackageInstaller sessions so concurrent batch restore workers can overlap
@@ -48,17 +59,23 @@ class RevDaemonImpl(
     private fun enforceCallerAuthorized() {
         val callingUid = Binder.getCallingUid()
         val myUid = Process.myUid()
-        if (callingUid == myUid) return
+        // Only bypass appId check for genuine in-process calls (same UID AND same PID).
+        // Under Shizuku (uid 2000), external shell/ADB processes also have uid 2000 with a different PID
+        // and MUST NOT be allowed to invoke RevDaemon!
+        if (callingUid == myUid && Binder.getCallingPid() == Process.myPid()) return
         var expectedAppId = cachedExpectedAppId
-        if (expectedAppId <= 0) {
+        if (expectedAppId < Process.FIRST_APPLICATION_UID) {
             val resolved = resolveRevBackupUidFromPackagesList()
-            if (resolved > 0) {
+            if (resolved >= Process.FIRST_APPLICATION_UID) {
                 expectedAppId = resolved % 100_000
                 cachedExpectedAppId = expectedAppId
             }
         }
         val callingAppId = callingUid % 100_000
-        if (expectedAppId <= 0 || callingAppId != expectedAppId) {
+        if (expectedAppId < Process.FIRST_APPLICATION_UID ||
+            callingAppId < Process.FIRST_APPLICATION_UID ||
+            callingAppId != expectedAppId
+        ) {
             throw SecurityException(
                 "ERR_UNAUTHORIZED_CALLER: UID $callingUid (appId $callingAppId) is not authorized to invoke RevDaemon (expected appId $expectedAppId)"
             )
@@ -99,6 +116,7 @@ class RevDaemonImpl(
     override fun statPath(path: String): String {
         enforceCallerAuthorized()
         val resolved = resolveBypassPath(path)
+        rejectIfRootRequiredForPath(resolved)?.let { return JSONObject().put("exists", false).put("code", "ERR_ROOT_REQUIRED").put("error", "ERR_ROOT_REQUIRED").toString() }
         if (!RevSecurityGuards.isAllowedReadPath(resolved)) {
             return JSONObject().put("exists", false).put("error", "ERR_PATH_REJECTED").toString()
         }
@@ -112,15 +130,18 @@ class RevDaemonImpl(
     override fun listDir(path: String): String {
         enforceCallerAuthorized()
         val resolved = resolveBypassPath(path)
+        rejectIfRootRequiredForPath(resolved)?.let { return it }
         if (!RevSecurityGuards.isAllowedReadPath(resolved)) {
-            return JSONObject().put("ok", false).put("error", "ERR_PATH_REJECTED").toString()
+            return JSONObject().put("ok", false).put("code", "ERR_PATH_REJECTED").put("error", "ERR_PATH_REJECTED").toString()
         }
         val dir = File(resolved)
         if (!dir.exists() || !dir.isDirectory) {
-            return JSONObject().put("ok", false).put("entries", JSONArray()).toString()
+            return JSONObject().put("ok", false).put("code", "ERR_NOT_FOUND").put("entries", JSONArray()).toString()
         }
+        val allChildren = dir.listFiles()?.sortedBy { it.name }.orEmpty()
+        val truncated = allChildren.size > MAX_INLINE_LIST_DIR_ENTRIES
         val arr = JSONArray()
-        dir.listFiles()?.sortedBy { it.name }?.forEach { child ->
+        for (child in allChildren.take(MAX_INLINE_LIST_DIR_ENTRIES)) {
             val st = RevPosixFs.fastStat(child)
             arr.put(
                 JSONObject()
@@ -133,12 +154,18 @@ class RevDaemonImpl(
                     .put("mtime", st.mtimeSec)
             )
         }
-        return JSONObject().put("ok", true).put("entries", arr).toString()
+        return JSONObject()
+            .put("ok", true)
+            .put("totalCount", allChildren.size)
+            .put("truncated", truncated)
+            .put("entries", arr)
+            .toString()
     }
 
     override fun measurePathBytes(path: String): Long {
         enforceCallerAuthorized()
         val resolved = resolveBypassPath(path)
+        if (rejectIfRootRequiredForPath(resolved) != null) return 0L
         if (!RevSecurityGuards.isAllowedReadPath(resolved)) return 0L
         val root = File(resolved)
         if (!RevPosixFs.isReadableLinkOrFile(root)) return 0L
@@ -159,36 +186,57 @@ class RevDaemonImpl(
 
     override fun readTextFile(path: String): String {
         enforceCallerAuthorized()
-        if (!RevSecurityGuards.isAllowedReadPath(path)) return ""
-        val f = File(path)
-        if (!f.exists() || !f.isFile || f.length() > 4 * 1024 * 1024L) return ""
+        val resolved = resolveBypassPath(path)
+        if (rejectIfRootRequiredForPath(resolved) != null) return ""
+        if (!RevSecurityGuards.isAllowedReadPath(resolved)) return ""
+        val f = File(resolved)
+        // Cap direct Binder String parcel at 256 KiB; larger files stream via openFileDescriptor in RevDaemonClient.
+        if (!f.exists() || !f.isFile || f.length() > MAX_INLINE_TEXT_BYTES) return ""
         return runCatching { f.readText() }.getOrDefault("")
     }
 
     override fun writeTextFile(path: String, content: String): Boolean {
         enforceCallerAuthorized()
-        if (!RevSecurityGuards.isAllowedWritePath(path)) return false
+        if (content.length > MAX_INLINE_TEXT_BYTES) return false
+        val resolved = resolveBypassPath(path)
+        if (rejectIfRootRequiredForPath(resolved) != null) return false
+        if (!RevSecurityGuards.isAllowedWritePath(resolved)) return false
         return runCatching {
-            val f = File(path)
-            f.parentFile?.mkdirs()
-            f.writeText(content)
-            true
+            val f = File(resolved)
+            val parent = f.parentFile?.apply { mkdirs() } ?: return false
+            val tmp = File(parent, ".${f.name}.${System.nanoTime()}.tmp")
+            try {
+                java.io.FileOutputStream(tmp).use { fos ->
+                    fos.write(content.toByteArray(Charsets.UTF_8))
+                    fos.flush()
+                    runCatching { fos.fd.sync() }
+                }
+                RevPosixFs.atomicReplaceFile(tmp, f)
+                RevPosixFs.alignMediaOwnership(f)
+                true
+            } finally {
+                runCatching { if (tmp.exists()) tmp.delete() }
+            }
         }.getOrDefault(false)
     }
 
     override fun mkdirs(path: String): Boolean {
         enforceCallerAuthorized()
-        if (!RevSecurityGuards.isAllowedWritePath(path)) return false
-        val f = File(path)
+        val resolved = resolveBypassPath(path)
+        if (rejectIfRootRequiredForPath(resolved) != null) return false
+        if (!RevSecurityGuards.isAllowedWritePath(resolved)) return false
+        val f = File(resolved)
         return f.exists() || f.mkdirs()
     }
 
     override fun deletePath(path: String): Boolean {
         enforceCallerAuthorized()
-        if (!RevSecurityGuards.isAllowedWritePath(path)) return false
-        val canonical = runCatching { File(path).canonicalPath }.getOrNull() ?: return false
+        val resolved = resolveBypassPath(path)
+        if (rejectIfRootRequiredForPath(resolved) != null) return false
+        if (!RevSecurityGuards.isAllowedWritePath(resolved)) return false
+        val canonical = runCatching { File(resolved).canonicalPath }.getOrNull() ?: return false
         if (RevSecurityGuards.ALLOWED_WRITE_ROOTS.any { it.trimEnd('/') == canonical }) return false
-        return RevPosixFs.deleteRecursivelyNoFollow(File(path))
+        return RevPosixFs.deleteRecursivelyNoFollow(File(resolved))
     }
 
     override fun packDirectory(
@@ -224,6 +272,8 @@ class RevDaemonImpl(
         enforceCallerAuthorized()
         val resolvedSrc = resolveBypassPath(sourceDir)
         val resolvedOut = resolveBypassPath(outArchivePath)
+        rejectIfRootRequiredForPath(resolvedSrc)?.let { return it }
+        rejectIfRootRequiredForPath(resolvedOut)?.let { return it }
         if (!RevSecurityGuards.isAllowedReadPath(resolvedSrc) || !RevSecurityGuards.isAllowedWritePath(resolvedOut)) {
             return errorJson("ERR_PATH_REJECTED", "Source or output path is outside allowed boundaries")
         }
@@ -277,6 +327,8 @@ class RevDaemonImpl(
         enforceCallerAuthorized()
         val resolvedArchive = resolveBypassPath(archivePath)
         val resolvedTarget = resolveBypassPath(targetDir)
+        rejectIfRootRequiredForPath(resolvedArchive)?.let { return it }
+        rejectIfRootRequiredForPath(resolvedTarget)?.let { return it }
         if (!RevSecurityGuards.isAllowedReadPath(resolvedArchive) || !RevSecurityGuards.isAllowedWritePath(resolvedTarget)) {
             return errorJson("ERR_PATH_REJECTED", "Archive or target path is outside allowed boundaries")
         }
@@ -384,6 +436,7 @@ class RevDaemonImpl(
         }
         if (sourceDataDir.isNotBlank()) {
             val resolvedCe = resolveBypassPath(sourceDataDir)
+            rejectIfRootRequiredForPath(resolvedCe)?.let { return it }
             if (!RevSecurityGuards.isAllowedReadPath(resolvedCe)) {
                 return errorJson("ERR_PATH_REJECTED", "Disallowed source data path")
             }
@@ -403,10 +456,12 @@ class RevDaemonImpl(
             }
         }
         if (sourceDeDataDir.isNotBlank()) {
-            if (!RevSecurityGuards.isAllowedReadPath(sourceDeDataDir)) {
+            val resolvedDe = resolveBypassPath(sourceDeDataDir)
+            rejectIfRootRequiredForPath(resolvedDe)?.let { return it }
+            if (!RevSecurityGuards.isAllowedReadPath(resolvedDe)) {
                 return errorJson("ERR_PATH_REJECTED", "Disallowed source DE path")
             }
-            resolveExistingDir(sourceDeDataDir)?.let { deDir ->
+            resolveExistingDir(resolvedDe)?.let { deDir ->
                 sources.add(
                     RevArchiveEngine.TreeSource(
                         rootDir = deDir,
@@ -526,6 +581,7 @@ class RevDaemonImpl(
         val targets = mutableListOf<RevArchiveEngine.RestoreTarget>()
         if (targetDataDir.isNotBlank()) {
             val resolvedTarget = resolveBypassPath(targetDataDir)
+            rejectIfRootRequiredForPath(resolvedTarget)?.let { return it }
             if (!RevSecurityGuards.isAllowedWritePath(resolvedTarget)) {
                 return errorJson("ERR_PATH_REJECTED", "Disallowed target data path")
             }
@@ -552,13 +608,15 @@ class RevDaemonImpl(
             )
         }
         if (targetDeDataDir.isNotBlank()) {
-            if (!RevSecurityGuards.isAllowedWritePath(targetDeDataDir)) {
+            val resolvedDeTarget = resolveBypassPath(targetDeDataDir)
+            rejectIfRootRequiredForPath(resolvedDeTarget)?.let { return it }
+            if (!RevSecurityGuards.isAllowedWritePath(resolvedDeTarget)) {
                 return errorJson("ERR_PATH_REJECTED", "Disallowed target DE data path")
             }
             targets.add(
                 RevArchiveEngine.RestoreTarget(
                     archivePrefix = "de",
-                    targetDir = File(targetDeDataDir),
+                    targetDir = File(resolvedDeTarget),
                     targetUid = targetUid,
                     targetGid = targetGid,
                     cacheGid = cacheGid,
@@ -926,11 +984,14 @@ class RevDaemonImpl(
 
     override fun readPackageSsaid(packageName: String, userId: Int): String {
         enforceCallerAuthorized()
+        if (!isActualRootUid()) return errorJson("ERR_ROOT_REQUIRED", "Reading SSAID requires root access (uid 0)")
         return RevDaemonSystemOps.readPackageSsaid(packageName, userId).toString()
     }
 
     override fun writePackageSsaid(packageName: String, userId: Int, ssaidHex: String): Boolean {
         enforceCallerAuthorized()
+        if (!isActualRootUid()) return false
+        if (RevSecurityGuards.isProtectedDaemonTarget(packageName, modeLabel)) return false
         return RevDaemonSystemOps.writePackageSsaid(packageName, userId, ssaidHex)
     }
 
@@ -1115,7 +1176,13 @@ class RevDaemonImpl(
 
     override fun listSystemSettings(namespace: String): String {
         enforceCallerAuthorized()
-        return RevDaemonSystemOps.listSystemSettings(namespace).toString()
+        val res = RevDaemonSystemOps.listSystemSettings(namespace)
+        val out = res.optString("output", "")
+        if (out.length > MAX_INLINE_BINDER_JSON_CHARS) {
+            res.put("output", out.substring(0, MAX_INLINE_BINDER_JSON_CHARS))
+            res.put("truncated", true)
+        }
+        return res.toString()
     }
 
     override fun putSystemSetting(namespace: String, key: String, value: String): Boolean {
@@ -1150,6 +1217,7 @@ class RevDaemonImpl(
         callback: IRevProgressCallback?
     ): String {
         enforceCallerAuthorized()
+        if (!isActualRootUid()) return errorJson("ERR_ROOT_REQUIRED", "Backing up $category system data requires root access (uid 0)")
         val resolvedOut = resolveBypassPath(outArchivePath)
         val res = RevDaemonSystemOps.backupSystemPhoneData(category, resolvedOut, passphrase, callback)
         RevPosixFs.alignMediaOwnership(File(resolvedOut))
@@ -1163,12 +1231,14 @@ class RevDaemonImpl(
         callback: IRevProgressCallback?
     ): String {
         enforceCallerAuthorized()
+        if (!isActualRootUid()) return errorJson("ERR_ROOT_REQUIRED", "Restoring $category system data requires root access (uid 0)")
         val resolvedIn = resolveBypassPath(archivePath)
         return RevDaemonSystemOps.restoreSystemPhoneData(category, resolvedIn, passphrase, callback).toString()
     }
 
     override fun listSysMountEntries(): String {
         enforceCallerAuthorized()
+        if (!isActualRootUid()) return errorJson("ERR_ROOT_REQUIRED", "SysMount requires root access (uid 0)")
         return RevDaemonSystemOps.listSysMountEntries().toString()
     }
 
@@ -1179,6 +1249,10 @@ class RevDaemonImpl(
         privApp: Boolean
     ): String {
         enforceCallerAuthorized()
+        if (!isActualRootUid()) return errorJson("ERR_ROOT_REQUIRED", "SysMount requires root access (uid 0)")
+        if (RevSecurityGuards.isProtectedDaemonTarget(packageName, modeLabel)) {
+            return errorJson("ERR_SKIPPED_PACKAGE", "Refusing to system-mount protected package $packageName")
+        }
         return RevDaemonSystemOps.mountSystemApp(
             packageName, apkPath, splitPaths?.toList().orEmpty(), privApp
         ).toString()
@@ -1186,16 +1260,20 @@ class RevDaemonImpl(
 
     override fun unmountSystemApp(packageName: String): Boolean {
         enforceCallerAuthorized()
+        if (!isActualRootUid()) return false
+        if (RevSecurityGuards.isProtectedDaemonTarget(packageName, modeLabel)) return false
         return RevDaemonSystemOps.unmountSystemApp(packageName)
     }
 
     override fun runSysMountMaintenance(): String {
         enforceCallerAuthorized()
+        if (!isActualRootUid()) return errorJson("ERR_ROOT_REQUIRED", "SysMount requires root access (uid 0)")
         return RevDaemonSystemOps.runSysMountMaintenance().toString()
     }
 
     override fun runRclone(configPath: String, args: Array<out String>?, timeoutSec: Int): String {
         enforceCallerAuthorized()
+        if (!isActualRootUid()) return JSONObject().put("exitCode", -1).put("output", "ERR_ROOT_REQUIRED: rclone daemon execution requires root").toString()
         return RevDaemonSystemOps.runRclone(configPath, args?.toList().orEmpty(), timeoutSec).toString()
     }
 
@@ -1207,6 +1285,7 @@ class RevDaemonImpl(
         callback: IRevProgressCallback?
     ): String {
         enforceCallerAuthorized()
+        if (!isActualRootUid()) return errorJson("ERR_ROOT_REQUIRED", "/data/adb backup requires root access (uid 0)")
         val resolvedOut = resolveBypassPath(outArchivePath)
         val res = RevDaemonSystemOps.backupAdbSubtree(adbSourcePath, resolvedOut, passphrase, callback)
         RevPosixFs.alignMediaOwnership(File(resolvedOut))
@@ -1220,13 +1299,16 @@ class RevDaemonImpl(
         callback: IRevProgressCallback?
     ): String {
         enforceCallerAuthorized()
+        if (!isActualRootUid()) return errorJson("ERR_ROOT_REQUIRED", "/data/adb restore requires root access (uid 0)")
         val resolvedIn = resolveBypassPath(archivePath)
         return RevDaemonSystemOps.restoreAdbSubtree(resolvedIn, adbTargetPath, passphrase, callback).toString()
     }
 
     override fun readNotificationPolicyXml(): String {
         enforceCallerAuthorized()
-        return RevDaemonSystemOps.readNotificationPolicyXml()
+        val xml = RevDaemonSystemOps.readNotificationPolicyXml()
+        // Guard against Binder 1 MiB transaction limit; per-package callers should use readNotificationPolicyPackage.
+        return if (xml.length <= MAX_INLINE_BINDER_JSON_CHARS) xml else ""
     }
 
     override fun writeNotificationPolicyPackage(packageName: String, packageBlockXml: String): Boolean {
@@ -1313,6 +1395,7 @@ class RevDaemonImpl(
     override fun openFileDescriptor(path: String, mode: String): ParcelFileDescriptor? {
         enforceCallerAuthorized()
         val resolved = resolveBypassPath(path)
+        if (rejectIfRootRequiredForPath(resolved) != null) return null
         val cleanMode = mode.trim().lowercase()
         val pfdMode = when (cleanMode) {
             "r" -> {
@@ -1352,7 +1435,7 @@ class RevDaemonImpl(
     ): String {
         enforceCallerAuthorized()
         if (outFd == null) return errorJson("ERR_INVALID_FD", "Missing output ParcelFileDescriptor")
-        return runCatching {
+        return try {
             val req = JSONObject(requestJson)
             if (req.optString("format") == "sba1" && com.revbackup.core.sba.RevNativeBridge.isAvailable) {
                 val rootsArr = req.optJSONArray("roots") ?: JSONArray()
@@ -1361,8 +1444,8 @@ class RevDaemonImpl(
                 for (i in 0 until rootsArr.length()) {
                     val o = rootsArr.getJSONObject(i)
                     val resolved = resolveBypassPath(o.getString("dir"))
+                    rejectIfRootRequiredForPath(resolved)?.let { return it }
                     if (!RevSecurityGuards.isAllowedReadPath(resolved)) {
-                        outFd.close()
                         return errorJson("ERR_PATH_REJECTED", "Source path outside allowed read boundaries")
                     }
                     dirs.add(resolved)
@@ -1404,7 +1487,6 @@ class RevDaemonImpl(
                     worker.join()
                     val snap = com.revbackup.core.sba.RevNativeBridge.readProgress(handle)
                     val errMsg = com.revbackup.core.sba.RevNativeBridge.nativeReadProgressError(handle)
-                    runCatching { outFd.close() }
                     if (snap.errorCode != 0) {
                         val code = if (snap.errorCode == -125) "ERR_CANCELLED" else "ERR_SBA_PACK"
                         return errorJson(code, errMsg.ifBlank { "Native SBA pack failed: ${snap.errorCode}" })
@@ -1432,8 +1514,8 @@ class RevDaemonImpl(
             for (i in 0 until srcArray.length()) {
                 val item = srcArray.getJSONObject(i)
                 val resolvedRoot = resolveBypassPath(item.getString("rootDir"))
+                rejectIfRootRequiredForPath(resolvedRoot)?.let { return it }
                 if (!RevSecurityGuards.isAllowedReadPath(resolvedRoot)) {
-                    outFd.close()
                     return errorJson("ERR_PATH_REJECTED", "Source path outside allowed read boundaries")
                 }
                 val dir = File(resolvedRoot)
@@ -1464,7 +1546,6 @@ class RevDaemonImpl(
                 )
             }
             if (sources.isEmpty()) {
-                outFd.close()
                 return JSONObject().put("ok", false).put("empty", true).put("code", "ERR_NOT_FOUND").toString()
             }
             val stats = ParcelFileDescriptor.AutoCloseOutputStream(outFd).use { rawOut ->
@@ -1490,9 +1571,10 @@ class RevDaemonImpl(
                 .put("skippedSpecial", stats.skippedSpecial)
                 .put("warnings", JSONArray(stats.warnings))
                 .toString()
-        }.getOrElse { err ->
-            runCatching { outFd.close() }
+        } catch (err: Throwable) {
             errorJson("ERR_PACK_FD", err.message ?: "FD archive pack failed")
+        } finally {
+            runCatching { outFd.close() }
         }
     }
 
@@ -1503,7 +1585,7 @@ class RevDaemonImpl(
     ): String {
         enforceCallerAuthorized()
         if (inFd == null) return errorJson("ERR_INVALID_FD", "Missing input ParcelFileDescriptor")
-        return runCatching {
+        return try {
             val req = JSONObject(requestJson)
             if (req.optString("format") == "sba1" && com.revbackup.core.sba.RevNativeBridge.isAvailable) {
                 val rootsArr = req.optJSONArray("roots") ?: JSONArray()
@@ -1512,8 +1594,8 @@ class RevDaemonImpl(
                 for (i in 0 until rootsArr.length()) {
                     val o = rootsArr.getJSONObject(i)
                     val resolved = resolveBypassPath(o.getString("dir"))
+                    rejectIfRootRequiredForPath(resolved)?.let { return it }
                     if (!RevSecurityGuards.isAllowedWritePath(resolved)) {
-                        inFd.close()
                         return errorJson("ERR_PATH_REJECTED", "Target path outside allowed write boundaries")
                     }
                     names.add(o.getString("entry"))
@@ -1551,7 +1633,6 @@ class RevDaemonImpl(
                     worker.join()
                     val snap = com.revbackup.core.sba.RevNativeBridge.readProgress(handle)
                     val errMsg = com.revbackup.core.sba.RevNativeBridge.nativeReadProgressError(handle)
-                    runCatching { inFd.close() }
                     if (snap.errorCode != 0) {
                         val isWrongPwd = snap.errorCode == -13 ||
                             errMsg.contains("Wrong password", ignoreCase = true) ||
@@ -1589,8 +1670,8 @@ class RevDaemonImpl(
             for (i in 0 until dstArray.length()) {
                 val item = dstArray.getJSONObject(i)
                 val resolvedTarget = resolveBypassPath(item.getString("targetDir"))
+                rejectIfRootRequiredForPath(resolvedTarget)?.let { return it }
                 if (!RevSecurityGuards.isAllowedWritePath(resolvedTarget)) {
-                    inFd.close()
                     return errorJson("ERR_PATH_REJECTED", "Target path outside allowed write boundaries")
                 }
                 val isPrivate = resolvedTarget.startsWith("/data/user/") ||
@@ -1609,7 +1690,6 @@ class RevDaemonImpl(
                 )
             }
             if (targets.isEmpty()) {
-                inFd.close()
                 return errorJson("ERR_INVALID_TARGET", "No restore targets specified")
             }
             val stats = ParcelFileDescriptor.AutoCloseInputStream(inFd).use { rawIn ->
@@ -1631,8 +1711,7 @@ class RevDaemonImpl(
                 .put("skippedSpecial", stats.skippedSpecial)
                 .put("warnings", JSONArray(stats.warnings))
                 .toString()
-        }.getOrElse { err ->
-            runCatching { inFd.close() }
+        } catch (err: Throwable) {
             val msg = err.message ?: "FD archive unpack failed"
             val code = when {
                 msg.contains("ERR_UID_NOT_FOUND") -> "ERR_UID_NOT_FOUND"
@@ -1640,6 +1719,8 @@ class RevDaemonImpl(
                 else -> "ERR_UNPACK_FD"
             }
             errorJson(code, msg)
+        } finally {
+            runCatching { inFd.close() }
         }
     }
 
@@ -1716,6 +1797,7 @@ class RevDaemonImpl(
         passphrase: String
     ): String {
         enforceCallerAuthorized()
+        if (!isActualRootUid()) return errorJson("ERR_ROOT_REQUIRED", "ART profile backup requires root access (uid 0)")
         val resolvedOut = resolveBypassPath(outArchivePath)
         val res = RevDaemonSystemOps.backupArtProfiles(packageName, userId, resolvedOut, passphrase)
         RevPosixFs.alignMediaOwnership(File(resolvedOut))
@@ -1746,6 +1828,7 @@ class RevDaemonImpl(
         passphrase: String
     ): String {
         enforceCallerAuthorized()
+        if (!isActualRootUid()) return errorJson("ERR_ROOT_REQUIRED", "ART profile restore requires root access (uid 0)")
         val resolvedIn = resolveBypassPath(archivePath)
         return RevDaemonSystemOps.restoreArtProfiles(
             packageName = packageName,
@@ -1761,6 +1844,10 @@ class RevDaemonImpl(
         JSONObject().put("ok", false).put("code", code).put("message", message).toString()
 
     companion object {
+        private const val MAX_INLINE_TEXT_BYTES = 256 * 1024L
+        private const val MAX_INLINE_LIST_DIR_ENTRIES = 2_500
+        private const val MAX_INLINE_BINDER_JSON_CHARS = 384 * 1024
+
         internal fun resolveRevBackupUidFromPackagesList(pkg: String = RevSecurityGuards.SELF_PACKAGE): Int {
             val fromFile = runCatching {
                 File("/data/system/packages.list").useLines { lines ->

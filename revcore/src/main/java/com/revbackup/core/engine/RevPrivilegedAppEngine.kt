@@ -160,7 +160,8 @@ class RevPrivilegedAppEngine(
         val skipReason = RevSecurityGuards.skipReasonForPackage(
             packageName = app.packageName,
             activeMode = privilegeModeForBackend(backend),
-            selfPackage = context.packageName
+            selfPackage = context.packageName,
+            shizukuBackendActive = backend == RevDaemonClient.Backend.SHIZUKU
         )
         if (skipReason != null) {
             return@withContext Result.failure(IllegalStateException("ERR_SKIPPED_PACKAGE: $skipReason"))
@@ -1327,7 +1328,8 @@ class RevPrivilegedAppEngine(
         val skipReason = RevSecurityGuards.skipReasonForPackage(
             packageName = pkg,
             activeMode = privilegeModeForBackend(backend),
-            selfPackage = context.packageName
+            selfPackage = context.packageName,
+            shizukuBackendActive = backend == RevDaemonClient.Backend.SHIZUKU
         )
         if (skipReason != null) {
             return@withContext Result.failure(IllegalStateException("ERR_SKIPPED_PACKAGE: $skipReason"))

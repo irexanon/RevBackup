@@ -91,11 +91,12 @@ object PrivilegeManager {
         val now = System.currentTimeMillis()
         val cached = _state.value
         val modePref = preferredMode
+        val liveBound = cached.activeDaemonBackend?.let { RevDaemonClient.isBoundAndAlive(it) } == true
         if (!forceRefresh &&
             cached.lastProbedAtMs > 0L &&
             cached.preferredMode == modePref &&
-            (now - cached.lastProbedAtMs) < PROBE_CACHE_TTL_MS &&
-            (!verifyDaemonPing || cached.activeDaemonBackend != null || cached.activeMode == PrivilegeMode.STANDARD)
+            (liveBound || (now - cached.lastProbedAtMs) < PROBE_CACHE_TTL_MS) &&
+            (!verifyDaemonPing || liveBound || cached.activeDaemonBackend != null || cached.activeMode == PrivilegeMode.STANDARD)
         ) {
             return@withLock cached
         }
@@ -122,15 +123,12 @@ object PrivilegeManager {
             val verifiedDaemon = if (verifyDaemonPing && next.activeDaemonBackend != null) {
                 if (RevDaemonClient.ping(appCtx, next.activeDaemonBackend) != null) {
                     next.activeDaemonBackend
-                } else if (next.activeMode == PrivilegeMode.ROOT &&
+                } else if (next.activeDaemonBackend == RevDaemonClient.Backend.ROOT &&
                     shizukuStatus.running && shizukuStatus.permissionGranted &&
-                    modePref == PrivilegeAccessPreference.AUTO
+                    (modePref == PrivilegeAccessPreference.AUTO ||
+                        (modePref == PrivilegeAccessPreference.ROOT && (shizukuStatus.uid == 0 || shizukuStatus.privilegeMode.equals("Root", ignoreCase = true))))
                 ) {
-                    val fb = if (shizukuStatus.privilegeMode.equals("Root", ignoreCase = true)) {
-                        RevDaemonClient.Backend.ROOT
-                    } else {
-                        RevDaemonClient.Backend.SHIZUKU
-                    }
+                    val fb = RevDaemonClient.Backend.SHIZUKU
                     if (RevDaemonClient.ping(appCtx, fb) != null) fb else null
                 } else {
                     null
@@ -162,13 +160,13 @@ object PrivilegeManager {
             PrivilegeAccessPreference.ROOT -> {
                 when {
                     rootBackend != RootBackend.NONE -> PrivilegeMode.ROOT to RevDaemonClient.Backend.ROOT
-                    shizukuReady && shizukuIsRoot -> PrivilegeMode.ROOT to RevDaemonClient.Backend.ROOT
+                    shizukuReady && shizukuIsRoot -> PrivilegeMode.ROOT to RevDaemonClient.Backend.SHIZUKU
                     else -> PrivilegeMode.STANDARD to null
                 }
             }
             PrivilegeAccessPreference.SHIZUKU -> {
                 when {
-                    shizukuReady && shizukuIsRoot -> PrivilegeMode.ROOT to RevDaemonClient.Backend.ROOT
+                    shizukuReady && shizukuIsRoot -> PrivilegeMode.ROOT to RevDaemonClient.Backend.SHIZUKU
                     shizukuReady -> PrivilegeMode.SHIZUKU to RevDaemonClient.Backend.SHIZUKU
                     else -> PrivilegeMode.STANDARD to null
                 }
@@ -176,7 +174,7 @@ object PrivilegeManager {
             PrivilegeAccessPreference.AUTO -> {
                 when {
                     rootBackend != RootBackend.NONE -> PrivilegeMode.ROOT to RevDaemonClient.Backend.ROOT
-                    shizukuReady && shizukuIsRoot -> PrivilegeMode.ROOT to RevDaemonClient.Backend.ROOT
+                    shizukuReady && shizukuIsRoot -> PrivilegeMode.ROOT to RevDaemonClient.Backend.SHIZUKU
                     shizukuReady -> PrivilegeMode.SHIZUKU to RevDaemonClient.Backend.SHIZUKU
                     else -> PrivilegeMode.STANDARD to null
                 }

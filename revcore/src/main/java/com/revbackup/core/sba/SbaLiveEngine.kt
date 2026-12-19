@@ -356,6 +356,13 @@ object SbaLiveEngine {
         var backupDir: File? = null
         try {
             coroutineContext.ensureActive()
+            val skipReason = RevSecurityGuards.skipReasonForPackage(
+                packageName = app.packageName,
+                activeMode = if (backend == RevDaemonClient.Backend.ROOT) com.revbackup.core.privilege.PrivilegeMode.ROOT else com.revbackup.core.privilege.PrivilegeMode.SHIZUKU,
+                selfPackage = context.packageName,
+                shizukuBackendActive = backend == RevDaemonClient.Backend.SHIZUKU
+            )
+            if (skipReason != null) error("ERR_SKIPPED_PACKAGE: $skipReason")
             val nowMs = System.currentTimeMillis()
             val dir = SbaLayoutManager.allocateBackupDir(store.backupsRoot, app.packageName, nowMs)
             backupDir = dir
@@ -877,7 +884,8 @@ object SbaLiveEngine {
             val skipReason = RevSecurityGuards.skipReasonForPackage(
                 packageName = pkg,
                 activeMode = if (backend == RevDaemonClient.Backend.ROOT) com.revbackup.core.privilege.PrivilegeMode.ROOT else com.revbackup.core.privilege.PrivilegeMode.SHIZUKU,
-                selfPackage = context.packageName
+                selfPackage = context.packageName,
+                shizukuBackendActive = backend == RevDaemonClient.Backend.SHIZUKU
             )
             if (skipReason != null) error("ERR_SKIPPED_PACKAGE: $skipReason")
 

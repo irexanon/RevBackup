@@ -298,6 +298,13 @@ object RootShell {
                 runCatching { shell.close() }
                 future.cancel(true)
                 return@withContext ShellResult(124, "", "Timed out after ${boundedSec}s")
+            } catch (ie: InterruptedException) {
+                future.cancel(true)
+                Thread.currentThread().interrupt()
+                throw kotlinx.coroutines.CancellationException("Root shell execution interrupted", ie)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                future.cancel(true)
+                throw ce
             } catch (_: Exception) {
                 // Fall back to direct su process below
             }

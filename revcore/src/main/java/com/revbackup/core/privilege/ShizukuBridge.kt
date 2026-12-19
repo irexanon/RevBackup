@@ -50,7 +50,8 @@ object ShizukuBridge {
             running = true,
             permissionGranted = permGranted,
             apiVersion = version,
-            privilegeMode = mode
+            privilegeMode = mode,
+            uid = uid
         )
     }
 

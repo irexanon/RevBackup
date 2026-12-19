@@ -35,12 +35,12 @@ object SbaDaemonBridge {
         archiveMetaJson: String = "{}",
         onProgress: (percent: Int, bytes: Long, entries: Long) -> Unit = { _, _, _ -> }
     ): Result<JSONObject> = withContext(Dispatchers.IO) {
-        val tmpFile = SbaLayoutManager.tempSiblingFile(outputArchiveFile)
         outputArchiveFile.parentFile?.mkdirs()
 
         var lastErr: Throwable? = null
         repeat(2) { attempt ->
             coroutineContext.ensureActive()
+            val tmpFile = SbaLayoutManager.tempSiblingFile(outputArchiveFile)
             try {
                 var packRes: JSONObject? = null
                 val pfd = ParcelFileDescriptor.open(
@@ -99,6 +99,11 @@ object SbaDaemonBridge {
                 val errCode = res.optString("code", "ERR_SBA_PACK")
                 val errMsg = res.optString("message", "Native SBA pack failed")
                 val fullMsg = if (errCode.isNotBlank() && !errMsg.contains(errCode)) "$errCode: $errMsg" else errMsg
+                if (errCode == "ERR_DAEMON_DEAD" && attempt == 0) {
+                    lastErr = DeadObjectException(fullMsg)
+                    coroutineContext.ensureActive()
+                    return@repeat
+                }
                 return@withContext Result.failure(IllegalStateException(fullMsg))
             } catch (ce: CancellationException) {
                 tmpFile.delete()
@@ -116,7 +121,6 @@ object SbaDaemonBridge {
                 return@withContext Result.failure(t)
             }
         }
-        tmpFile.delete()
         Result.failure(lastErr ?: IllegalStateException("SBA pack failed after retry"))
     }
 
@@ -168,6 +172,11 @@ object SbaDaemonBridge {
                     val errCode = res.optString("code", "ERR_SBA_UNPACK")
                     val errMsg = res.optString("message", "Native SBA unpack failed")
                     val fullMsg = if (errCode.isNotBlank() && !errMsg.contains(errCode)) "$errCode: $errMsg" else errMsg
+                    if (errCode == "ERR_DAEMON_DEAD" && attempt == 0) {
+                        lastErr = DeadObjectException(fullMsg)
+                        coroutineContext.ensureActive()
+                        return@repeat
+                    }
                     return@withContext Result.failure(
                         if (errCode == "ERR_WRONG_PASSWORD") SecurityException(fullMsg) else IllegalStateException(fullMsg)
                     )

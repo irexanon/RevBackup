@@ -19,12 +19,25 @@ object RevSecurityGuards {
 
     val ROOT_MANAGER_PACKAGES: Set<String> = setOf(
         "com.topjohnwu.magisk",
+        "io.github.vvb2060.magisk",
         "io.github.huskydg.magisk",
         "me.weishu.kernelsu",
         "com.rifsxd.ksunext",
         "me.bmax.apatch",
         "com.sukisu.ultra",
-        "com.shirkneko.sukisu"
+        "com.shirkneko.sukisu",
+        "eu.chainfire.supersu",
+        "com.kingroot.kinguser"
+    )
+
+    private val ROOT_ONLY_PATH_ROOTS: List<String> = listOf(
+        "/data/user",
+        "/data/user_de",
+        "/data/data",
+        "/data/adb",
+        "/data/system",
+        "/data/misc",
+        "/data/misc_ce"
     )
 
     private val PACKAGE_NAME_REGEX = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$")
@@ -87,7 +100,8 @@ object RevSecurityGuards {
     fun skipReasonForPackage(
         packageName: String,
         activeMode: PrivilegeMode,
-        selfPackage: String = SELF_PACKAGE
+        selfPackage: String = SELF_PACKAGE,
+        shizukuBackendActive: Boolean = (activeMode == PrivilegeMode.SHIZUKU)
     ): String? {
         val pkg = packageName.trim()
         if (pkg == selfPackage || pkg == SELF_PACKAGE) {
@@ -96,7 +110,7 @@ object RevSecurityGuards {
         if (pkg in ROOT_MANAGER_PACKAGES) {
             return "Skipped root manager ($pkg) to protect root access."
         }
-        if (activeMode == PrivilegeMode.SHIZUKU && pkg == SHIZUKU_PACKAGE) {
+        if ((activeMode == PrivilegeMode.SHIZUKU || shizukuBackendActive) && pkg == SHIZUKU_PACKAGE) {
             return "Skipped Shizuku ($pkg) while Shizuku is the active privilege backend."
         }
         return null
@@ -105,24 +119,37 @@ object RevSecurityGuards {
     fun shouldSkipPackage(
         packageName: String,
         activeMode: PrivilegeMode,
-        selfPackage: String = SELF_PACKAGE
-    ): Boolean = skipReasonForPackage(packageName, activeMode, selfPackage) != null
+        selfPackage: String = SELF_PACKAGE,
+        shizukuBackendActive: Boolean = (activeMode == PrivilegeMode.SHIZUKU)
+    ): Boolean = skipReasonForPackage(packageName, activeMode, selfPackage, shizukuBackendActive) != null
 
     /**
      * Daemon-side guard ensuring RevBackup itself, active root managers, and Shizuku (when running
-     * under Shizuku) can never be force-stopped, overwritten, downgraded, or unmounted via IPC.
+     * under Shizuku, whether ADB uid 2000 or root-started uid 0) can never be force-stopped,
+     * overwritten, downgraded, or unmounted via IPC.
      */
     fun isProtectedDaemonTarget(
         packageName: String,
         modeLabel: String = "root",
         selfPackage: String = SELF_PACKAGE
     ): Boolean {
-        val mode = if (modeLabel.equals("shizuku", ignoreCase = true)) {
-            PrivilegeMode.SHIZUKU
-        } else {
-            PrivilegeMode.ROOT
+        val isShizuku = modeLabel.equals("shizuku", ignoreCase = true)
+        val mode = if (isShizuku) PrivilegeMode.SHIZUKU else PrivilegeMode.ROOT
+        return shouldSkipPackage(packageName, mode, selfPackage, shizukuBackendActive = isShizuku)
+    }
+
+    /**
+     * True when [rawPath] resides under a filesystem subtree that Android SELinux restricts
+     * strictly to uid 0 (inaccessible to ADB/Shizuku uid 2000).
+     */
+    fun isRootOnlyPath(rawPath: String): Boolean {
+        if (rawPath.isBlank()) return false
+        val trimmed = rawPath.trim()
+        val rawMatch = ROOT_ONLY_PATH_ROOTS.any { root ->
+            trimmed == root || trimmed.startsWith("$root/")
         }
-        return shouldSkipPackage(packageName, mode, selfPackage)
+        if (rawMatch) return true
+        return isUnderAllowedRoots(trimmed, ROOT_ONLY_PATH_ROOTS)
     }
 
     fun isAllowedReadPath(rawPath: String): Boolean = isUnderAllowedRoots(rawPath, ALLOWED_READ_ROOTS)
