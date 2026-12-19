@@ -281,4 +281,7 @@ interface IRevDaemon {
         in String[] pkgOps,
         in String[] uidOps
     );
+    boolean setDefaultSmsRoleHolder(String packageName, int userId);
+    String readPrivilegedWifiNetworks();
+    String exportSystemWallpapersToDir(int userId, String destDir);
 }

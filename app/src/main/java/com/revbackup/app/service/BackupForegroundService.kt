@@ -270,6 +270,45 @@ class BackupForegroundService : Service() {
             }
         }
 
+        fun postSmsRoleHandBackNotification(context: Context, previousSmsPackage: String?) {
+            runCatching {
+                if (!DefaultSmsRoleHelper.isDefaultSmsApp(context)) {
+                    DefaultSmsRoleHelper.clearRoleReturnState(context)
+                    cancelActionNeededNotification(context)
+                    return
+                }
+                ensureChannel(context)
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                val handBackIntent = DefaultSmsRoleHelper.createRestorePreviousRoleIntent(context, previousSmsPackage).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                val label = previousSmsPackage?.takeIf { it.isNotBlank() }?.let { pkg ->
+                    runCatching {
+                        val ai = context.packageManager.getApplicationInfo(pkg, 0)
+                        context.packageManager.getApplicationLabel(ai).toString()
+                    }.getOrNull() ?: pkg
+                } ?: "your messaging app"
+                val detail = "SMS operation finished. Tap to switch Default SMS back to $label."
+                val pi = PendingIntent.getActivity(
+                    context,
+                    107,
+                    handBackIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                val notif = NotificationCompat.Builder(context, ACTION_NEEDED_CHANNEL_ID)
+                    .setSmallIcon(R.mipmap.ic_launcher)
+                    .setContentTitle("Restore Default SMS App")
+                    .setContentText(detail)
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(detail))
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setAutoCancel(true)
+                    .setContentIntent(pi)
+                    .addAction(0, "Restore $label", pi)
+                    .build()
+                nm.notify(ACTION_NEEDED_NOTIFICATION_ID, notif)
+            }
+        }
+
         fun postIncompleteMessagesReminderNotification(context: Context, title: String, detail: String) {
             runCatching {
                 ensureChannel(context)

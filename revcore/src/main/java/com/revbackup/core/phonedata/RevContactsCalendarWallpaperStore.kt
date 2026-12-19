@@ -16,7 +16,9 @@ import android.net.Uri
 import android.os.Build
 import android.provider.CalendarContract
 import android.provider.ContactsContract
+import com.revbackup.core.daemon.RevDaemonClient
 import com.revbackup.core.model.WifiNetworkEntry
+import com.revbackup.core.privilege.PrivilegeManager
 import com.revbackup.core.privilege.RootShell
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -42,6 +44,37 @@ class RevContactsCalendarWallpaperStore(private val context: Context) {
             android.content.pm.PackageManager.PERMISSION_GRANTED
 
     suspend fun loadRootWifiNetworks(): List<WifiNetworkEntry> = withContext(Dispatchers.IO) {
+        val backend = runCatching { PrivilegeManager.resolveDaemonBackend(context) }.getOrNull()
+        if (backend != null) {
+            val res = runCatching { RevDaemonClient.readPrivilegedWifiNetworks(context, backend) }.getOrNull()
+            val arr = res?.optJSONArray("networks")
+            if (res?.optBoolean("ok", false) == true && arr != null && arr.length() > 0) {
+                val fromDaemon = buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val ssid = o.optString("ssid").trim()
+                        if (ssid.isBlank()) continue
+                        add(
+                            WifiNetworkEntry(
+                                ssid = ssid,
+                                security = o.optString("security", "Open"),
+                                preSharedKey = o.optString("psk"),
+                                hidden = o.optBoolean("hidden", false),
+                                isEnterprise = o.optBoolean("isEnterprise", false),
+                                eapMethod = o.optString("eap"),
+                                phase2Method = o.optString("phase2"),
+                                identity = o.optString("identity"),
+                                domainSuffixMatch = o.optString("domain"),
+                                caCertAlias = o.optString("caCert")
+                            )
+                        )
+                    }
+                }
+                if (fromDaemon.isNotEmpty()) {
+                    return@withContext fromDaemon.distinctBy { it.ssid }.sortedBy { it.ssid.lowercase(Locale.US) }
+                }
+            }
+        }
         val cmd = "cat /data/misc/apexdata/com.android.wifi/WifiConfigStore.xml 2>/dev/null || " +
             "cat /data/misc/wifi/WifiConfigStore.xml 2>/dev/null || " +
             "cat /data/misc/wifi/wpa_supplicant.conf 2>/dev/null"
@@ -303,24 +336,23 @@ class RevContactsCalendarWallpaperStore(private val context: Context) {
             drawableToBitmap(dr)?.let { return@withContext it }
         }
 
-        // 3) Root: decode the system wallpaper store directly using owner-only (0600) temp file.
+        // 3) Privileged daemon: decode the system wallpaper store directly via owner-only temp directory.
         runCatching {
-            val tmp = File(context.cacheDir, "wp_preview_${System.nanoTime()}.img")
-            try {
-                val myUid = android.os.Process.myUid()
-                val r = RootShell.execRootArgs(
-                    "f=\"/data/system/users/0/wallpaper\"; dst=\"\$1\"; uid=\"\$2\"; " +
-                        "[ -s \"\$f\" ] && cp \"\$f\" \"\$dst\" && chown \"\$uid:\$uid\" \"\$dst\" && chmod 600 \"\$dst\"",
-                    listOf(tmp.absolutePath, myUid.toString()),
-                    timeoutSec = 8
-                )
-                if (r.exitCode == 0 && tmp.length() > 0L) {
-                    val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-                    val bmp = BitmapFactory.decodeFile(tmp.absolutePath, opts)
-                    if (bmp != null) return@withContext bmp
+            val backend = PrivilegeManager.resolveDaemonBackend(context)
+            if (backend != null) {
+                val tmpDir = File(context.cacheDir, "wp_preview_${System.nanoTime()}").apply { mkdirs() }
+                try {
+                    val myUserId = android.os.Process.myUid() / 100_000
+                    val r = RevDaemonClient.exportSystemWallpapersToDir(context, backend, myUserId, tmpDir.absolutePath)
+                    val homeFile = File(tmpDir, "home_wallpaper.png")
+                    if (r.optBoolean("ok", false) && homeFile.isFile && homeFile.length() > 0L) {
+                        val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+                        val bmp = BitmapFactory.decodeFile(homeFile.absolutePath, opts)
+                        if (bmp != null) return@withContext bmp
+                    }
+                } finally {
+                    runCatching { tmpDir.deleteRecursively() }
                 }
-            } finally {
-                runCatching { tmp.delete() }
             }
         }
 
@@ -371,6 +403,7 @@ class RevContactsCalendarWallpaperStore(private val context: Context) {
             val d2Idx = c.getColumnIndexOrThrow(ContactsContract.Data.DATA2)
             val d3Idx = c.getColumnIndexOrThrow(ContactsContract.Data.DATA3)
             val d4Idx = c.getColumnIndexOrThrow(ContactsContract.Data.DATA4)
+            val d5Idx = c.getColumnIndexOrThrow(ContactsContract.Data.DATA5)
             while (c.moveToNext()) {
                 val cid = c.getLong(cidIdx)
                 val row = JSONObject().apply {
@@ -379,6 +412,7 @@ class RevContactsCalendarWallpaperStore(private val context: Context) {
                     put("d2", c.getString(d2Idx).orEmpty())
                     put("d3", c.getString(d3Idx).orEmpty())
                     put("d4", c.getString(d4Idx).orEmpty())
+                    put("d5", c.getString(d5Idx).orEmpty())
                 }
                 dataMap.getOrPut(cid) { mutableListOf() }.add(row)
             }
@@ -388,6 +422,7 @@ class RevContactsCalendarWallpaperStore(private val context: Context) {
             val rows = dataMap[cid].orEmpty()
             var displayName = ""
             var given = ""
+            var middle = ""
             var family = ""
             var org = ""
             var title = ""
@@ -402,6 +437,7 @@ class RevContactsCalendarWallpaperStore(private val context: Context) {
                         displayName = r.optString("d1")
                         given = r.optString("d2")
                         family = r.optString("d3")
+                        middle = r.optString("d5")
                     }
                     ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE -> {
                         val num = r.optString("d1")
@@ -435,6 +471,7 @@ class RevContactsCalendarWallpaperStore(private val context: Context) {
                 val obj = JSONObject().apply {
                     put("display_name", displayName.ifBlank { given })
                     put("given_name", given)
+                    if (middle.isNotBlank()) put("middle_name", middle)
                     put("family_name", family)
                     put("starred", starred)
                     put("phones", phones)
@@ -449,7 +486,7 @@ class RevContactsCalendarWallpaperStore(private val context: Context) {
                 vcardBuilder.appendLine("BEGIN:VCARD")
                 vcardBuilder.appendLine("VERSION:3.0")
                 vcardBuilder.appendLine("FN:${displayName.ifBlank { given }}")
-                vcardBuilder.appendLine("N:$family;$given;;;")
+                vcardBuilder.appendLine("N:$family;$given;$middle;;")
                 for (i in 0 until phones.length()) {
                     vcardBuilder.appendLine("TEL;TYPE=CELL:${phones.getJSONObject(i).optString("number")}")
                 }
@@ -568,17 +605,20 @@ class RevContactsCalendarWallpaperStore(private val context: Context) {
                     .build()
             )
             val givenName = o.optString("given_name")
+            val middleName = o.optString("middle_name")
             val familyName = o.optString("family_name")
-            if (name.isNotBlank() || givenName.isNotBlank() || familyName.isNotBlank()) {
-                ops.add(
-                    ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
-                        .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, rawIdx)
-                        .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE)
-                        .withValue(ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, name.ifBlank { "$givenName $familyName".trim() })
-                        .withValue(ContactsContract.CommonDataKinds.StructuredName.GIVEN_NAME, givenName)
-                        .withValue(ContactsContract.CommonDataKinds.StructuredName.FAMILY_NAME, familyName)
-                        .build()
-                )
+            if (name.isNotBlank() || givenName.isNotBlank() || middleName.isNotBlank() || familyName.isNotBlank()) {
+                val fallbackDisplay = listOf(givenName, middleName, familyName).filter { it.isNotBlank() }.joinToString(" ")
+                val nameOp = ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                    .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, rawIdx)
+                    .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE)
+                    .withValue(ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, name.ifBlank { fallbackDisplay })
+                    .withValue(ContactsContract.CommonDataKinds.StructuredName.GIVEN_NAME, givenName)
+                    .withValue(ContactsContract.CommonDataKinds.StructuredName.FAMILY_NAME, familyName)
+                if (middleName.isNotBlank()) {
+                    nameOp.withValue(ContactsContract.CommonDataKinds.StructuredName.MIDDLE_NAME, middleName)
+                }
+                ops.add(nameOp.build())
             }
             for (p in 0 until phones.length()) {
                 val po = phones.optJSONObject(p) ?: continue
@@ -716,6 +756,7 @@ class RevContactsCalendarWallpaperStore(private val context: Context) {
         var inCard = false
         var fn = ""
         var given = ""
+        var middle = ""
         var family = ""
         var org = ""
         var title = ""
@@ -728,15 +769,17 @@ class RevContactsCalendarWallpaperStore(private val context: Context) {
             val trimmed = line.trim()
             if (trimmed.equals("BEGIN:VCARD", ignoreCase = true)) {
                 inCard = true
-                fn = ""; given = ""; family = ""; org = ""; title = ""; note = ""
+                fn = ""; given = ""; middle = ""; family = ""; org = ""; title = ""; note = ""
                 phones = JSONArray(); emails = JSONArray(); addresses = JSONArray()
                 continue
             }
             if (trimmed.equals("END:VCARD", ignoreCase = true)) {
-                if (inCard && (fn.isNotBlank() || given.isNotBlank() || family.isNotBlank() || phones.length() > 0 || emails.length() > 0)) {
+                if (inCard && (fn.isNotBlank() || given.isNotBlank() || middle.isNotBlank() || family.isNotBlank() || phones.length() > 0 || emails.length() > 0)) {
+                    val fallbackFn = listOf(given, middle, family).filter { it.isNotBlank() }.joinToString(" ")
                     out.put(JSONObject().apply {
-                        put("display_name", fn.ifBlank { "$given $family".trim() })
+                        put("display_name", fn.ifBlank { fallbackFn })
                         put("given_name", given)
+                        if (middle.isNotBlank()) put("middle_name", middle)
                         put("family_name", family)
                         put("starred", false)
                         put("phones", phones)
@@ -764,6 +807,7 @@ class RevContactsCalendarWallpaperStore(private val context: Context) {
                     val parts = rawVal.split(';')
                     family = decodeVcfValue(params, parts.getOrNull(0).orEmpty())
                     given = decodeVcfValue(params, parts.getOrNull(1).orEmpty())
+                    middle = decodeVcfValue(params, parts.getOrNull(2).orEmpty())
                 }
                 "TEL" -> {
                     val num = decodeVcfValue(params, rawVal)
@@ -918,93 +962,132 @@ class RevContactsCalendarWallpaperStore(private val context: Context) {
     }
 
 
-    fun exportWallpapers(stagingDir: File, pickedUri: Uri?, userId: Int = 0): Int {
+    @SuppressLint("MissingPermission")
+    suspend fun exportWallpapers(stagingDir: File, pickedUri: Uri?, userId: Int = 0): Int = withContext(Dispatchers.IO) {
         val safeUserId = userId.coerceAtLeast(0)
-        var count = 0
+        val homeFile = File(stagingDir, "home_wallpaper.png")
+        val lockFile = File(stagingDir, "lock_wallpaper.png")
+        var savedHome = false
+        var savedLock = false
+
+        fun writeDrawableToFile(dr: android.graphics.drawable.Drawable, dst: File): Boolean = runCatching {
+            val bmp = if (dr is BitmapDrawable && dr.bitmap != null) {
+                dr.bitmap
+            } else {
+                Bitmap.createBitmap(
+                    dr.intrinsicWidth.takeIf { it > 0 }?.coerceIn(256, 2160) ?: 1080,
+                    dr.intrinsicHeight.takeIf { it > 0 }?.coerceIn(256, 3840) ?: 1920,
+                    Bitmap.Config.ARGB_8888
+                ).also { b ->
+                    val c = Canvas(b)
+                    dr.setBounds(0, 0, c.width, c.height)
+                    dr.draw(c)
+                }
+            }
+            FileOutputStream(dst).use { fos ->
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
+                fos.fd.sync()
+            }
+            dst.isFile && dst.length() > 0L
+        }.getOrDefault(false)
+
         if (pickedUri != null) {
             runCatching {
                 context.contentResolver.openInputStream(pickedUri)?.use { input ->
-                    FileOutputStream(File(stagingDir, "home_wallpaper.png")).use { out ->
+                    FileOutputStream(homeFile).use { out ->
                         input.copyTo(out)
+                        out.fd.sync()
                     }
-                    count++
+                    if (homeFile.isFile && homeFile.length() > 0L) savedHome = true
                 }
             }
         }
+
         val wm = WallpaperManager.getInstance(context)
-        if (count == 0 && safeUserId == 0) {
+        val isLiveWallpaper = runCatching { wm.wallpaperInfo != null }.getOrDefault(false)
+
+        if (!savedHome && safeUserId == 0 && !isLiveWallpaper && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             runCatching {
-                val pfd = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    wm.getWallpaperFile(WallpaperManager.FLAG_SYSTEM)
-                } else null
-                if (pfd != null) {
-                    pfd.use { parcel ->
-                        FileInputStream(parcel.fileDescriptor).use { fis ->
-                            FileOutputStream(File(stagingDir, "home_wallpaper.png")).use { fos -> fis.copyTo(fos) }
+                wm.getWallpaperFile(WallpaperManager.FLAG_SYSTEM)?.use { parcel ->
+                    FileInputStream(parcel.fileDescriptor).use { fis ->
+                        FileOutputStream(homeFile).use { fos ->
+                            fis.copyTo(fos)
+                            fos.fd.sync()
                         }
                     }
-                    count++
-                } else {
-                    val dr = wm.peekDrawable() ?: wm.drawable
-                    if (dr != null) {
-                        val bmp = if (dr is BitmapDrawable && dr.bitmap != null) {
-                            dr.bitmap
-                        } else {
-                            Bitmap.createBitmap(
-                                dr.intrinsicWidth.coerceIn(256, 2160),
-                                dr.intrinsicHeight.coerceIn(256, 3840),
-                                Bitmap.Config.ARGB_8888
-                            ).also { b ->
-                                val c = Canvas(b)
-                                dr.setBounds(0, 0, c.width, c.height)
-                                dr.draw(c)
-                            }
-                        }
-                        FileOutputStream(File(stagingDir, "home_wallpaper.png")).use {
-                            bmp.compress(Bitmap.CompressFormat.PNG, 100, it)
-                        }
-                        count++
-                    }
+                    if (homeFile.isFile && homeFile.length() > 0L) savedHome = true
                 }
             }
         }
-        if (count == 0) {
-            // Root: copy the system wallpaper store directly using owner-only 0600 permissions (never chmod 666).
-            runCatching {
-                kotlinx.coroutines.runBlocking {
-                    val myUid = android.os.Process.myUid()
-                    val home = File(stagingDir, "home_wallpaper.png")
-                    val lock = File(stagingDir, "lock_wallpaper.png")
-                    for ((src, dst) in listOf("wallpaper" to home, "wallpaper_lock" to lock)) {
-                        val r = RootShell.execRootArgs(
-                            "f=\"/data/system/users/\$1/\$2\"; dst=\"\$3\"; uid=\"\$4\"; " +
-                                "[ -s \"\$f\" ] && cp \"\$f\" \"\$dst\" && chown \"\$uid:\$uid\" \"\$dst\" && chmod 600 \"\$dst\"",
-                            listOf(safeUserId.toString(), src, dst.absolutePath, myUid.toString()),
-                            timeoutSec = 8
-                        )
-                        if (r.exitCode == 0 && dst.exists() && dst.length() > 0L) count++
-                    }
-                }
-            }
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+
+        if (!savedLock && safeUserId == 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             runCatching {
                 wm.getWallpaperFile(WallpaperManager.FLAG_LOCK)?.use { parcel ->
                     FileInputStream(parcel.fileDescriptor).use { fis ->
-                        FileOutputStream(File(stagingDir, "lock_wallpaper.png")).use { fos -> fis.copyTo(fos) }
+                        FileOutputStream(lockFile).use { fos ->
+                            fis.copyTo(fos)
+                            fos.fd.sync()
+                        }
                     }
-                    count++
+                    if (lockFile.isFile && lockFile.length() > 0L) savedLock = true
                 }
             }
         }
-        return count
+
+        if (!savedHome || !savedLock) {
+            runCatching {
+                val backend = PrivilegeManager.resolveDaemonBackend(context)
+                if (backend != null) {
+                    val tmpWallDir = File(stagingDir, ".daemon_walls_${System.nanoTime()}").apply { mkdirs() }
+                    try {
+                        val r = RevDaemonClient.exportSystemWallpapersToDir(context, backend, safeUserId, tmpWallDir.absolutePath)
+                        if (r.optBoolean("ok", false)) {
+                            val dHome = File(tmpWallDir, "home_wallpaper.png")
+                            if (!savedHome && dHome.isFile && dHome.length() > 0L) {
+                                dHome.copyTo(homeFile, overwrite = true)
+                                savedHome = homeFile.isFile && homeFile.length() > 0L
+                            }
+                            val dLock = File(tmpWallDir, "lock_wallpaper.png")
+                            if (!savedLock && dLock.isFile && dLock.length() > 0L) {
+                                dLock.copyTo(lockFile, overwrite = true)
+                                savedLock = lockFile.isFile && lockFile.length() > 0L
+                            }
+                        }
+                    } finally {
+                        runCatching { tmpWallDir.deleteRecursively() }
+                    }
+                }
+            }
+        }
+
+        // Swift SystemWallsHelper (Lb78;) parity: if static system wallpaper is unavailable
+        // (e.g. live wallpaper active or unprivileged Android 13+), fall back to non-live drawable or built-in system wallpaper.
+        if (!savedHome && safeUserId == 0) {
+            val fallbackDrawable = if (!isLiveWallpaper) {
+                runCatching { wm.peekDrawable() ?: wm.drawable }.getOrNull()
+                    ?: runCatching {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) wm.getBuiltInDrawable(WallpaperManager.FLAG_SYSTEM)
+                        else wm.builtInDrawable
+                    }.getOrNull()
+            } else {
+                runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) wm.getBuiltInDrawable(WallpaperManager.FLAG_SYSTEM)
+                    else wm.builtInDrawable
+                }.getOrNull()
+            }
+            if (fallbackDrawable != null && writeDrawableToFile(fallbackDrawable, homeFile)) {
+                savedHome = true
+            }
+        }
+
+        (if (savedHome) 1 else 0) + (if (savedLock) 1 else 0)
     }
 
     fun importWallpapers(stagingDir: File): Int {
         val wm = WallpaperManager.getInstance(context)
         var restored = 0
         val homeFile = File(stagingDir, "home_wallpaper.png")
-        if (homeFile.exists()) {
+        if (homeFile.isFile && homeFile.length() > 0L) {
             runCatching {
                 FileInputStream(homeFile).use { fis ->
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -1017,7 +1100,7 @@ class RevContactsCalendarWallpaperStore(private val context: Context) {
             }
         }
         val lockFile = File(stagingDir, "lock_wallpaper.png")
-        if (lockFile.exists() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+        if (lockFile.isFile && lockFile.length() > 0L && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             runCatching {
                 FileInputStream(lockFile).use { fis ->
                     wm.setStream(fis, null, true, WallpaperManager.FLAG_LOCK)

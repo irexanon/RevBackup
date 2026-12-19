@@ -45,6 +45,8 @@ interface ForegroundOperationBridge {
     fun onIncompleteMessagesReminder(title: String, detail: String) {
         onScheduleNotice(title, detail)
     }
+    fun getPreviousDefaultSmsPackage(): String? = null
+    fun onHandBackDefaultSmsRole(previousSmsPackage: String?) {}
 
     object NoOp : ForegroundOperationBridge
 }

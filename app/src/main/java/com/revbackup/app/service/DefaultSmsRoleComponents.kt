@@ -16,6 +16,46 @@ import android.provider.Telephony
  */
 object DefaultSmsRoleHelper {
 
+    private const val PREFS_NAME = "revbackup_sms_role_prefs"
+    const val KEY_DEF_SMS_PACKAGE = "def_sms_package"
+    const val KEY_SMS_ROLE_RETURN_EXPECTED = "sms_role_return_expected"
+
+    private fun prefs(context: Context) =
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun currentDefaultSmsPackage(context: Context): String? = runCatching {
+        Telephony.Sms.getDefaultSmsPackage(context)?.takeIf { it.isNotBlank() }
+    }.getOrNull()
+
+    fun recordPreviousDefaultSmsPackage(context: Context): String? {
+        val current = currentDefaultSmsPackage(context)
+        if (!current.isNullOrBlank() && current != context.packageName) {
+            prefs(context).edit()
+                .putString(KEY_DEF_SMS_PACKAGE, current)
+                .putBoolean(KEY_SMS_ROLE_RETURN_EXPECTED, true)
+                .apply()
+            return current
+        }
+        return getSavedPreviousDefaultSmsPackage(context)
+    }
+
+    fun getSavedPreviousDefaultSmsPackage(context: Context): String? =
+        prefs(context).getString(KEY_DEF_SMS_PACKAGE, null)
+            ?.takeIf { it.isNotBlank() && it != context.packageName }
+
+    fun markRoleReturnExpected(context: Context, expected: Boolean) {
+        prefs(context).edit().putBoolean(KEY_SMS_ROLE_RETURN_EXPECTED, expected).apply()
+    }
+
+    fun isRoleReturnExpected(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_SMS_ROLE_RETURN_EXPECTED, false)
+
+    fun clearRoleReturnState(context: Context) {
+        prefs(context).edit()
+            .putBoolean(KEY_SMS_ROLE_RETURN_EXPECTED, false)
+            .apply()
+    }
+
     fun isDefaultSmsApp(context: Context): Boolean {
         val byPackage = runCatching {
             Telephony.Sms.getDefaultSmsPackage(context) == context.packageName
@@ -32,6 +72,7 @@ object DefaultSmsRoleHelper {
     }
 
     fun createRequestRoleIntent(context: Context): Intent? {
+        recordPreviousDefaultSmsPackage(context)
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val roleManager = context.getSystemService(RoleManager::class.java) ?: return null
             if (!roleManager.isRoleAvailable(RoleManager.ROLE_SMS)) return null
@@ -41,6 +82,24 @@ object DefaultSmsRoleHelper {
                 putExtra(Telephony.Sms.Intents.EXTRA_PACKAGE_NAME, context.packageName)
             }
         }
+    }
+
+    fun createRestorePreviousRoleIntent(context: Context, previousPackage: String? = null): Intent {
+        val targetPkg = (previousPackage ?: getSavedPreviousDefaultSmsPackage(context))
+            ?.takeIf { it.isNotBlank() && it != context.packageName }
+        if (targetPkg != null) {
+            val changeIntent = Intent(Telephony.Sms.Intents.ACTION_CHANGE_DEFAULT).apply {
+                putExtra(Telephony.Sms.Intents.EXTRA_PACKAGE_NAME, targetPkg)
+            }
+            if (changeIntent.resolveActivity(context.packageManager) != null) {
+                return changeIntent
+            }
+        }
+        val manageDefaults = Intent(android.provider.Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
+        if (manageDefaults.resolveActivity(context.packageManager) != null) {
+            return manageDefaults
+        }
+        return Intent(android.provider.Settings.ACTION_SETTINGS)
     }
 }
 

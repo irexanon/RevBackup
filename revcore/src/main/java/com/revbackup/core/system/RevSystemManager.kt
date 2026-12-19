@@ -322,18 +322,20 @@ class RevSystemManager(
         outDir: File,
         stagingDir: File,
         passphrase: String,
-        onProgress: (Int, String, String) -> Unit = { _, _, _ -> }
+        onProgress: (Int, String, String) -> Unit = { _, _, _ -> },
+        backend: RevDaemonClient.Backend = RevDaemonClient.Backend.ROOT
     ): Pair<List<String>, List<String>> =
-        rootPhoneAndRclone.backupRootSpecialCategories(categories, outDir, stagingDir, passphrase, onProgress)
+        rootPhoneAndRclone.backupRootSpecialCategories(categories, outDir, stagingDir, passphrase, onProgress, backend)
 
     suspend fun restoreRootSpecialCategories(
         categories: List<String>,
         backupDir: File,
         stagingDir: File,
         passphrase: String,
-        onProgress: (Int, String, String) -> Unit = { _, _, _ -> }
+        onProgress: (Int, String, String) -> Unit = { _, _, _ -> },
+        backend: RevDaemonClient.Backend = RevDaemonClient.Backend.ROOT
     ): List<String> =
-        rootPhoneAndRclone.restoreRootSpecialCategories(categories, backupDir, stagingDir, passphrase, onProgress)
+        rootPhoneAndRclone.restoreRootSpecialCategories(categories, backupDir, stagingDir, passphrase, onProgress, backend)
 
     suspend fun listAdbTree(subPath: String = "/data/adb"): List<AdbTreeNode> = withContext(Dispatchers.IO) {
         val safePath = if (subPath.startsWith("/data/adb")) subPath else "/data/adb"

@@ -103,57 +103,40 @@ internal class RevSpecialAndPathCoordinator(
         tracker.notifyForegroundStart(title)
         launchTrackedOp(opid, title, "special-backup", "special-backup", categories.joinToString(",")) {
             val cfg = store.readConfig()
-            val effectivePass = password.ifBlank { store.readGlobalPassphrase() }
+            val hostPrefs = runCatching { env.readHostPrefs() }.getOrDefault(com.revbackup.core.api.PhoneDataEnginePrefs())
+            val normCats = RevPhoneDataEngine.normalizeCategories(categories)
+            val shouldEncryptByPref = when {
+                password.isNotBlank() -> true
+                normCats == listOf("messages") -> hostPrefs.messagesEncrypt
+                normCats == listOf("call_logs") -> hostPrefs.callLogsEncrypt
+                else -> cfg.encryptDataDefault
+            }
+            val effectivePass = when {
+                password.isNotBlank() -> password
+                shouldEncryptByPref -> store.readGlobalPassphrase()
+                else -> ""
+            }
             val res = phoneDataEngine.backupSpecialLocal(
-                categories = categories,
+                categories = normCats,
                 passphrase = effectivePass,
                 wallpaperPickUri = wallpaperPickUri,
-                includeMms = cfg.messagesIncludeMms,
-                messagesMaxCount = cfg.messagesMaxCount,
-                portableJson = portableJson && cfg.messagesPortableJson,
-                callLogsMaxCount = cfg.callLogsMaxCount,
-                callLogsIncludeBlocked = cfg.callLogsIncludeBlocked,
+                includeMms = cfg.messagesIncludeMms && hostPrefs.messagesIncludeMms,
+                messagesMaxCount = cfg.messagesMaxCount.takeIf { it > 0 } ?: hostPrefs.messagesMaxCount,
+                portableJson = portableJson && cfg.messagesPortableJson && hostPrefs.messagesPortableJson,
+                callLogsMaxCount = cfg.callLogsMaxCount.takeIf { it > 0 } ?: hostPrefs.callLogsMaxCount,
+                callLogsIncludeBlocked = cfg.callLogsIncludeBlocked && hostPrefs.callLogsIncludeBlocked,
                 systemManager = systemManager,
                 isRooted = isRooted
             ) { pct, phase, item ->
                 tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "special-backup", percent = pct, phase = phase, item = item))
             }
             res.onSuccess { rec ->
-                if (rec.runStatus == OperationRunStatus.SUCCESS && categories.contains("messages") && cfg.messagesMaxBackups > 0) {
-                    runCatching {
-                        val existing = store.unifiedStore.listPhoneDataBackups()
-                            .filter { it.categories.any { c -> c == "messages" || c == "rcs" } }
-                            .sortedByDescending { it.createdAt }
-                        val fullExisting = existing.filter { it.runStatus == OperationRunStatus.SUCCESS }
-                        val keepRefs = fullExisting.take(cfg.messagesMaxBackups).map { it.ref }.toSet()
-                        val newestFull = fullExisting.firstOrNull()?.ref
-                        if (fullExisting.size > cfg.messagesMaxBackups) {
-                            existing.forEach { oldRec ->
-                                val mf = store.unifiedStore.inspectBackupWithStoredKeys(File(oldRec.ref), BackupKind.PHONE_DATA)
-                                if (oldRec.ref != newestFull && oldRec.ref !in keepRefs && mf?.locked != true && mf?.pinned != true) {
-                                    store.unifiedStore.deleteBackup(oldRec.ref)
-                                }
-                            }
-                        }
-                    }
-                }
-                if (rec.runStatus == OperationRunStatus.SUCCESS && categories.contains("call_logs") && cfg.callLogsMaxBackups > 0) {
-                    runCatching {
-                        val existing = store.unifiedStore.listPhoneDataBackups()
-                            .filter { it.categories.any { c -> c == "call_logs" } }
-                            .sortedByDescending { it.createdAt }
-                        val fullExisting = existing.filter { it.runStatus == OperationRunStatus.SUCCESS }
-                        val keepRefs = fullExisting.take(cfg.callLogsMaxBackups).map { it.ref }.toSet()
-                        val newestFull = fullExisting.firstOrNull()?.ref
-                        if (fullExisting.size > cfg.callLogsMaxBackups) {
-                            existing.forEach { oldRec ->
-                                val mf = store.unifiedStore.inspectBackupWithStoredKeys(File(oldRec.ref), BackupKind.PHONE_DATA)
-                                if (oldRec.ref != newestFull && oldRec.ref !in keepRefs && mf?.locked != true && mf?.pinned != true) {
-                                    store.unifiedStore.deleteBackup(oldRec.ref)
-                                }
-                            }
-                        }
-                    }
+                if (rec.runStatus == OperationRunStatus.SUCCESS) {
+                    phoneDataEngine.applyPhoneDataRetention(
+                        categoriesBackedUp = rec.categories,
+                        messagesMaxBackups = cfg.messagesMaxBackups.takeIf { it > 0 } ?: hostPrefs.messagesMaxBackups,
+                        callLogsMaxBackups = cfg.callLogsMaxBackups.takeIf { it > 0 } ?: hostPrefs.callLogsMaxBackups
+                    )
                 }
                 val uploadTarget = cloudCoordinator.resolveUploadDestination(destId, cfg.autoCloudUpload, cfg.autoCloudWifiOnly)
                 var cloudNote = ""

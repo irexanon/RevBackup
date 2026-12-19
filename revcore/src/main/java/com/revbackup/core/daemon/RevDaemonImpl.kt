@@ -1217,10 +1217,14 @@ class RevDaemonImpl(
         callback: IRevProgressCallback?
     ): String {
         enforceCallerAuthorized()
-        if (!isActualRootUid()) return errorJson("ERR_ROOT_REQUIRED", "Backing up $category system data requires root access (uid 0)")
+        if (!isActualRootUid() && category != "wifi") {
+            return errorJson("ERR_ROOT_REQUIRED", "Backing up $category system data requires root access (uid 0)")
+        }
         val resolvedOut = resolveBypassPath(outArchivePath)
         val res = RevDaemonSystemOps.backupSystemPhoneData(category, resolvedOut, passphrase, callback)
-        RevPosixFs.alignMediaOwnership(File(resolvedOut))
+        if (isActualRootUid()) {
+            RevPosixFs.alignMediaOwnership(File(resolvedOut))
+        }
         return res.toString()
     }
 
@@ -1231,7 +1235,9 @@ class RevDaemonImpl(
         callback: IRevProgressCallback?
     ): String {
         enforceCallerAuthorized()
-        if (!isActualRootUid()) return errorJson("ERR_ROOT_REQUIRED", "Restoring $category system data requires root access (uid 0)")
+        if (!isActualRootUid() && category != "wifi") {
+            return errorJson("ERR_ROOT_REQUIRED", "Restoring $category system data requires root access (uid 0)")
+        }
         val resolvedIn = resolveBypassPath(archivePath)
         return RevDaemonSystemOps.restoreSystemPhoneData(category, resolvedIn, passphrase, callback).toString()
     }
@@ -1838,6 +1844,31 @@ class RevDaemonImpl(
             passphrase = passphrase,
             expectedSha256 = expectedSha256
         ).toString()
+    }
+
+    override fun setDefaultSmsRoleHolder(packageName: String, userId: Int): Boolean {
+        enforceCallerAuthorized()
+        return RevDaemonSystemOps.setDefaultSmsRoleHolder(packageName, userId)
+    }
+
+    override fun readPrivilegedWifiNetworks(): String {
+        enforceCallerAuthorized()
+        return RevDaemonSystemOps.readPrivilegedWifiNetworks().toString()
+    }
+
+    override fun exportSystemWallpapersToDir(userId: Int, destDir: String): String {
+        enforceCallerAuthorized()
+        if (!isActualRootUid()) {
+            return errorJson("ERR_ROOT_REQUIRED", "Reading /data/system/users wallpapers requires root access (uid 0)")
+        }
+        val resolvedDest = resolveBypassPath(destDir)
+        if (!RevSecurityGuards.isAllowedWritePath(resolvedDest)) {
+            return errorJson("ERR_PATH_REJECTED", "Invalid wallpaper export directory")
+        }
+        val callerAppUid = resolveRevBackupUidFromPackagesList().let { base ->
+            if (base > 0) userId.coerceAtLeast(0) * 100_000 + base else -1
+        }
+        return RevDaemonSystemOps.exportSystemWallpapersToDir(userId, resolvedDest, callerAppUid).toString()
     }
 
     private fun errorJson(code: String, message: String): String =

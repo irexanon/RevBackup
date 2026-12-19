@@ -85,6 +85,13 @@ object AppEngineEnvironmentFactory {
             override fun onIncompleteMessagesReminder(title: String, detail: String) {
                 BackupForegroundService.postIncompleteMessagesReminderNotification(appCtx, title, detail)
             }
+
+            override fun getPreviousDefaultSmsPackage(): String? =
+                DefaultSmsRoleHelper.recordPreviousDefaultSmsPackage(appCtx)
+
+            override fun onHandBackDefaultSmsRole(previousSmsPackage: String?) {
+                BackupForegroundService.postSmsRoleHandBackNotification(appCtx, previousSmsPackage)
+            }
         }
 
         return EngineEnvironment(

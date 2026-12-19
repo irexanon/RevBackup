@@ -184,37 +184,63 @@ class RevMessagingCallLogStore(private val context: Context) {
     }
 
     /**
-     * Writes Swift-compatible `messages_backup/conversations/<thread>.json` and `messages_backup/mms_data/index.json`
-     * from exported SMS + MMS arrays.
+     * Writes Swift-compatible `messages_backup/conversations/<thread>.json` and `messages_backup/mms_data/mms_metadata.json`
+     * from exported SMS + MMS arrays, including MMS-only conversations.
      */
     fun writeConversationBundles(stagingDir: File, smsArr: JSONArray, mmsArr: JSONArray) {
         val convRoot = File(stagingDir, "messages_backup/conversations").apply { mkdirs() }
         val mmsRoot = File(stagingDir, "messages_backup/mms_data").apply { mkdirs() }
 
-        val byThread = linkedMapOf<String, MutableList<JSONObject>>()
+        val smsByThread = linkedMapOf<String, MutableList<JSONObject>>()
+        val mmsByThread = linkedMapOf<String, MutableList<JSONObject>>()
+        val allThreadIds = linkedSetOf<String>()
+
         for (i in 0 until smsArr.length()) {
             val o = smsArr.optJSONObject(i) ?: continue
             val tid = o.optLong("thread_id", 0L).let {
                 if (it > 0L) it.toString() else normalizePhone(o.optString("address")).ifBlank { "unknown" }
             }
-            byThread.getOrPut(tid) { mutableListOf() }.add(o)
+            allThreadIds.add(tid)
+            smsByThread.getOrPut(tid) { mutableListOf() }.add(o)
         }
-        byThread.forEach { (tid, items) ->
-            val sorted = items.sortedByDescending { it.optLong("date", 0L) }
-            val newest = sorted.firstOrNull() ?: return@forEach
+        for (i in 0 until mmsArr.length()) {
+            val o = mmsArr.optJSONObject(i) ?: continue
+            val fallbackAddr = o.optJSONArray("addresses")?.optJSONObject(0)?.optString("address").orEmpty()
+            val tid = o.optLong("thread_id", 0L).let {
+                if (it > 0L) it.toString() else normalizePhone(fallbackAddr).ifBlank { "unknown" }
+            }
+            allThreadIds.add(tid)
+            mmsByThread.getOrPut(tid) { mutableListOf() }.add(o)
+        }
+
+        for (tid in allThreadIds) {
+            val sortedSms = smsByThread[tid].orEmpty().sortedByDescending { it.optLong("date", 0L) }
+            val sortedMms = mmsByThread[tid].orEmpty().sortedByDescending { it.optLong("date", 0L) }
+            if (sortedSms.isEmpty() && sortedMms.isEmpty()) continue
+            val newestSms = sortedSms.firstOrNull()
+            val newestMms = sortedMms.firstOrNull()
+            val primaryAddr = newestSms?.optString("address")?.takeIf { it.isNotBlank() }
+                ?: newestMms?.optJSONArray("addresses")?.optJSONObject(0)?.optString("address").orEmpty()
+            val snippet = newestSms?.optString("body")?.takeIf { it.isNotBlank() }?.take(120)
+                ?: newestMms?.optString("subject")?.takeIf { it.isNotBlank() }?.take(120)
+                ?: "[MMS]"
+            val lastDate = maxOf(
+                newestSms?.optLong("date", 0L) ?: 0L,
+                newestMms?.optLong("date", 0L) ?: 0L
+            )
             val convObj = JSONObject().apply {
                 put("id", tid)
                 put("threadId", tid.toLongOrNull() ?: 0L)
-                put("address", newest.optString("address"))
-                put("displayName", newest.optString("address"))
+                put("address", primaryAddr)
+                put("displayName", primaryAddr)
                 put("photoUri", "")
-                put("snippet", newest.optString("body").take(120))
-                put("messageCounts", sorted.size)
-                put("lastSmsDate", newest.optLong("date", 0L))
-                put("smsItemList", JSONArray(sorted))
-                put("mmsItemList", JSONArray())
+                put("snippet", snippet)
+                put("messageCounts", sortedSms.size + sortedMms.size)
+                put("lastSmsDate", lastDate)
+                put("smsItemList", JSONArray(sortedSms))
+                put("mmsItemList", JSONArray(sortedMms))
             }
-            val safeFile = tid.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            val safeFile = tid.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "unknown" }
             File(convRoot, "$safeFile.json").writeText(convObj.toString(2))
         }
         if (mmsArr.length() > 0) {
@@ -238,26 +264,49 @@ class RevMessagingCallLogStore(private val context: Context) {
         return combined
     }
 
+    fun readMmsFromConversationBundles(stagingDir: File): JSONArray {
+        val convRoot = File(stagingDir, "messages_backup/conversations")
+        if (!convRoot.exists() || !convRoot.isDirectory) return JSONArray()
+        val combined = JSONArray()
+        convRoot.listFiles()?.filter { it.isFile && it.name.endsWith(".json") }?.forEach { f ->
+            runCatching {
+                val obj = JSONObject(f.readText())
+                val list = obj.optJSONArray("mmsItemList") ?: return@forEach
+                for (i in 0 until list.length()) {
+                    list.optJSONObject(i)?.let { combined.put(it) }
+                }
+            }
+        }
+        return combined
+    }
+
     fun exportMmsMetadata(maxCount: Int = 0, stagingDir: File? = null): Pair<JSONArray, Int> {
         val resolver = context.contentResolver
         val arr = JSONArray()
         val mmsBinRoot = stagingDir?.let { File(it, "messages_backup/mms_data").apply { mkdirs() } }
         runCatching {
-            resolver.query(
+            val baseCols = arrayOf(
+                Telephony.Mms._ID,
+                Telephony.Mms.DATE,
+                Telephony.Mms.SUBJECT,
+                Telephony.Mms.MESSAGE_BOX,
+                Telephony.Mms.READ,
+                Telephony.Mms.SEEN,
+                Telephony.Mms.THREAD_ID
+            )
+            val extCols = baseCols + arrayOf(Telephony.Mms.DATE_SENT, Telephony.Mms.MESSAGE_TYPE)
+            val cursor = runCatching {
+                resolver.query(Telephony.Mms.CONTENT_URI, extCols, null, null, "${Telephony.Mms.DATE} DESC")
+            }.getOrNull() ?: resolver.query(
                 Telephony.Mms.CONTENT_URI,
-                arrayOf(
-                    Telephony.Mms._ID,
-                    Telephony.Mms.DATE,
-                    Telephony.Mms.SUBJECT,
-                    Telephony.Mms.MESSAGE_BOX,
-                    Telephony.Mms.READ,
-                    Telephony.Mms.SEEN,
-                    Telephony.Mms.THREAD_ID
-                ),
+                baseCols,
                 null,
                 null,
                 "${Telephony.Mms.DATE} DESC"
-            )?.use { c ->
+            )
+            cursor?.use { c ->
+                val dateSentIdx = c.getColumnIndex(Telephony.Mms.DATE_SENT)
+                val mTypeIdx = c.getColumnIndex(Telephony.Mms.MESSAGE_TYPE)
                 while (c.moveToNext()) {
                     if (maxCount > 0 && arr.length() >= maxCount) break
                     val mmsId = c.getLong(0)
@@ -269,6 +318,10 @@ class RevMessagingCallLogStore(private val context: Context) {
                     val read = c.getInt(4)
                     val seen = c.getInt(5)
                     val threadId = c.getLong(6)
+                    val rawDateSent = if (dateSentIdx >= 0 && !c.isNull(dateSentIdx)) c.getLong(dateSentIdx) else 0L
+                    val dateSentSec = if (rawDateSent > 99_999_999_999L) rawDateSent / 1000L else rawDateSent
+                    val defaultMType = if (box == Telephony.Mms.MESSAGE_BOX_SENT) 128 else 132
+                    val mType = if (mTypeIdx >= 0 && !c.isNull(mTypeIdx)) c.getInt(mTypeIdx).takeIf { it > 0 } ?: defaultMType else defaultMType
 
                     val addrs = JSONArray()
                     runCatching {
@@ -337,6 +390,8 @@ class RevMessagingCallLogStore(private val context: Context) {
                         put("id", mmsId)
                         put("date", dateMs)
                         put("date_sec", dateSec)
+                        put("date_sent", dateSentSec)
+                        put("m_type", mType)
                         put("subject", subject)
                         put("box", box)
                         put("read", read)
@@ -351,21 +406,31 @@ class RevMessagingCallLogStore(private val context: Context) {
         return arr to arr.length()
     }
 
+    /**
+     * Restores MMS messages using Swift Backup v5.1.1's exact deduplication key
+     * `(date, date_sent, m_type)` (`Lyo5$a.isMmsOnDevice`) and cleans up any partial MMS row
+     * (`Lcm;.deletePartialMms`) if address or binary-part writing fails.
+     */
     fun importMmsMessages(arr: JSONArray, stageDir: File): Pair<Int, Int> {
         if (arr.length() == 0) return 0 to 0
         val resolver = context.contentResolver
         val existing = HashSet<String>()
         if (hasPerm(Manifest.permission.READ_SMS)) {
             runCatching {
-                resolver.query(
-                    Telephony.Mms.CONTENT_URI,
-                    arrayOf(Telephony.Mms.DATE, Telephony.Mms.MESSAGE_BOX, Telephony.Mms.SUBJECT),
-                    null, null, null
-                )?.use { c ->
+                val cols = arrayOf(Telephony.Mms.DATE, Telephony.Mms.DATE_SENT, Telephony.Mms.MESSAGE_TYPE, Telephony.Mms.MESSAGE_BOX)
+                val cur = runCatching {
+                    resolver.query(Telephony.Mms.CONTENT_URI, cols, null, null, null)
+                }.getOrNull()
+                cur?.use { c ->
                     while (c.moveToNext()) {
                         val rawDate = c.getLong(0)
                         val dateSec = if (rawDate > 99_999_999_999L) rawDate / 1000L else rawDate
-                        existing.add("$dateSec|${c.getInt(1)}|${c.getString(2).orEmpty()}")
+                        val rawDateSent = if (!c.isNull(1)) c.getLong(1) else 0L
+                        val dateSentSec = if (rawDateSent > 99_999_999_999L) rawDateSent / 1000L else rawDateSent
+                        val box = if (!c.isNull(3)) c.getInt(3) else Telephony.Mms.MESSAGE_BOX_INBOX
+                        val mType = if (!c.isNull(2)) c.getInt(2).takeIf { it > 0 } ?: (if (box == Telephony.Mms.MESSAGE_BOX_SENT) 128 else 132)
+                        else (if (box == Telephony.Mms.MESSAGE_BOX_SENT) 128 else 132)
+                        existing.add("$dateSec|$dateSentSec|$mType")
                     }
                 }
             }
@@ -379,15 +444,18 @@ class RevMessagingCallLogStore(private val context: Context) {
                 ?: if (rawMs > 99_999_999_999L) rawMs / 1000L else rawMs
             if (dateSec <= 0L) continue
             val box = o.optInt("box", Telephony.Mms.MESSAGE_BOX_INBOX)
+            val rawDateSent = o.optLong("date_sent", 0L)
+            val dateSentSec = if (rawDateSent > 99_999_999_999L) rawDateSent / 1000L else rawDateSent
+            val defaultMType = if (box == Telephony.Mms.MESSAGE_BOX_SENT) 128 else 132
+            val mType = o.optInt("m_type", defaultMType).takeIf { it > 0 } ?: defaultMType
             val subject = o.optString("subject")
-            val key = "$dateSec|$box|$subject"
-            if (!existing.add(key)) {
+            val key = "$dateSec|$dateSentSec|$mType"
+            if (existing.contains(key)) {
                 skipped++
                 continue
             }
             val addrs = o.optJSONArray("addresses") ?: JSONArray()
             val parts = o.optJSONArray("parts") ?: JSONArray()
-            // Skip legacy metadata-only rows that lack both addresses and content parts
             if (addrs.length() == 0 && parts.length() == 0 && subject.isBlank()) {
                 skipped++
                 continue
@@ -397,7 +465,6 @@ class RevMessagingCallLogStore(private val context: Context) {
                 val ao = addrs.optJSONObject(a) ?: continue
                 val addrStr = ao.optString("address").trim()
                 val addrType = ao.optInt("type", 0)
-                // Exclude blank / placeholder tokens; for incoming MMS (137 = FROM) or outgoing (151 = TO, 130 = CC, 129 = BCC), collect conversation peers
                 if (addrStr.isNotBlank() && !addrStr.equals("insert-address-token", ignoreCase = true)) {
                     if (addrs.length() == 1 || (box == Telephony.Mms.MESSAGE_BOX_SENT && addrType != 137) || (box != Telephony.Mms.MESSAGE_BOX_SENT && addrType != 151) || participantAddrs.isEmpty()) {
                         participantAddrs.add(addrStr)
@@ -418,17 +485,23 @@ class RevMessagingCallLogStore(private val context: Context) {
 
             val cv = ContentValues().apply {
                 put(Telephony.Mms.DATE, dateSec)
+                put(Telephony.Mms.DATE_SENT, dateSentSec)
                 put(Telephony.Mms.MESSAGE_BOX, box)
                 put(Telephony.Mms.READ, o.optInt("read", 1))
                 put(Telephony.Mms.SEEN, o.optInt("seen", 1))
-                put(Telephony.Mms.MESSAGE_TYPE, if (box == Telephony.Mms.MESSAGE_BOX_SENT) 128 else 132)
+                put(Telephony.Mms.MESSAGE_TYPE, mType)
                 put(Telephony.Mms.MMS_VERSION, 18)
                 put(Telephony.Mms.CONTENT_TYPE, "application/vnd.wap.multipart.related")
                 if (resolvedThreadId > 0L) put(Telephony.Mms.THREAD_ID, resolvedThreadId)
                 if (subject.isNotBlank()) put(Telephony.Mms.SUBJECT, subject)
             }
             val insertedUri = runCatching { resolver.insert(Telephony.Mms.CONTENT_URI, cv) }.getOrNull() ?: continue
-            val newId = insertedUri.lastPathSegment?.toLongOrNull() ?: continue
+            val newId = insertedUri.lastPathSegment?.toLongOrNull()
+            if (newId == null) {
+                runCatching { resolver.delete(insertedUri, null, null) }
+                continue
+            }
+            var partialFailed = false
             for (a in 0 until addrs.length()) {
                 val ao = addrs.optJSONObject(a) ?: continue
                 val address = ao.optString("address")
@@ -439,42 +512,59 @@ class RevMessagingCallLogStore(private val context: Context) {
                     put("type", ao.optInt("type", if (box == Telephony.Mms.MESSAGE_BOX_SENT) 151 else 137))
                     put("charset", ao.optInt("charset", 106))
                 }
-                runCatching { resolver.insert(Uri.parse("content://mms/$newId/addr"), acv) }
-            }
-            for (p in 0 until parts.length()) {
-                val po = parts.optJSONObject(p) ?: continue
-                val ct = po.optString("ct").ifBlank { "text/plain" }
-                val text = po.optString("text")
-                val relFile = po.optString("file")
-                val pcv = ContentValues().apply {
-                    put("mid", newId)
-                    put("seq", p)
-                    put("ct", ct)
-                    val name = po.optString("name")
-                    if (name.isNotBlank()) put("name", name)
-                    val cl = po.optString("cl")
-                    if (cl.isNotBlank()) put("cl", cl)
-                    if (text.isNotEmpty()) {
-                        put("chset", 106)
-                        put("text", text)
-                    }
+                if (runCatching { resolver.insert(Uri.parse("content://mms/$newId/addr"), acv) }.getOrNull() == null) {
+                    partialFailed = true
+                    break
                 }
-                val partUri = runCatching { resolver.insert(Uri.parse("content://mms/$newId/part"), pcv) }.getOrNull()
-                if (partUri != null && relFile.isNotBlank()) {
-                    runCatching {
-                        val safeRel = SecurityValidators.sanitizeArchiveEntry(relFile)
-                        if (safeRel != null) {
+            }
+            if (!partialFailed) {
+                for (p in 0 until parts.length()) {
+                    val po = parts.optJSONObject(p) ?: continue
+                    val ct = po.optString("ct").ifBlank { "text/plain" }
+                    val text = po.optString("text")
+                    val relFile = po.optString("file")
+                    val pcv = ContentValues().apply {
+                        put("mid", newId)
+                        put("seq", p)
+                        put("ct", ct)
+                        val name = po.optString("name")
+                        if (name.isNotBlank()) put("name", name)
+                        val cl = po.optString("cl")
+                        if (cl.isNotBlank()) put("cl", cl)
+                        if (text.isNotEmpty()) {
+                            put("chset", 106)
+                            put("text", text)
+                        }
+                    }
+                    val partUri = runCatching { resolver.insert(Uri.parse("content://mms/$newId/part"), pcv) }.getOrNull()
+                    if (partUri == null) {
+                        partialFailed = true
+                        break
+                    }
+                    if (relFile.isNotBlank()) {
+                        val wrotePart = runCatching {
+                            val safeRel = SecurityValidators.sanitizeArchiveEntry(relFile)
+                                ?: error("Invalid MMS part path")
                             val binFile = SecurityValidators.requirePathUnderTarget(stageDir, safeRel)
-                            if (binFile.exists() && binFile.isFile) {
-                                resolver.openOutputStream(partUri)?.use { outs ->
-                                    FileInputStream(binFile).use { ins -> ins.copyTo(outs, 64 * 1024) }
-                                }
-                            }
+                            if (!binFile.exists() || !binFile.isFile) error("Missing MMS attachment binary")
+                            resolver.openOutputStream(partUri)?.use { outs ->
+                                FileInputStream(binFile).use { ins -> ins.copyTo(outs, 64 * 1024) }
+                                true
+                            } ?: false
+                        }.getOrDefault(false)
+                        if (!wrotePart) {
+                            partialFailed = true
+                            break
                         }
                     }
                 }
             }
-            added++
+            if (partialFailed) {
+                runCatching { resolver.delete(insertedUri, null, null) }
+            } else {
+                existing.add(key)
+                added++
+            }
         }
         return added to skipped
     }
@@ -487,6 +577,23 @@ class RevMessagingCallLogStore(private val context: Context) {
         .replace("'", "&apos;")
         .replace("\n", "&#10;")
 
+    private fun callLogQueryUris(): List<Uri> = buildList {
+        if (Build.VERSION.SDK_INT >= 37) {
+            add(CallLog.Calls.CONTENT_URI.buildUpon().appendQueryParameter("include_voip_calls", "true").build())
+        }
+        add(CallLog.Calls.CONTENT_URI)
+        add(Uri.parse("content://call_log/calls"))
+    }.distinct()
+
+    private fun callLogInsertUris(): List<Uri> = buildList {
+        if (Build.VERSION.SDK_INT >= 37) {
+            add(CallLog.Calls.CONTENT_URI.buildUpon().appendQueryParameter("include_voip_calls", "true").build())
+        }
+        add(CallLog.Calls.CONTENT_URI)
+        add(Uri.parse("content://call_log/calls"))
+        add(Uri.parse("content://call_log_shadow/calls"))
+    }.distinct()
+
     @SuppressLint("MissingPermission")
     fun exportCallLogs(
         maxCount: Int = 0,
@@ -494,7 +601,7 @@ class RevMessagingCallLogStore(private val context: Context) {
     ): Pair<JSONArray, Int> {
         val resolver = context.contentResolver
         val arr = JSONArray()
-        val uris = listOf(CallLog.Calls.CONTENT_URI)
+        val uris = callLogQueryUris()
         for (uri in uris) {
             val queried = runCatching {
                 resolver.query(
@@ -506,7 +613,8 @@ class RevMessagingCallLogStore(private val context: Context) {
                         CallLog.Calls.DATE,
                         CallLog.Calls.DURATION,
                         CallLog.Calls.COUNTRY_ISO,
-                        CallLog.Calls.NEW
+                        CallLog.Calls.NEW,
+                        CallLog.Calls.NUMBER_PRESENTATION
                     ),
                     null,
                     null,
@@ -532,6 +640,7 @@ class RevMessagingCallLogStore(private val context: Context) {
                 queried.use { c ->
                     val isoIdx = c.getColumnIndex(CallLog.Calls.COUNTRY_ISO)
                     val newIdx = c.getColumnIndex(CallLog.Calls.NEW)
+                    val presIdx = c.getColumnIndex(CallLog.Calls.NUMBER_PRESENTATION)
                     while (c.moveToNext()) {
                         if (maxCount > 0 && arr.length() >= maxCount) break
                         val type = c.getInt(2)
@@ -542,8 +651,9 @@ class RevMessagingCallLogStore(private val context: Context) {
                         val name = c.getString(1).orEmpty()
                         val date = c.getLong(3)
                         val duration = c.getLong(4)
-                        val country = if (isoIdx >= 0) c.getString(isoIdx).orEmpty() else ""
-                        val isNew = if (newIdx >= 0) c.getInt(newIdx) else 0
+                        val country = if (isoIdx >= 0 && !c.isNull(isoIdx)) c.getString(isoIdx).orEmpty() else ""
+                        val isNew = if (newIdx >= 0 && !c.isNull(newIdx)) c.getInt(newIdx) else 0
+                        val presentation = if (presIdx >= 0 && !c.isNull(presIdx)) c.getInt(presIdx) else CallLog.Calls.PRESENTATION_ALLOWED
                         arr.put(JSONObject().apply {
                             put("number", number)
                             if (name.isNotBlank()) put("cached_name", name)
@@ -552,6 +662,7 @@ class RevMessagingCallLogStore(private val context: Context) {
                             put("duration", duration)
                             if (country.isNotBlank()) put("country_iso", country)
                             put("new", isNew)
+                            put("presentation", presentation)
                         })
                     }
                 }
@@ -561,40 +672,55 @@ class RevMessagingCallLogStore(private val context: Context) {
         return arr to arr.length()
     }
 
+    /**
+     * Restores Call Logs matching Swift Backup v5.1.1 (`Ly31;` / `CallsTask`):
+     * - Exact deduplication key `(date, number, type)` (including empty-number private/withheld calls)
+     * - Fallback content URIs + per-item retry cap of 10 attempts without aborting remaining items.
+     */
     @SuppressLint("MissingPermission")
     fun importCallLogs(arr: JSONArray): Pair<Int, Int> {
         val resolver = context.contentResolver
         val existing = HashSet<String>()
         if (hasPerm(Manifest.permission.READ_CALL_LOG)) {
-            runCatching {
-                resolver.query(
-                    CallLog.Calls.CONTENT_URI,
-                    arrayOf(CallLog.Calls.NUMBER, CallLog.Calls.DATE, CallLog.Calls.TYPE),
-                    null, null, null
-                )?.use { c ->
-                    while (c.moveToNext()) {
-                        existing.add("${normalizePhone(c.getString(0).orEmpty())}|${c.getLong(1)}|${c.getInt(2)}")
-                    }
-                }
+            for (qUri in callLogQueryUris()) {
+                val ok = runCatching {
+                    resolver.query(
+                        qUri,
+                        arrayOf(CallLog.Calls.DATE, CallLog.Calls.NUMBER, CallLog.Calls.TYPE),
+                        null, null, null
+                    )?.use { c ->
+                        while (c.moveToNext()) {
+                            val dt = c.getLong(0)
+                            val num = c.getString(1).orEmpty()
+                            val tp = c.getInt(2)
+                            existing.add("$dt|$num|$tp")
+                        }
+                        true
+                    } ?: false
+                }.getOrDefault(false)
+                if (ok) break
             }
         }
+        val insertUris = callLogInsertUris()
         var added = 0
         var skipped = 0
-        var consecutiveErrors = 0
-        val maxRetries = 10
+        val maxRetriesPerItem = 10
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
             val number = o.optString("number")
             val date = o.optLong("date", 0L)
             val type = o.optInt("type", CallLog.Calls.INCOMING_TYPE)
-            if (number.isBlank() || date <= 0L) continue
-            val key = "${normalizePhone(number)}|$date|$type"
+            if (date <= 0L) continue
+            val key = "$date|$number|$type"
             if (existing.contains(key)) {
                 skipped++
                 continue
             }
-            val cv = ContentValues().apply {
+            val defaultPres = if (number.isBlank()) CallLog.Calls.PRESENTATION_RESTRICTED else CallLog.Calls.PRESENTATION_ALLOWED
+            val presentation = o.optInt("presentation", defaultPres)
+            val fullCv = ContentValues().apply {
                 put(CallLog.Calls.NUMBER, number)
+                put(CallLog.Calls.NUMBER_PRESENTATION, presentation)
                 val cachedName = o.optString("cached_name")
                 if (cachedName.isNotBlank()) put(CallLog.Calls.CACHED_NAME, cachedName)
                 put(CallLog.Calls.TYPE, type)
@@ -604,37 +730,54 @@ class RevMessagingCallLogStore(private val context: Context) {
                 if (iso.isNotBlank()) put(CallLog.Calls.COUNTRY_ISO, iso)
                 put(CallLog.Calls.NEW, o.optInt("new", 0))
             }
-            val inserted = runCatching { resolver.insert(CallLog.Calls.CONTENT_URI, cv) }.getOrNull()
+            val minimalCv = ContentValues().apply {
+                put(CallLog.Calls.NUMBER, number)
+                if (number.isBlank()) put(CallLog.Calls.NUMBER_PRESENTATION, presentation)
+                put(CallLog.Calls.TYPE, type)
+                put(CallLog.Calls.DATE, date)
+                put(CallLog.Calls.DURATION, o.optLong("duration", 0L))
+            }
+            var inserted: Uri? = null
+            var attempt = 0
+            while (attempt < maxRetriesPerItem && inserted == null) {
+                val targetUri = insertUris[attempt % insertUris.size]
+                val values = if (attempt < insertUris.size) fullCv else minimalCv
+                inserted = runCatching { resolver.insert(targetUri, values) }.getOrNull()
+                attempt++
+            }
             if (inserted != null) {
                 added++
                 existing.add(key)
-                consecutiveErrors = 0
-            } else {
-                consecutiveErrors++
-                if (consecutiveErrors >= maxRetries) {
-                    // Retry cap reached; stop hammering ContentResolver
-                    break
-                }
             }
         }
         return added to skipped
     }
 
+    /**
+     * Restores SMS messages matching Swift Backup v5.1.1 (`Lht7$a.isSmsOnDevice`):
+     * exact deduplication key `(date, date_sent, address, type)`.
+     */
     fun importSmsMessages(arr: JSONArray): Pair<Int, Int> {
         val resolver = context.contentResolver
         val existing = HashSet<String>()
         if (hasPerm(Manifest.permission.READ_SMS)) {
             runCatching {
-                resolver.query(
+                val cols = arrayOf(Telephony.Sms.DATE, Telephony.Sms.DATE_SENT, Telephony.Sms.ADDRESS, Telephony.Sms.TYPE)
+                val cur = runCatching {
+                    resolver.query(Telephony.Sms.CONTENT_URI, cols, null, null, null)
+                }.getOrNull() ?: resolver.query(
                     Telephony.Sms.CONTENT_URI,
-                    arrayOf(Telephony.Sms.ADDRESS, Telephony.Sms.DATE, Telephony.Sms.BODY),
+                    arrayOf(Telephony.Sms.DATE, Telephony.Sms.ADDRESS, Telephony.Sms.TYPE),
                     null, null, null
-                )?.use { c ->
+                )
+                cur?.use { c ->
+                    val hasDateSent = c.columnCount >= 4
                     while (c.moveToNext()) {
-                        val addr = normalizePhone(c.getString(0).orEmpty())
-                        val dt = c.getLong(1)
-                        val bodyDigest = sha256BodyDigest(c.getString(2).orEmpty())
-                        existing.add("$addr|$dt|$bodyDigest")
+                        val dt = c.getLong(0)
+                        val dtSent = if (hasDateSent && !c.isNull(1)) c.getLong(1) else 0L
+                        val addr = c.getString(if (hasDateSent) 2 else 1).orEmpty()
+                        val tp = c.getInt(if (hasDateSent) 3 else 2)
+                        existing.add("$dt|$dtSent|$addr|$tp")
                     }
                 }
             }
@@ -664,23 +807,26 @@ class RevMessagingCallLogStore(private val context: Context) {
             val address = o.optString("address")
             val body = o.optString("body")
             val date = o.optLong("date", 0L)
-            if (address.isBlank() || date <= 0L) continue
-            val normAddr = normalizePhone(address)
-            val key = "$normAddr|$date|${sha256BodyDigest(body)}"
+            val dateSent = o.optLong("date_sent", 0L)
+            val type = o.optInt("type", Telephony.Sms.MESSAGE_TYPE_INBOX)
+            if (date <= 0L || (address.isBlank() && body.isBlank())) continue
+            val key = "$date|$dateSent|$address|$type"
             if (!existing.add(key)) {
                 skipped++
                 continue
             }
-            val resolvedThreadId = threadCache.getOrPut(normAddr) {
-                runCatching { Telephony.Threads.getOrCreateThreadId(context, address) }.getOrDefault(0L)
-            }
+            val resolvedThreadId = if (address.isNotBlank()) {
+                val normAddr = normalizePhone(address)
+                threadCache.getOrPut(normAddr) {
+                    runCatching { Telephony.Threads.getOrCreateThreadId(context, address) }.getOrDefault(0L)
+                }
+            } else 0L
             val cv = ContentValues().apply {
                 put(Telephony.Sms.ADDRESS, address)
                 put(Telephony.Sms.BODY, body)
                 put(Telephony.Sms.DATE, date)
-                val dateSent = o.optLong("date_sent", 0L)
-                if (dateSent > 0L) put(Telephony.Sms.DATE_SENT, dateSent)
-                put(Telephony.Sms.TYPE, o.optInt("type", Telephony.Sms.MESSAGE_TYPE_INBOX))
+                put(Telephony.Sms.DATE_SENT, dateSent)
+                put(Telephony.Sms.TYPE, type)
                 put(Telephony.Sms.READ, o.optInt("read", 1))
                 put(Telephony.Sms.SEEN, o.optInt("seen", 1))
                 if (o.has("status")) put(Telephony.Sms.STATUS, o.optInt("status", Telephony.Sms.STATUS_NONE))
@@ -695,18 +841,6 @@ class RevMessagingCallLogStore(private val context: Context) {
         }
         flushBatch()
         return added to skipped
-    }
-
-    private fun sha256BodyDigest(body: String): String {
-        val bytes = MessageDigest.getInstance("SHA-256").digest(body.toByteArray(Charsets.UTF_8))
-        val hex = CharArray(32) // 128-bit prefix is collision-proof and compact
-        val digits = "0123456789abcdef"
-        for (i in 0 until 16) {
-            val v = bytes[i].toInt() and 0xFF
-            hex[i * 2] = digits[v ushr 4]
-            hex[i * 2 + 1] = digits[v and 0x0F]
-        }
-        return String(hex)
     }
 
     private fun normalizePhone(num: String): String =

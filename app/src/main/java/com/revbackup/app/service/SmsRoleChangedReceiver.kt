@@ -22,19 +22,24 @@ class SmsRoleChangedReceiver : BroadcastReceiver() {
         }.getOrDefault(false)
 
         if (isNowDefault) {
+            DefaultSmsRoleHelper.markRoleReturnExpected(context, true)
             BackupForegroundService.postActionNeededNotification(
                 context = context,
-                title = "Return to RevBackup to finish SMS restore",
-                detail = "RevBackup is temporarily your default SMS app. Tap here to continue restoring, then switch back."
+                title = "Return to RevBackup to finish SMS operation",
+                detail = "RevBackup is temporarily your default SMS app. Tap here to continue, then restore your normal SMS app."
             )
         } else {
+            val wasReturnExpected = DefaultSmsRoleHelper.isRoleReturnExpected(context)
+            DefaultSmsRoleHelper.clearRoleReturnState(context)
             BackupForegroundService.cancelActionNeededNotification(context)
-            runCatching {
-                Toast.makeText(
-                    context.applicationContext,
-                    "Default SMS app restored",
-                    Toast.LENGTH_SHORT
-                ).show()
+            if (wasReturnExpected) {
+                runCatching {
+                    Toast.makeText(
+                        context.applicationContext,
+                        "Default SMS app restored",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
             }
         }
     }

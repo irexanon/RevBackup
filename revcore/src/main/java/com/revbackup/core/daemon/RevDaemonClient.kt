@@ -829,6 +829,31 @@ object RevDaemonClient {
         d.ensureSmsPermissionAllowlisted(packageName, userId)
     }
 
+    suspend fun setDefaultSmsRoleHolder(
+        context: Context,
+        backend: Backend,
+        packageName: String,
+        userId: Int = 0
+    ): Boolean = callDaemonBoolean(context, backend) { d ->
+        d.setDefaultSmsRoleHolder(packageName, userId)
+    }
+
+    suspend fun readPrivilegedWifiNetworks(
+        context: Context,
+        backend: Backend
+    ): JSONObject = callDaemonJson(context, backend) { d ->
+        d.readPrivilegedWifiNetworks()
+    }
+
+    suspend fun exportSystemWallpapersToDir(
+        context: Context,
+        backend: Backend,
+        userId: Int,
+        destDir: String
+    ): JSONObject = callDaemonJson(context, backend) { d ->
+        d.exportSystemWallpapersToDir(userId, destDir)
+    }
+
     suspend fun inspectInstallVerifierState(
         context: Context,
         backend: Backend

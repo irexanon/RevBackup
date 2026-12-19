@@ -406,6 +406,15 @@ class RevShizukuService : IRevDaemon.Stub {
         packageName, userId, grantPerms, revokePerms, pkgOps, uidOps
     )
 
+    override fun setDefaultSmsRoleHolder(packageName: String, userId: Int): Boolean =
+        delegate.setDefaultSmsRoleHolder(packageName, userId)
+
+    override fun readPrivilegedWifiNetworks(): String =
+        delegate.readPrivilegedWifiNetworks()
+
+    override fun exportSystemWallpapersToDir(userId: Int, destDir: String): String =
+        delegate.exportSystemWallpapersToDir(userId, destDir)
+
     @Suppress("unused")
     fun destroy() {}
 }

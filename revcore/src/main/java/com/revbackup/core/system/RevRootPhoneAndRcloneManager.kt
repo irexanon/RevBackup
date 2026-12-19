@@ -33,19 +33,21 @@ class RevRootPhoneAndRcloneManager(
         outDir: File,
         stagingDir: File,
         passphrase: String,
-        onProgress: (Int, String, String) -> Unit
+        onProgress: (Int, String, String) -> Unit,
+        backend: RevDaemonClient.Backend = RevDaemonClient.Backend.ROOT
     ): Pair<List<String>, List<String>> = withContext(Dispatchers.IO) {
         val backedCats = mutableListOf<String>()
         val notes = mutableListOf<String>()
         val usePass = passphrase.trim()
         val ext = if (usePass.isNotBlank()) "rvb2" else "tar.zst"
+        val daemonIsRoot = runCatching { RevDaemonClient.isDaemonRootUid(context, backend) }.getOrDefault(backend == RevDaemonClient.Backend.ROOT)
 
         if ("wifi" in categories) {
             onProgress(78, "archiving", "wifi")
             val wifiArchive = File(outDir, "root_wifi.$ext")
             val res = RevDaemonClient.backupSystemPhoneData(
                 context = context,
-                backend = RevDaemonClient.Backend.ROOT,
+                backend = backend,
                 category = "wifi",
                 outArchivePath = wifiArchive.absolutePath,
                 passphrase = usePass
@@ -53,93 +55,109 @@ class RevRootPhoneAndRcloneManager(
             val entries = res.optInt("entries", 0)
             if (res.optBoolean("ok", false) && wifiArchive.exists() && entries > 0) {
                 backedCats.add("wifi")
-                notes.add("Wi-Fi configs ($entries files)")
+                notes.add("Wi-Fi configs ($entries entries)")
             } else {
                 wifiArchive.delete()
-                val msg = res.optString("message", "").ifBlank { "No saved Wi-Fi config files found" }
+                val msg = res.optString("message", "").ifBlank { "No saved Wi-Fi networks found" }
                 notes.add("wifi failed: $msg")
             }
         }
 
         if ("bluetooth" in categories) {
-            onProgress(82, "archiving", "bluetooth")
-            val btArchive = File(outDir, "root_bluetooth.$ext")
-            val res = RevDaemonClient.backupSystemPhoneData(
-                context = context,
-                backend = RevDaemonClient.Backend.ROOT,
-                category = "bluetooth",
-                outArchivePath = btArchive.absolutePath,
-                passphrase = usePass
-            )
-            val entries = res.optInt("entries", 0)
-            if (res.optBoolean("ok", false) && btArchive.exists() && entries > 0) {
-                backedCats.add("bluetooth")
-                notes.add("Bluetooth pairings ($entries files)")
+            if (!daemonIsRoot) {
+                notes.add("bluetooth failed: ERR_ROOT_REQUIRED: bluetooth requires root access")
             } else {
-                btArchive.delete()
-                val msg = res.optString("message", "").ifBlank { "No Bluetooth pairing database found" }
-                notes.add("bluetooth failed: $msg")
+                onProgress(82, "archiving", "bluetooth")
+                val btArchive = File(outDir, "root_bluetooth.$ext")
+                val res = RevDaemonClient.backupSystemPhoneData(
+                    context = context,
+                    backend = backend,
+                    category = "bluetooth",
+                    outArchivePath = btArchive.absolutePath,
+                    passphrase = usePass
+                )
+                val entries = res.optInt("entries", 0)
+                if (res.optBoolean("ok", false) && btArchive.exists() && entries > 0) {
+                    backedCats.add("bluetooth")
+                    notes.add("Bluetooth pairings ($entries files)")
+                } else {
+                    btArchive.delete()
+                    val msg = res.optString("message", "").ifBlank { "No Bluetooth pairing database found" }
+                    notes.add("bluetooth failed: $msg")
+                }
             }
         }
 
         if ("rcs" in categories) {
-            onProgress(85, "archiving", "rcs")
-            val msgPkg = "com.google.android.apps.messaging"
-            RevDaemonClient.forceStop(context, RevDaemonClient.Backend.ROOT, msgPkg)
-            val rcsArchive = File(outDir, "root_rcs.$ext")
-            val res = RevDaemonClient.backupSystemPhoneData(
-                context = context,
-                backend = RevDaemonClient.Backend.ROOT,
-                category = "rcs",
-                outArchivePath = rcsArchive.absolutePath,
-                passphrase = usePass
-            )
-            val entries = res.optInt("entries", 0)
-            if (res.optBoolean("ok", false) && rcsArchive.exists() && entries > 0) {
-                backedCats.add("rcs")
-                notes.add("RCS databases")
+            if (!daemonIsRoot) {
+                notes.add("rcs failed: ERR_ROOT_REQUIRED: rcs requires root access")
             } else {
-                rcsArchive.delete()
-                val msg = res.optString("message", "").ifBlank { "Google Messages database not found" }
-                notes.add("rcs failed: $msg")
+                onProgress(85, "archiving", "rcs")
+                val msgPkg = "com.google.android.apps.messaging"
+                RevDaemonClient.forceStop(context, backend, msgPkg)
+                val rcsArchive = File(outDir, "root_rcs.$ext")
+                val res = RevDaemonClient.backupSystemPhoneData(
+                    context = context,
+                    backend = backend,
+                    category = "rcs",
+                    outArchivePath = rcsArchive.absolutePath,
+                    passphrase = usePass
+                )
+                val entries = res.optInt("entries", 0)
+                if (res.optBoolean("ok", false) && rcsArchive.exists() && entries > 0) {
+                    backedCats.add("rcs")
+                    notes.add("RCS databases")
+                } else {
+                    rcsArchive.delete()
+                    val msg = res.optString("message", "").ifBlank { "Google Messages database not found" }
+                    notes.add("rcs failed: $msg")
+                }
             }
         }
 
         if ("dns" in categories) {
-            onProgress(88, "exporting", "dns")
-            val modeRes = RevDaemonClient.getSystemSetting(
-                context, RevDaemonClient.Backend.ROOT, "global", "private_dns_mode"
-            )
-            val specRes = RevDaemonClient.getSystemSetting(
-                context, RevDaemonClient.Backend.ROOT, "global", "private_dns_specifier"
-            )
-            val dnsObj = JSONObject()
-                .put("mode", modeRes.optString("value").trim().takeIf { it != "null" }.orEmpty())
-                .put("specifier", specRes.optString("value").trim().takeIf { it != "null" }.orEmpty())
-            File(stagingDir, "private_dns.json").writeText(dnsObj.toString(2))
-            backedCats.add("dns")
-            notes.add("Private DNS")
+            if (!daemonIsRoot) {
+                notes.add("dns failed: ERR_ROOT_REQUIRED: dns requires root access")
+            } else {
+                onProgress(88, "exporting", "dns")
+                val modeRes = RevDaemonClient.getSystemSetting(
+                    context, backend, "global", "private_dns_mode"
+                )
+                val specRes = RevDaemonClient.getSystemSetting(
+                    context, backend, "global", "private_dns_specifier"
+                )
+                val dnsObj = JSONObject()
+                    .put("mode", modeRes.optString("value").trim().takeIf { it != "null" }.orEmpty())
+                    .put("specifier", specRes.optString("value").trim().takeIf { it != "null" }.orEmpty())
+                File(stagingDir, "private_dns.json").writeText(dnsObj.toString(2))
+                backedCats.add("dns")
+                notes.add("Private DNS")
+            }
         }
 
         if ("system_settings" in categories) {
-            onProgress(90, "exporting", "system_settings")
-            val allSettings = JSONObject()
-            var totalKeys = 0
-            for (ns in listOf("system", "secure", "global")) {
-                val res = RevDaemonClient.listSystemSettings(context, RevDaemonClient.Backend.ROOT, ns)
-                val map = parseSettingsList(res.optString("output"))
-                val filtered = filterSafeSystemSettings(map)
-                val nsObj = JSONObject()
-                filtered.forEach { (k, v) -> nsObj.put(k, v) }
-                allSettings.put(ns, nsObj)
-                totalKeys += filtered.size
-            }
-            if (totalKeys > 0) {
-                File(stagingDir, "system_settings.json").writeText(allSettings.toString(2))
-                backedCats.add("system_settings")
-                notes.add("$totalKeys system settings")
-            }            else {
-                notes.add("System settings could not be read (root service returned nothing)")
+            if (!daemonIsRoot) {
+                notes.add("system_settings failed: ERR_ROOT_REQUIRED: system_settings requires root access")
+            } else {
+                onProgress(90, "exporting", "system_settings")
+                val allSettings = JSONObject()
+                var totalKeys = 0
+                for (ns in listOf("system", "secure", "global")) {
+                    val res = RevDaemonClient.listSystemSettings(context, backend, ns)
+                    val map = parseSettingsList(res.optString("output"))
+                    val filtered = filterSafeSystemSettings(map)
+                    val nsObj = JSONObject()
+                    filtered.forEach { (k, v) -> nsObj.put(k, v) }
+                    allSettings.put(ns, nsObj)
+                    totalKeys += filtered.size
+                }
+                if (totalKeys > 0) {
+                    File(stagingDir, "system_settings.json").writeText(allSettings.toString(2))
+                    backedCats.add("system_settings")
+                    notes.add("$totalKeys system settings")
+                } else {
+                    notes.add("system_settings failed: System settings could not be read (root service returned nothing)")
+                }
             }
         }
         backedCats to notes
@@ -150,10 +168,12 @@ class RevRootPhoneAndRcloneManager(
         backupDir: File,
         stagingDir: File,
         passphrase: String,
-        onProgress: (Int, String, String) -> Unit
+        onProgress: (Int, String, String) -> Unit,
+        backend: RevDaemonClient.Backend = RevDaemonClient.Backend.ROOT
     ): List<String> = withContext(Dispatchers.IO) {
         val summary = mutableListOf<String>()
         val usePass = passphrase.trim()
+        val daemonIsRoot = runCatching { RevDaemonClient.isDaemonRootUid(context, backend) }.getOrDefault(backend == RevDaemonClient.Backend.ROOT)
         fun findRootArchive(prefix: String): File? =
             listOf("$prefix.rvb2", "$prefix.tar.zst")
                 .map { File(backupDir, it) }
@@ -165,7 +185,7 @@ class RevRootPhoneAndRcloneManager(
                 onProgress(82, "restoring", "wifi")
                 val res = RevDaemonClient.restoreSystemPhoneData(
                     context = context,
-                    backend = RevDaemonClient.Backend.ROOT,
+                    backend = backend,
                     category = "wifi",
                     archivePath = arc.absolutePath,
                     passphrase = usePass
@@ -173,8 +193,10 @@ class RevRootPhoneAndRcloneManager(
                 if (res.optBoolean("ok", false)) {
                     val fallbackAdded = res.optInt("wifiFallbackAdded", 0)
                     val entCount = res.optInt("wifiEnterpriseCount", 0)
+                    val visibleCount = res.optInt("wifiVisibleCount", -1)
                     val extra = buildList {
-                        if (fallbackAdded > 0) add("+$fallbackAdded cross-ROM via cmd wifi")
+                        if (fallbackAdded > 0) add("+$fallbackAdded restored via Wi-Fi service")
+                        if (visibleCount >= 0) add("$visibleCount verified active")
                         if (entCount > 0) add("$entCount Enterprise EAP (re-check CA cert if needed)")
                     }
                     summary.add(
@@ -182,90 +204,117 @@ class RevRootPhoneAndRcloneManager(
                         else "Wi-Fi networks (${extra.joinToString("; ")})"
                     )
                 } else {
-                    summary.add("Wi-Fi restore failed: ${res.optString("message", "root service error")}")
+                    val code = res.optString("code", "").takeIf { it.isNotBlank() }
+                    val msg = res.optString("message", "daemon error")
+                    summary.add("Wi-Fi restore failed: ${if (code != null && !msg.startsWith(code)) "$code: $msg" else msg}")
                 }
             } else {
-                summary.add("Wi-Fi archive missing in backup")
+                summary.add("Wi-Fi restore failed: ERR_ARCHIVE_MISSING: Wi-Fi archive missing in backup")
             }
         }
 
         if ("bluetooth" in categories) {
-            val arc = findRootArchive("root_bluetooth")
-            if (arc != null) {
-                onProgress(86, "restoring", "bluetooth")
-                val res = RevDaemonClient.restoreSystemPhoneData(
-                    context = context,
-                    backend = RevDaemonClient.Backend.ROOT,
-                    category = "bluetooth",
-                    archivePath = arc.absolutePath,
-                    passphrase = usePass
-                )
-                if (res.optBoolean("ok", false)) {
-                    summary.add("Bluetooth pairings (reboot recommended)")
-                } else {
-                    summary.add("Bluetooth restore failed: ${res.optString("message", "root service error")}")
-                }
+            if (!daemonIsRoot) {
+                summary.add("Bluetooth restore failed: ERR_ROOT_REQUIRED: bluetooth requires root access")
             } else {
-                summary.add("Bluetooth archive missing in backup")
+                val arc = findRootArchive("root_bluetooth")
+                if (arc != null) {
+                    onProgress(86, "restoring", "bluetooth")
+                    val res = RevDaemonClient.restoreSystemPhoneData(
+                        context = context,
+                        backend = backend,
+                        category = "bluetooth",
+                        archivePath = arc.absolutePath,
+                        passphrase = usePass
+                    )
+                    if (res.optBoolean("ok", false)) {
+                        summary.add("Bluetooth pairings (reboot recommended)")
+                    } else {
+                        summary.add("Bluetooth restore failed: ${res.optString("message", "root service error")}")
+                    }
+                } else {
+                    summary.add("Bluetooth restore failed: ERR_ARCHIVE_MISSING: Bluetooth archive missing in backup")
+                }
             }
         }
 
         if ("rcs" in categories) {
-            findRootArchive("root_rcs")?.let { arc ->
-                onProgress(89, "restoring", "rcs")
-                val msgPkg = "com.google.android.apps.messaging"
-                RevDaemonClient.forceStop(context, RevDaemonClient.Backend.ROOT, msgPkg)
-                val res = RevDaemonClient.restoreSystemPhoneData(
-                    context = context,
-                    backend = RevDaemonClient.Backend.ROOT,
-                    category = "rcs",
-                    archivePath = arc.absolutePath,
-                    passphrase = usePass
-                )
-                if (res.optBoolean("ok", false)) {
-                    summary.add("RCS databases (${res.optInt("entries", 0)} files)")
+            if (!daemonIsRoot) {
+                summary.add("RCS restore failed: ERR_ROOT_REQUIRED: rcs requires root access")
+            } else {
+                val arc = findRootArchive("root_rcs")
+                if (arc != null) {
+                    onProgress(89, "restoring", "rcs")
+                    val msgPkg = "com.google.android.apps.messaging"
+                    RevDaemonClient.forceStop(context, backend, msgPkg)
+                    val res = RevDaemonClient.restoreSystemPhoneData(
+                        context = context,
+                        backend = backend,
+                        category = "rcs",
+                        archivePath = arc.absolutePath,
+                        passphrase = usePass
+                    )
+                    if (res.optBoolean("ok", false)) {
+                        summary.add("RCS databases (${res.optInt("entries", 0)} files)")
+                    } else {
+                        summary.add("RCS restore failed: ${res.optString("message", "root service error")}")
+                    }
                 } else {
-                    summary.add("RCS restore failed: ${res.optString("message", "root service error")}")
+                    summary.add("RCS restore failed: ERR_ARCHIVE_MISSING: RCS archive missing in backup")
                 }
             }
         }
 
         if ("dns" in categories) {
-            val dnsFile = File(stagingDir, "private_dns.json")
-            if (dnsFile.exists()) {
-                val obj = runCatching { JSONObject(dnsFile.readText()) }.getOrNull()
-                val mode = obj?.optString("mode").orEmpty()
-                val spec = obj?.optString("specifier").orEmpty()
-                if (mode.isNotBlank()) {
-                    RevDaemonClient.putSystemSetting(context, RevDaemonClient.Backend.ROOT, "global", "private_dns_mode", mode)
+            if (!daemonIsRoot) {
+                summary.add("Private DNS restore failed: ERR_ROOT_REQUIRED: dns requires root access")
+            } else {
+                val dnsFile = File(stagingDir, "private_dns.json")
+                if (dnsFile.exists()) {
+                    val obj = runCatching { JSONObject(dnsFile.readText()) }.getOrNull()
+                    val mode = obj?.optString("mode").orEmpty()
+                    val spec = obj?.optString("specifier").orEmpty()
+                    if (mode.isNotBlank()) {
+                        RevDaemonClient.putSystemSetting(context, backend, "global", "private_dns_mode", mode)
+                    }
+                    if (spec.isNotBlank()) {
+                        RevDaemonClient.putSystemSetting(context, backend, "global", "private_dns_specifier", spec)
+                    }
+                    if (mode.isNotBlank() || spec.isNotBlank()) summary.add("Private DNS")
+                    else summary.add("Private DNS (no custom setting saved)")
+                } else {
+                    summary.add("Private DNS restore failed: ERR_ARCHIVE_MISSING: private_dns.json missing in backup")
                 }
-                if (spec.isNotBlank()) {
-                    RevDaemonClient.putSystemSetting(context, RevDaemonClient.Backend.ROOT, "global", "private_dns_specifier", spec)
-                }
-                if (mode.isNotBlank() || spec.isNotBlank()) summary.add("Private DNS")
             }
         }
 
         if ("system_settings" in categories) {
-            val settingsFile = File(stagingDir, "system_settings.json")
-            if (settingsFile.exists()) {
-                val rootObj = runCatching { JSONObject(settingsFile.readText()) }.getOrNull()
-                var count = 0
-                for (ns in listOf("system", "secure", "global")) {
-                    val nsObj = rootObj?.optJSONObject(ns) ?: continue
-                    val keys = nsObj.keys()
-                    while (keys.hasNext()) {
-                        val key = keys.next()
-                        if (!isSafeSystemSettingKey(key)) continue
-                        val value = nsObj.optString(key, "")
-                        if (value.isNotEmpty() &&
-                            RevDaemonClient.putSystemSetting(context, RevDaemonClient.Backend.ROOT, ns, key, value)
-                        ) {
-                            count++
+            if (!daemonIsRoot) {
+                summary.add("System settings restore failed: ERR_ROOT_REQUIRED: system_settings requires root access")
+            } else {
+                val settingsFile = File(stagingDir, "system_settings.json")
+                if (settingsFile.exists()) {
+                    val rootObj = runCatching { JSONObject(settingsFile.readText()) }.getOrNull()
+                    var count = 0
+                    for (ns in listOf("system", "secure", "global")) {
+                        val nsObj = rootObj?.optJSONObject(ns) ?: continue
+                        val keys = nsObj.keys()
+                        while (keys.hasNext()) {
+                            val key = keys.next()
+                            if (!isSafeSystemSettingKey(key)) continue
+                            val value = nsObj.optString(key, "")
+                            if (value.isNotEmpty() &&
+                                RevDaemonClient.putSystemSetting(context, backend, ns, key, value)
+                            ) {
+                                count++
+                            }
                         }
                     }
+                    if (count > 0) summary.add("$count system settings")
+                    else summary.add("System settings (0 keys changed)")
+                } else {
+                    summary.add("System settings restore failed: ERR_ARCHIVE_MISSING: system_settings.json missing in backup")
                 }
-                if (count > 0) summary.add("$count system settings")
             }
         }
         summary

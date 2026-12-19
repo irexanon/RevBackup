@@ -661,15 +661,20 @@ internal class RevScheduleRunner(
                 val rawCats = job.items.ifEmpty { job.specialCategories }
                     .ifEmpty { listOf("messages", "contacts", "call_logs", "calendar", "wallpaper") }
                 val cats = RevPhoneDataEngine.normalizeCategories(rawCats)
-                val pass = store.readGlobalPassphrase()
+                val shouldEncrypt = when {
+                    cats == listOf("messages") -> prefs.messagesEncrypt
+                    cats == listOf("call_logs") -> prefs.callLogsEncrypt
+                    else -> cfg.encryptDataDefault
+                }
+                val pass = if (shouldEncrypt) store.readGlobalPassphrase() else ""
                 val res = phoneDataEngine.backupSpecialLocal(
                     categories = cats,
                     passphrase = pass,
-                    includeMms = cfg.messagesIncludeMms,
-                    messagesMaxCount = cfg.messagesMaxCount,
-                    portableJson = cfg.messagesPortableJson,
-                    callLogsMaxCount = cfg.callLogsMaxCount,
-                    callLogsIncludeBlocked = cfg.callLogsIncludeBlocked,
+                    includeMms = cfg.messagesIncludeMms && prefs.messagesIncludeMms,
+                    messagesMaxCount = cfg.messagesMaxCount.takeIf { it > 0 } ?: prefs.messagesMaxCount,
+                    portableJson = cfg.messagesPortableJson && prefs.messagesPortableJson,
+                    callLogsMaxCount = cfg.callLogsMaxCount.takeIf { it > 0 } ?: prefs.callLogsMaxCount,
+                    callLogsIncludeBlocked = cfg.callLogsIncludeBlocked && prefs.callLogsIncludeBlocked,
                     systemManager = systemManager,
                     isRooted = isRooted,
                     onProgress = { _, _, _ -> }
@@ -684,12 +689,9 @@ internal class RevScheduleRunner(
                             "Scheduled messages backup incomplete",
                             "Grant SMS permission in RevBackup so scheduled jobs can back up messages."
                         )
-                    } else if (cfg.messagesIncludeRcs && !isRooted) {
-                        env.foregroundBridge.onIncompleteMessagesReminder(
-                            "SMS backed up (encrypted RCS skipped)",
-                            "Standard SMS/MMS backed up. Open RevBackup to grant restricted messages access or use Root."
-                        )
                     }
+                    // Encrypted RCS (`android:read_restricted_messages` on Android 17+) reminder is
+                    // already emitted accurately inside phoneDataEngine.backupSpecialLocal via isRestrictedMessagesReadable().
                 }
                 return res.fold(
                     onSuccess = { rec ->
@@ -704,8 +706,15 @@ internal class RevScheduleRunner(
                                 }
                             }
                         }
-                        if (job.keepCount > 0 && rec.runStatus == OperationRunStatus.SUCCESS) {
-                            phoneDataEngine.pruneSpecialBackups(job.keepCount)
+                        if (rec.runStatus == OperationRunStatus.SUCCESS) {
+                            phoneDataEngine.applyPhoneDataRetention(
+                                categoriesBackedUp = rec.categories,
+                                messagesMaxBackups = cfg.messagesMaxBackups.takeIf { it > 0 } ?: prefs.messagesMaxBackups,
+                                callLogsMaxBackups = cfg.callLogsMaxBackups.takeIf { it > 0 } ?: prefs.callLogsMaxBackups
+                            )
+                            if (job.keepCount > 0) {
+                                phoneDataEngine.pruneSpecialBackups(job.keepCount)
+                            }
                         }
                         val okParts = rec.partResults.count { it.status == PartOutcomeStatus.SUCCESS }
                             .let { if (it > 0) it else rec.categories.size }
@@ -732,15 +741,19 @@ internal class RevScheduleRunner(
                 )
             }
             "wifi" -> {
-                if (!isRooted) {
-                    val msg = "${SchedulePlannerMath.BLOCK_WIFI_PRIVILEGED}: Root access required for Wi-Fi backup"
+                val daemonBackend = runCatching {
+                    com.revbackup.core.privilege.PrivilegeManager.resolveDaemonBackend(env.appContext)
+                }.getOrNull()
+                if (!isRooted && daemonBackend == null) {
+                    val msg = "${SchedulePlannerMath.BLOCK_WIFI_PRIVILEGED}: Root or Shizuku access required for Wi-Fi backup"
                     return ScheduledJobOutcome(OperationRunStatus.FAILED, 0, 1, msg, msg)
                 }
+                val pass = if (cfg.encryptDataDefault) store.readGlobalPassphrase() else ""
                 val res = phoneDataEngine.backupSpecialLocal(
                     categories = listOf("wifi"),
-                    passphrase = store.readGlobalPassphrase(),
+                    passphrase = pass,
                     systemManager = systemManager,
-                    isRooted = true,
+                    isRooted = isRooted,
                     onProgress = { _, _, _ -> }
                 )
                 return res.fold(
