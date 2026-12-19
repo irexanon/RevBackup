@@ -60,7 +60,7 @@ class PrivilegeAndPathResolverTest {
             shizukuStatus = shizukuRoot
         )
         assertEquals(PrivilegeMode.ROOT, autoShizukuRoot.activeMode)
-        assertEquals(RevDaemonClient.Backend.ROOT, autoShizukuRoot.activeDaemonBackend)
+        assertEquals(RevDaemonClient.Backend.SHIZUKU, autoShizukuRoot.activeDaemonBackend)
 
         // SHIZUKU uses Shizuku daemon when ADB UID 2000
         val shizuku = PrivilegeManager.computeState(

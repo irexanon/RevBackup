@@ -203,7 +203,7 @@ object RevQuickActionsEngine {
             when (actionId) {
                 ID_RESTORE_ALL_APPS -> true
                 ID_RESTORE_MISSING_APPS -> !isCurrentlyInstalled
-                ID_RESTORE_NEW_VERSIONS_APPS -> isCurrentlyInstalled && rec.versionCode > (installedApp?.versionCode ?: Long.MAX_VALUE)
+                ID_RESTORE_NEW_VERSIONS_APPS -> installedApp != null && installedApp.isInstalled && rec.versionCode > installedApp.versionCode
                 else -> false
             }
         }

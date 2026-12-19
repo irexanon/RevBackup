@@ -530,6 +530,26 @@ object RevPosixFs {
     }
 
     /**
+     * Atomically writes UTF-8 (or specified charset) text to [targetFile] using a sibling temp file,
+     * fsync, and atomic replace, deleting the temp file on failure.
+     */
+    fun writeTextAtomic(
+        targetFile: File,
+        text: String,
+        charset: java.nio.charset.Charset = Charsets.UTF_8
+    ) {
+        val parent = targetFile.parentFile
+        parent?.mkdirs()
+        val tmp = File(parent, ".${targetFile.name}.${System.nanoTime()}.tmp")
+        try {
+            tmp.writeText(text, charset)
+            atomicReplaceFile(tmp, targetFile, fsyncFile = true)
+        } finally {
+            if (tmp.exists()) runCatching { tmp.delete() }
+        }
+    }
+
+    /**
      * Deletes all children inside [dir] without deleting [dir] itself (for clean restore),
      * optionally preserving top-level system entries such as `lib` (installd JNI symlink).
      * Never follows symlinks outside [dir].

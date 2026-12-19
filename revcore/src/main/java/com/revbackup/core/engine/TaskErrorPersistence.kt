@@ -1,5 +1,6 @@
 package com.revbackup.core.engine
 
+import com.revbackup.core.archive.RevPosixFs
 import com.revbackup.core.model.PersistedTaskError
 import org.json.JSONArray
 import org.json.JSONObject
@@ -85,7 +86,7 @@ class TaskErrorPersistence(private val stateDir: File) {
                     .put("summary_detail", e.summaryDetail)
             )
         }
-        runCatching { errorsFile.writeText(arr.toString(2)) }
+        runCatching { RevPosixFs.writeTextAtomic(errorsFile, arr.toString(2)) }
     }
 
     companion object {

@@ -8,12 +8,14 @@ import android.net.Uri
 import android.os.Build
 import android.os.Process
 import android.provider.OpenableColumns
+import com.revbackup.core.archive.RevPosixFs
 import com.revbackup.core.crypto.RevPasswordKeyring
 import com.revbackup.core.crypto.RevVaultCrypto
 import com.revbackup.core.daemon.RevDaemonClient
 import com.revbackup.core.model.*
 import com.revbackup.core.privilege.RootShell
 import com.revbackup.core.security.RevSecurityGuards
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -50,6 +52,7 @@ class RevLabsToolsEngine(
             var processed = 0
             var filesDeleted = 0
             val failed = mutableListOf<String>()
+            require(userId >= 0) { "ERR_BAD_ARG: Invalid userId $userId" }
             val validPkgs = packages.filter { RevSecurityGuards.isValidPackageName(it) }
             if (validPkgs.isEmpty()) {
                 return@runCatching GmsCleanupResult(0, 0)
@@ -58,7 +61,7 @@ class RevLabsToolsEngine(
             for (pkg in validPkgs) {
                 runCatching {
                     RevDaemonClient.forceStop(context, RevDaemonClient.Backend.ROOT, pkg)
-                }
+                }.onFailure { if (it is CancellationException) throw it }
                 val base = "/data/user/$userId/$pkg"
                 val qBase = RootShell.shellSingleQuote(base)
                 val cmd = buildString {
@@ -95,7 +98,7 @@ class RevLabsToolsEngine(
                 code = "ERR_NONE"
             )
             GmsCleanupResult(processed, filesDeleted, failed)
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     /**
@@ -331,10 +334,10 @@ class RevLabsToolsEngine(
                     put("host_prefs", hostPrefsJson)
                 }
                 val outFile = File(store.configExportsDir, "revbackup-settings-${store.stampNow}.json")
-                outFile.writeText(bundle.toString(2))
+                RevPosixFs.writeTextAtomic(outFile, bundle.toString(2))
                 store.appendAudit("settings-export", outFile.name, "ok", "Exported portable settings JSON", "ERR_NONE")
                 outFile
-            }
+            }.onFailure { if (it is CancellationException) throw it }
         }
 
     /**
@@ -349,15 +352,15 @@ class RevLabsToolsEngine(
                     error("ERR_BAD_FORMAT: Not a valid RevBackup settings JSON bundle")
                 }
                 root.optJSONObject("engine_config")?.let { engObj ->
-                    store.configFile.writeText(engObj.toString(2))
+                    RevPosixFs.writeTextAtomic(store.configFile, engObj.toString(2))
                 }
                 root.optJSONArray("schedules")?.let { schedArr ->
-                    store.schedulesFile.writeText(schedArr.toString(2))
+                    RevPosixFs.writeTextAtomic(store.schedulesFile, schedArr.toString(2))
                 }
                 store.importCredentialsBundleSync(root.optJSONObject("device_creds"))
                 store.appendAudit("settings-import", "vault", "ok", "Imported portable settings JSON", "ERR_NONE")
                 root.optJSONObject("host_prefs") ?: JSONObject()
-            }
+            }.onFailure { if (it is CancellationException) throw it }
         }
 
     /**
@@ -484,7 +487,7 @@ class RevLabsToolsEngine(
                 }.sortedByDescending { it.lastDateMs }
 
                 summaries to normalizedMap
-            }
+            }.onFailure { if (it is CancellationException) throw it }
         }
 
     /**

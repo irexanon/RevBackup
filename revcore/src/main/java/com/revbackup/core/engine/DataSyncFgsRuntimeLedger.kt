@@ -1,5 +1,6 @@
 package com.revbackup.core.engine
 
+import com.revbackup.core.archive.RevPosixFs
 import com.revbackup.core.model.FgsQuotaStatus
 import com.revbackup.core.model.FgsRuntimeEntry
 import org.json.JSONArray
@@ -111,7 +112,7 @@ class DataSyncFgsRuntimeLedger(private val stateDir: File) {
                     .put("outcome", e.outcome)
             )
         }
-        runCatching { ledgerFile.writeText(arr.toString(2)) }
+        runCatching { RevPosixFs.writeTextAtomic(ledgerFile, arr.toString(2)) }
     }
 
     companion object {

@@ -2039,7 +2039,7 @@ object SbaLiveEngine {
                     }
                 }
             }
-            if (cancelledDuringRestore != null) throw cancelledDuringRestore!!
+            cancelledDuringRestore?.let { throw it }
 
             val anyFailed = partOutcomes.any { it.status == PartOutcomeStatus.FAILED }
             val anySucceeded = partOutcomes.any { it.status == PartOutcomeStatus.SUCCESS }

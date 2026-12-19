@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Environment
 import com.revbackup.core.model.*
 import com.revbackup.core.archive.RevArchiveEngine
+import com.revbackup.core.archive.RevPosixFs
 import com.revbackup.core.crypto.RevPasswordKeyring
 import com.revbackup.core.crypto.RevSealedMetadata
 import com.revbackup.core.crypto.RevVaultCrypto
@@ -57,7 +58,7 @@ class RevAppInspectorEngine(
             val matched = memTag == currentTag
             if (!matched) {
                 lastResolvedLocaleTag = currentTag
-                runCatching { File(store.stateDir, "app_cache_locale.txt").writeText(currentTag) }
+                runCatching { RevPosixFs.writeTextAtomic(File(store.stateDir, "app_cache_locale.txt"), currentTag) }
             }
             return matched
         }
@@ -65,10 +66,7 @@ class RevAppInspectorEngine(
         val diskTag = runCatching { if (marker.exists()) marker.readText().trim() else "" }.getOrDefault("")
         lastResolvedLocaleTag = currentTag
         if (diskTag != currentTag) {
-            runCatching {
-                marker.parentFile?.mkdirs()
-                marker.writeText(currentTag)
-            }
+            runCatching { RevPosixFs.writeTextAtomic(marker, currentTag) }
             return false
         }
         return true

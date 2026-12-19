@@ -311,7 +311,17 @@ class RevV26ParityEnginesTest {
         assertEquals("standard", defaults.encryptionPasswordStrategy)
         assertEquals("zstd:1", defaults.compression)
         assertEquals("zstd:1", defaults.folderCompression)
-        assertEquals(listOf(CompressionCodec.NONE, CompressionCodec.ZSTD_FAST), CompressionCodec.selectableLevels)
+        assertEquals(
+            listOf(
+                CompressionCodec.NONE,
+                CompressionCodec.ZSTD_FAST,
+                CompressionCodec.ZSTD,
+                CompressionCodec.ZSTD_NORMAL,
+                CompressionCodec.ZSTD_MAX,
+                CompressionCodec.ZSTD_ULTRA
+            ),
+            CompressionCodec.selectableLevels
+        )
 
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val store = RevVaultStore(

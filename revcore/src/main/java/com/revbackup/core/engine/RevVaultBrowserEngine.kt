@@ -668,7 +668,7 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
             }
             appendAudit("config-export", outFile.name, "ok", "Exported encrypted configuration (${RevFormatters.formatBytes(outFile.length())})", "ERR_NONE")
             ConfigExportEntry(outFile.absolutePath, outFile.name, outFile.length())
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     suspend fun listConfigExports(): List<ConfigExportEntry> = withContext(Dispatchers.IO) {
@@ -685,16 +685,16 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
             try {
                 decryptFileAesGcm(enc, tmpPlain, passphrase)
                 val obj = JSONObject(tmpPlain.readText())
-                obj.optJSONObject("config")?.let { configFile.writeText(it.toString(2)) }
-                obj.optJSONArray("dests")?.let { destsFile.writeText(it.toString(2)) }
-                obj.optJSONArray("remotes")?.let { remotesFile.writeText(it.toString(2)) }
-                obj.optJSONArray("schedules")?.let { schedulesFile.writeText(it.toString(2)) }
+                obj.optJSONObject("config")?.let { RevPosixFs.writeTextAtomic(configFile, it.toString(2)) }
+                obj.optJSONArray("dests")?.let { RevPosixFs.writeTextAtomic(destsFile, it.toString(2)) }
+                obj.optJSONArray("remotes")?.let { RevPosixFs.writeTextAtomic(remotesFile, it.toString(2)) }
+                obj.optJSONArray("schedules")?.let { RevPosixFs.writeTextAtomic(schedulesFile, it.toString(2)) }
                 store.importCredentialsBundleSync(obj.optJSONObject("creds"))
                 appendAudit("config-import", enc.name, "ok", "Merged encrypted config archive", "ERR_NONE")
                 "Imported configuration from ${enc.name}"
             } finally {
                 tmpPlain.delete()
             }
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 }
