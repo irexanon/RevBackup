@@ -58,13 +58,7 @@ object SbaLiveEngine {
     private const val MAX_NOTIF_POLICY_XML_CHARS = 48 * 1024
     private const val GMS_PACKAGE = "com.google.android.gms"
 
-    fun resolveZstdLevel(codec: CompressionCodec): Int = when (codec) {
-        CompressionCodec.NONE -> SbaContainerFormat.CompressionPreset.NONE.zstdLevel
-        CompressionCodec.ZSTD_FAST -> SbaContainerFormat.CompressionPreset.FASTEST.zstdLevel
-        CompressionCodec.ZSTD -> SbaContainerFormat.CompressionPreset.FAST.zstdLevel
-        CompressionCodec.ZSTD_MAX -> SbaContainerFormat.CompressionPreset.ULTRA.zstdLevel
-        else -> SbaContainerFormat.CompressionPreset.FASTEST.zstdLevel
-    }
+    fun resolveZstdLevel(codec: CompressionCodec): Int = codec.zstdLevel
 
     /**
      * Exact Swift Backup v5.1.1 `SpaceChecker` (`Lpu7;`):
@@ -382,7 +376,9 @@ object SbaLiveEngine {
             val dir = SbaLayoutManager.allocateBackupDir(store.backupsRoot, app.packageName, nowMs)
             backupDir = dir
             val zstdLevel = resolveZstdLevel(request.compression)
-            val effectivePass = request.passphrase.ifBlank { store.resolvePassphrase(app.packageName) }
+            val effectivePass = request.passphrase.ifBlank {
+                store.resolvePassphraseForBackup(app.packageName, encryptionRequested = request.encryptApk || request.encryptData)
+            }
             val apkPass = if (request.encryptApk && effectivePass.isNotBlank()) effectivePass else null
             val dataPass = if (request.encryptData && effectivePass.isNotBlank()) effectivePass else null
             val parts = linkedMapOf<String, SbaPartMetadata>()
@@ -603,7 +599,9 @@ object SbaLiveEngine {
             val dir = SbaLayoutManager.allocateBackupDir(store.backupsRoot, app.packageName, nowMs)
             backupDir = dir
             val zstdLevel = resolveZstdLevel(request.compression)
-            val effectivePass = request.passphrase.ifBlank { store.resolvePassphrase(app.packageName) }
+            val effectivePass = request.passphrase.ifBlank {
+                store.resolvePassphraseForBackup(app.packageName, encryptionRequested = request.encryptApk || request.encryptData)
+            }
             val apkPass = if (request.encryptApk && effectivePass.isNotBlank()) effectivePass else null
             val dataPass = if (request.encryptData && effectivePass.isNotBlank()) effectivePass else ""
             val parts = linkedMapOf<String, SbaPartMetadata>()
@@ -1575,10 +1573,13 @@ object SbaLiveEngine {
                             )
                         }
 
-                        val effInstaller = when {
-                            installerPackage.isNotBlank() -> installerPackage
-                            cfg.forcePlayStoreInstaller -> "com.android.vending"
-                            else -> apkSourceMeta.installerPackage
+                        val effInstaller = if (installerPackage.isNotBlank()) {
+                            installerPackage
+                        } else {
+                            cfg.resolveTargetInstaller(
+                                spoofInstallerRequested = false,
+                                fallbackInstaller = apkSourceMeta.installerPackage
+                            )
                         }
                         val isRawApk = appFile != null && SbaLayoutManager.hasApkZipMagic(appFile)
                         val shizukuCanReadDirect = silentBackend != RevDaemonClient.Backend.SHIZUKU ||
@@ -1825,7 +1826,7 @@ object SbaLiveEngine {
 
             val targetUserId = if (targetUserIdOverride >= 0) targetUserIdOverride else meta.userId
             val cfg = store.readConfig()
-            val targetInstaller = if (spoofInstaller || cfg.forcePlayStoreInstaller) "com.android.vending" else meta.installerPackage
+            val targetInstaller = cfg.resolveTargetInstaller(spoofInstaller, meta.installerPackage)
             val wantedKeys = (if (selectedItems.isEmpty()) setOf(BackupItemType.APK) else selectedItems)
                 .map { it.apiKey }.toSet()
             val hasOtherParts = (wantedKeys - "apk").isNotEmpty() || includeSsaid
@@ -2042,6 +2043,15 @@ object SbaLiveEngine {
 
             val anyFailed = partOutcomes.any { it.status == PartOutcomeStatus.FAILED }
             val anySucceeded = partOutcomes.any { it.status == PartOutcomeStatus.SUCCESS }
+            if (cfg.relaunchApps && !isBatchRestore && !anyFailed && meta.appEnabledState != 3 && targetUserId == 0) {
+                runCatching {
+                    context.packageManager.getLaunchIntentForPackage(pkg)?.let { intent ->
+                        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        context.startActivity(intent)
+                        logRestoreItem(store, "INFO", pkg, "Relaunched $pkg after restore")
+                    }
+                }
+            }
             val runStatus = when {
                 anyFailed && !anySucceeded -> OperationRunStatus.FAILED
                 anyFailed -> OperationRunStatus.COMPLETED_WITH_ISSUES
@@ -2099,8 +2109,8 @@ object SbaLiveEngine {
                         meta.permissions.filter { !it.granted }.map { it.id }
                 }
             }
-            val pkgOpsSpecs = meta.appOps.map { "${it.op}:${it.mode}" }
-            val uidOpsSpecs = meta.uidAppOps.map { "${it.op}:${it.mode}" }
+            val pkgOpsSpecs = if (cfg.restoreSpecialDataDefault) meta.appOps.map { "${it.op}:${it.mode}" } else emptyList()
+            val uidOpsSpecs = if (cfg.restoreSpecialDataDefault) meta.uidAppOps.map { "${it.op}:${it.mode}" } else emptyList()
             var anyPermError = false
 
             if (grants.isNotEmpty() || revokes.isNotEmpty() || pkgOpsSpecs.isNotEmpty() || uidOpsSpecs.isNotEmpty()) {
@@ -2122,40 +2132,42 @@ object SbaLiveEngine {
                     store,
                     "INFO",
                     pkg,
-                    "Restored runtime permissions (mode=$permMode, granted=$grantedCount/${grants.size}) and AppOps (applied=$appOpsApplied/${pkgOpsSpecs.size + uidOpsSpecs.size})"
+                    "Restored runtime permissions (mode=$permMode, granted=$grantedCount/${grants.size}) and AppOps (special=${cfg.restoreSpecialDataDefault}, applied=$appOpsApplied/${pkgOpsSpecs.size + uidOpsSpecs.size})"
                 )
             }
 
-            if (meta.batteryWhitelisted) {
-                val bwOk = runCatching { sysMgr.restoreBatteryWhitelist(pkg, true, backend) }.getOrDefault(false)
-                logRestoreItem(store, if (bwOk) "INFO" else "WARN", pkg, "Restored battery optimization whitelist: $bwOk")
-            }
+            if (cfg.restoreSpecialDataDefault) {
+                if (meta.batteryWhitelisted) {
+                    val bwOk = runCatching { sysMgr.restoreBatteryWhitelist(pkg, true, backend) }.getOrDefault(false)
+                    logRestoreItem(store, if (bwOk) "INFO" else "WARN", pkg, "Restored battery optimization whitelist: $bwOk")
+                }
 
-            if (meta.notificationAllowed != null) {
-                val npOk = runCatching { sysMgr.restoreNotificationPolicy(pkg, meta.notificationAllowed, backend) }.getOrDefault(false)
-                logRestoreItem(store, if (npOk) "INFO" else "WARN", pkg, "Restored notification allowance (${meta.notificationAllowed}): $npOk")
-            }
+                if (meta.notificationAllowed != null) {
+                    val npOk = runCatching { sysMgr.restoreNotificationPolicy(pkg, meta.notificationAllowed, backend) }.getOrDefault(false)
+                    logRestoreItem(store, if (npOk) "INFO" else "WARN", pkg, "Restored notification allowance (${meta.notificationAllowed}): $npOk")
+                }
 
-            if (isDaemonRoot && meta.notificationPolicyXml.isNotBlank()) {
-                val chOk = runCatching { RevDaemonClient.writeNotificationPolicyPackage(context, backend, pkg, meta.notificationPolicyXml) }.getOrDefault(false)
-                logRestoreItem(store, if (chOk) "INFO" else "WARN", pkg, "Restored notification channels XML: $chOk")
-                if (!chOk) anyPermError = true
-            }
+                if (isDaemonRoot && meta.notificationPolicyXml.isNotBlank()) {
+                    val chOk = runCatching { RevDaemonClient.writeNotificationPolicyPackage(context, backend, pkg, meta.notificationPolicyXml) }.getOrDefault(false)
+                    logRestoreItem(store, if (chOk) "INFO" else "WARN", pkg, "Restored notification channels XML: $chOk")
+                    if (!chOk) anyPermError = true
+                }
 
-            if (meta.accessibilityComponents.isNotEmpty()) {
-                val accOk = runCatching {
-                    sysMgr.restorePackageComponentSetting("enabled_accessibility_services", meta.accessibilityComponents, backend)
-                }.getOrDefault(false)
-                logRestoreItem(store, if (accOk) "INFO" else "WARN", pkg, "Restored accessibility services (${meta.accessibilityComponents.size}): $accOk")
-                if (!accOk) anyPermError = true
-            }
+                if (meta.accessibilityComponents.isNotEmpty()) {
+                    val accOk = runCatching {
+                        sysMgr.restorePackageComponentSetting("enabled_accessibility_services", meta.accessibilityComponents, backend)
+                    }.getOrDefault(false)
+                    logRestoreItem(store, if (accOk) "INFO" else "WARN", pkg, "Restored accessibility services (${meta.accessibilityComponents.size}): $accOk")
+                    if (!accOk) anyPermError = true
+                }
 
-            if (meta.notificationAccessComponents.isNotEmpty()) {
-                val nlOk = runCatching {
-                    sysMgr.restorePackageComponentSetting("enabled_notification_listeners", meta.notificationAccessComponents, backend)
-                }.getOrDefault(false)
-                logRestoreItem(store, if (nlOk) "INFO" else "WARN", pkg, "Restored notification listeners (${meta.notificationAccessComponents.size}): $nlOk")
-                if (!nlOk) anyPermError = true
+                if (meta.notificationAccessComponents.isNotEmpty()) {
+                    val nlOk = runCatching {
+                        sysMgr.restorePackageComponentSetting("enabled_notification_listeners", meta.notificationAccessComponents, backend)
+                    }.getOrDefault(false)
+                    logRestoreItem(store, if (nlOk) "INFO" else "WARN", pkg, "Restored notification listeners (${meta.notificationAccessComponents.size}): $nlOk")
+                    if (!nlOk) anyPermError = true
+                }
             }
 
             partOutcomes.add(

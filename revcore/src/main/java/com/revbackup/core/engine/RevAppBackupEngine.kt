@@ -253,9 +253,31 @@ class RevAppBackupEngine(
 
                 val apkBytes = if (wantsApk) sourceFiles.sumOf { it.second.length() } else 0L
                 val cfg = store.readConfig()
+                val partLimits = request.perPartSizeLimits ?: cfg.perPartSizeLimits
+                val maxSizeMb = if (request.maxSizeMb > 0) request.maxSizeMb else (cfg.appMaxSizeMb[app.packageName] ?: 0)
+                if (wantsApk && maxSizeMb > 0 && apkBytes > maxSizeMb.toLong() * 1024L * 1024L) {
+                    error("ERR_SIZE_LIMIT: ${app.packageName} APK exceeds max size limit (${formatBytes(apkBytes)} > $maxSizeMb MiB)")
+                }
                 val extraPartSizes = linkedMapOf<BackupItemType, Long>()
-                for ((etype, edir) in readableExtras) {
-                    extraPartSizes[etype] = calculateDirectorySize(edir)
+                val iterator = readableExtras.entries.iterator()
+                while (iterator.hasNext()) {
+                    val (etype, edir) = iterator.next()
+                    val sz = calculateDirectorySize(edir)
+                    val limitMb = partLimits.limitMbForPart(etype.apiKey)
+                    if (limitMb > 0 && sz > limitMb.toLong() * 1024L * 1024L) {
+                        unavailableParts.add(
+                            UnifiedBackupPart(
+                                partId = etype.apiKey,
+                                status = PartStatus.SKIPPED,
+                                errorCode = "ERR_SIZE_LIMIT",
+                                errorMessage = "${etype.label} (${formatBytes(sz)}) exceeds $limitMb MiB limit",
+                                sourcePath = edir.absolutePath
+                            )
+                        )
+                        iterator.remove()
+                        continue
+                    }
+                    extraPartSizes[etype] = sz
                 }
                 val totalBytes = apkBytes + extraPartSizes.values.sum()
                 if (!request.dryRun) {
@@ -380,7 +402,9 @@ class RevAppBackupEngine(
                 }.getOrDefault(emptyList())
             }
 
-            val effectivePass = request.passphrase.ifBlank { resolvePassphrase(app.packageName) }
+            val effectivePass = request.passphrase.ifBlank {
+                store.resolvePassphraseForBackup(app.packageName, encryptionRequested = request.encryptApk || request.encryptData)
+            }
             val shouldEncrypt = (request.encryptApk || request.encryptData) && effectivePass.isNotBlank()
 
             val partsList = mutableListOf<UnifiedBackupPart>()
@@ -982,10 +1006,10 @@ class RevAppBackupEngine(
                             checkTargetFreeSpace(Environment.getDataDirectory(), apkSizeEst, cfg).getOrThrow()
                         }
 
-                        val effectiveInstaller = when {
-                            installerPackage.isNotBlank() -> installerPackage
-                            cfg.forcePlayStoreInstaller -> "com.android.vending"
-                            else -> unifiedMf.appMeta?.installerPackage.orEmpty()
+                        val effectiveInstaller = if (installerPackage.isNotBlank()) {
+                            installerPackage
+                        } else {
+                            cfg.resolveTargetInstaller(false, unifiedMf.appMeta?.installerPackage.orEmpty())
                         }
 
                         val isEncApk = encrypted || RevVaultCrypto.isEncryptedContainer(archiveFile)

@@ -361,7 +361,22 @@ internal class RevBackupRestoreCoordinator(
                                 )
                             )
                             val effectiveUserId = if (template.userId != 0) template.userId else app.userId
-                            val req = template.copy(packageName = app.packageName, userId = effectiveUserId)
+                            if (app.packageName in cfg.excludedPackages) {
+                                completedAppsAtomic.incrementAndGet()
+                                stateMutex.withLock {
+                                    partOutcomes.add(
+                                        PartOutcome(
+                                            partId = app.packageName,
+                                            label = app.label,
+                                            status = PartOutcomeStatus.SKIPPED,
+                                            errorCode = "ERR_EXCLUDED_PACKAGE",
+                                            errorMessage = "Excluded by blacklist"
+                                        )
+                                    )
+                                }
+                                return@withPermit
+                            }
+                            val req = cfg.applyPerAppBatchOverrides(app.packageName, template).copy(userId = effectiveUserId)
                             val progressCb: (Int, String, String) -> Unit = { _, phase, _ ->
                                 val curDone = completedAppsAtomic.get()
                                 val curB = bytesDoneAtomic.get()
@@ -766,6 +781,10 @@ internal class RevBackupRestoreCoordinator(
                                 } else {
                                     true
                                 }
+                                val effIncludeSsaid = (includeSsaid || cfgForBatch.includeSsaidDefault) &&
+                                    (ssaidPackages.isEmpty() || rec.packageName in ssaidPackages)
+                                val effIncludeNetpolicy = includeNetpolicy || cfgForBatch.includeNetpolicyDefault
+                                val effSpoofInstaller = cfgForBatch.forcePlayStoreInstaller || cfgForBatch.spoofInstallerDefault
                                 val res = if (backend != null && (isRooted || needsPrivilegedRestore || isRevCoreMf)) {
                                     privilegedAppEngine.restoreAppWithOutcomes(
                                         ref = rec.ref,
@@ -773,10 +792,10 @@ internal class RevBackupRestoreCoordinator(
                                         selectedItems = items,
                                         backend = backend,
                                         installer = installer,
-                                        spoofInstaller = cfgForBatch.forcePlayStoreInstaller,
+                                        spoofInstaller = effSpoofInstaller,
                                         systemManager = systemManager,
-                                        includeSsaid = includeSsaid && (ssaidPackages.isEmpty() || rec.packageName in ssaidPackages),
-                                        includeNetpolicy = includeNetpolicy,
+                                        includeSsaid = effIncludeSsaid,
+                                        includeNetpolicy = effIncludeNetpolicy,
                                         deepSpoof = deepSpoof,
                                         allowDowngrade = allowDowngrade || cfgForBatch.allowBatchApkDowngrades,
                                         inPlaceDowngrade = inPlaceDowngrade || cfgForBatch.inPlaceApkDowngrades,
@@ -788,7 +807,7 @@ internal class RevBackupRestoreCoordinator(
                                         onProgress = progressCb
                                     )
                                 } else {
-                                    val installerPkg = if (cfgForBatch.forcePlayStoreInstaller) "com.android.vending" else ""
+                                    val installerPkg = cfgForBatch.resolveTargetInstaller(false, "")
                                     appEngine.restoreAppLocalWithOutcomes(
                                         ref = rec.ref,
                                         passphrase = password,

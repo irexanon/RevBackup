@@ -580,10 +580,18 @@ class RevPhoneDataEngine(
                 val archiveStartMs = System.currentTimeMillis()
                 val zipFile = File(outDir, "special.zip")
                 val zipTmp = File(outDir, ".special.zip.${System.nanoTime()}.tmp")
-                val zipLevel = if (CompressionCodec.fromApiKey(cfg.compression) == CompressionCodec.NONE) {
-                    java.util.zip.Deflater.NO_COMPRESSION
-                } else {
-                    java.util.zip.Deflater.BEST_SPEED
+                val featureCompressionRaw = when {
+                    wanted == setOf("messages") || wanted == setOf("messages", "rcs") -> cfg.messagesCompression
+                    wanted == setOf("call_logs") -> cfg.callLogsCompression
+                    else -> cfg.compression
+                }
+                val zipLevel = when (CompressionCodec.fromApiKey(featureCompressionRaw)) {
+                    CompressionCodec.NONE -> java.util.zip.Deflater.NO_COMPRESSION
+                    CompressionCodec.ZSTD_FAST, CompressionCodec.LZ4, CompressionCodec.GZIP -> java.util.zip.Deflater.BEST_SPEED
+                    CompressionCodec.ZSTD -> 3
+                    CompressionCodec.ZSTD_NORMAL -> 5
+                    CompressionCodec.ZSTD_MAX -> 7
+                    CompressionCodec.ZSTD_ULTRA -> java.util.zip.Deflater.BEST_COMPRESSION
                 }
                 onProgress(92, "archiving", "special.zip")
                 try {

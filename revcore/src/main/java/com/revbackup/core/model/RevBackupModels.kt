@@ -65,38 +65,80 @@ enum class BackupMode(val apiKey: String, val label: String, val subtitle: Strin
 enum class CompressionCodec(val apiKey: String, val label: String) {
     NONE("none", "No compression"),
     ZSTD_FAST("zstd:1", "Fastest (Default)"),
-    ZSTD("zstd:3", "Fastest (Default)"),
-    ZSTD_MAX("zstd:9", "Fastest (Default)"),
+    ZSTD("zstd:3", "Fast"),
+    ZSTD_NORMAL("zstd:5", "Normal"),
+    ZSTD_MAX("zstd:7", "Maximum"),
+    ZSTD_ULTRA("zstd:9", "Ultra"),
     LZ4("lz4", "Fastest (Default)"),
     GZIP("gzip", "Fastest (Default)");
 
+    val zstdLevel: Int
+        get() = when (this) {
+            NONE -> 0
+            ZSTD_FAST -> 1
+            ZSTD -> 3
+            ZSTD_NORMAL -> 5
+            ZSTD_MAX -> 7
+            ZSTD_ULTRA -> 9
+            LZ4, GZIP -> 1
+        }
+
     val summaryLabel: String
-        get() = if (this == NONE) "No compression" else "Fastest"
+        get() = when (this) {
+            NONE -> "No compression"
+            ZSTD_FAST, LZ4, GZIP -> "Fastest"
+            ZSTD -> "Fast"
+            ZSTD_NORMAL -> "Normal"
+            ZSTD_MAX -> "Maximum"
+            ZSTD_ULTRA -> "Ultra"
+        }
 
     val dialogLabel: String
-        get() = if (this == NONE) "No compression" else "Fastest (Default)"
+        get() = if (this == ZSTD_FAST) "Fastest (Default)" else summaryLabel
 
     companion object {
-        /** Swift Backup parity: expose strictly No compression and Fastest (Zstd level 1). */
-        val selectableLevels: List<CompressionCodec> = listOf(NONE, ZSTD_FAST)
+        /** Swift Backup v5.1.1 Lls1 compression levels: 0, 1, 3, 5, 7, 9. */
+        val selectableLevels: List<CompressionCodec> = listOf(NONE, ZSTD_FAST, ZSTD, ZSTD_NORMAL, ZSTD_MAX, ZSTD_ULTRA)
 
         fun fromApiKey(raw: String?): CompressionCodec {
             val key = raw?.trim()?.lowercase().orEmpty()
             return when {
                 key == "none" || key == "raw" || key == "0" -> NONE
                 key == "zstd:1" || key == "fastest" || key == "1" -> ZSTD_FAST
+                key == "zstd:3" || key == "fast" || key == "3" -> ZSTD
+                key == "zstd:5" || key == "normal" || key == "5" -> ZSTD_NORMAL
+                key == "zstd:7" || key == "maximum" || key == "7" -> ZSTD_MAX
+                key == "zstd:9" || key == "ultra" || key == "9" -> ZSTD_ULTRA
+                key == "zstd" -> ZSTD_FAST
+                key.startsWith("zstd:") -> {
+                    val lvl = key.removePrefix("zstd:").toIntOrNull()?.coerceIn(1, 22) ?: 1
+                    when {
+                        lvl <= 1 -> ZSTD_FAST
+                        lvl <= 3 -> ZSTD
+                        lvl <= 5 -> ZSTD_NORMAL
+                        lvl <= 7 -> ZSTD_MAX
+                        else -> ZSTD_ULTRA
+                    }
+                }
                 else -> entries.firstOrNull { it.apiKey.equals(key, ignoreCase = true) } ?: ZSTD_FAST
             }
         }
 
-        fun normalizeKey(raw: String?): String =
-            if (fromApiKey(raw) == NONE) NONE.apiKey else ZSTD_FAST.apiKey
+        fun normalizeKey(raw: String?): String {
+            val key = raw?.trim()?.lowercase().orEmpty()
+            if (key == "none" || key == "raw" || key == "0") return NONE.apiKey
+            if (key.startsWith("zstd:")) {
+                val lvl = key.removePrefix("zstd:").toIntOrNull()
+                if (lvl != null) {
+                    return if (lvl <= 0) NONE.apiKey else "zstd:${lvl.coerceIn(1, 22)}"
+                }
+            }
+            return fromApiKey(raw).apiKey
+        }
 
-        fun summaryLabel(raw: String?): String =
-            if (fromApiKey(raw) == NONE) "No compression" else "Fastest"
+        fun summaryLabel(raw: String?): String = fromApiKey(raw).summaryLabel
 
-        fun dialogLabel(codec: CompressionCodec): String =
-            if (codec == NONE) "No compression" else "Fastest (Default)"
+        fun dialogLabel(codec: CompressionCodec): String = codec.dialogLabel
     }
 }
 
@@ -503,6 +545,7 @@ data class AppEngineConfig(
     val hasAgeKeypair: Boolean = false,
     val agePublicKey: String = "",
     val excludedPackages: Set<String> = emptySet(),
+    val dataExcludedPackages: Set<String> = emptySet(),
     val favoritePackages: Set<String> = emptySet(),
     val appIncludeGlobs: Map<String, List<String>> = emptyMap(),
     val appExcludeGlobs: Map<String, List<String>> = emptyMap(),
@@ -526,9 +569,11 @@ data class AppEngineConfig(
     val messagesPortableJson: Boolean = true,
     val messagesMaxCount: Int = 0,
     val messagesMaxBackups: Int = 0,
+    val messagesCompression: String = "zstd:1",
     val callLogsMaxCount: Int = 0,
     val callLogsMaxBackups: Int = 0,
     val callLogsIncludeBlocked: Boolean = true,
+    val callLogsCompression: String = "zstd:1",
     val foldersIncludeHidden: Boolean = false,
     val foldersSkipCache: Boolean = true,
     val foldersPreserveTimestamps: Boolean = true,
@@ -539,7 +584,41 @@ data class AppEngineConfig(
     val extraLogging: Boolean = false,
     val skipSpaceChecks: Boolean = false,
     val extendScheduleDataSyncTimeout: Boolean = false
-)
+) {
+    /**
+     * Resolves installer package attribution consistently across SBA and legacy restore paths.
+     */
+    fun resolveTargetInstaller(spoofInstallerRequested: Boolean, fallbackInstaller: String): String = when {
+        forcePlayStoreInstaller -> "com.android.vending"
+        spoofInstallerRequested || spoofInstallerDefault -> spoofInstallerPkg.ifBlank { "com.android.vending" }
+        else -> fallbackInstaller
+    }
+
+    /**
+     * Applies Swift `blacklist_data` (APK-only) and per-app item/glob/size overrides for batch backups.
+     */
+    fun applyPerAppBatchOverrides(packageName: String, template: BackupRequest): BackupRequest {
+        val customItems = appItems[packageName]
+            ?.mapNotNull { key -> BackupItemType.entries.firstOrNull { it.apiKey.equals(key, ignoreCase = true) } }
+            ?.toSet()
+            ?.takeIf { it.isNotEmpty() }
+        var effectiveItems = customItems ?: template.items
+        if (packageName in dataExcludedPackages) {
+            val apkOnly = effectiveItems.filter { it == BackupItemType.APK }.toSet()
+            effectiveItems = apkOnly.ifEmpty { setOf(BackupItemType.APK) }
+        }
+        val effIncGlobs = template.includeGlobs.ifEmpty { appIncludeGlobs[packageName].orEmpty() }
+        val effExcGlobs = template.excludeGlobs.ifEmpty { appExcludeGlobs[packageName].orEmpty() }
+        val effMaxMb = if (template.maxSizeMb > 0) template.maxSizeMb else (appMaxSizeMb[packageName] ?: 0)
+        return template.copy(
+            packageName = packageName,
+            items = effectiveItems,
+            includeGlobs = effIncGlobs,
+            excludeGlobs = effExcGlobs,
+            maxSizeMb = effMaxMb
+        )
+    }
+}
 
 data class BackupDetailItemInfo(
     val type: String,

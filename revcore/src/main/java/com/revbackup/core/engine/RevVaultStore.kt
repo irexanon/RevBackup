@@ -201,6 +201,10 @@ class RevVaultStore(val env: EngineEnvironment) {
                 val arr = o.optJSONArray("excluded_packages") ?: o.optJSONArray("excluded")
                 if (arr != null) for (i in 0 until arr.length()) add(arr.optString(i))
             }
+            val dataExcl = buildSet {
+                val arr = o.optJSONArray("data_excluded_packages") ?: o.optJSONArray("blacklist_data")
+                if (arr != null) for (i in 0 until arr.length()) add(arr.optString(i))
+            }
             val appItemsMap = buildMap<String, List<String>> {
                 o.optJSONObject("app_items")?.let { obj ->
                     obj.keys().forEach { pkg ->
@@ -338,6 +342,7 @@ class RevVaultStore(val env: EngineEnvironment) {
                 hasAgeKeypair = o.optBoolean("has_age_keypair", false),
                 agePublicKey = o.optString("age_public_key", ""),
                 excludedPackages = excl,
+                dataExcludedPackages = dataExcl,
                 favoritePackages = favorites,
                 appIncludeGlobs = includeGlobsMap,
                 appExcludeGlobs = excludeGlobsMap,
@@ -361,9 +366,11 @@ class RevVaultStore(val env: EngineEnvironment) {
                 messagesPortableJson = o.optBoolean("messages_portable_json", true),
                 messagesMaxCount = o.optInt("messages_max_count", 0),
                 messagesMaxBackups = o.optInt("messages_max_backups", 0),
+                messagesCompression = CompressionCodec.normalizeKey(o.optString("messages_compression", o.optString("compression", "zstd:1"))),
                 callLogsMaxCount = o.optInt("call_logs_max_count", 0),
                 callLogsMaxBackups = o.optInt("call_logs_max_backups", 0),
                 callLogsIncludeBlocked = o.optBoolean("call_logs_include_blocked", true),
+                callLogsCompression = CompressionCodec.normalizeKey(o.optString("call_logs_compression", o.optString("compression", "zstd:1"))),
                 foldersIncludeHidden = o.optBoolean("folders_include_hidden", false),
                 foldersSkipCache = o.optBoolean("folders_skip_cache", true),
                 foldersPreserveTimestamps = o.optBoolean("folders_preserve_timestamps", true),
@@ -407,6 +414,7 @@ class RevVaultStore(val env: EngineEnvironment) {
             put("has_age_keypair", cfg.hasAgeKeypair)
             put("age_public_key", cfg.agePublicKey)
             put("excluded_packages", JSONArray(cfg.excludedPackages.toList()))
+            put("data_excluded_packages", JSONArray(cfg.dataExcludedPackages.toList()))
             put("favorite_packages", JSONArray(cfg.favoritePackages.toList()))
             put("app_include_globs", JSONObject().apply {
                 cfg.appIncludeGlobs.forEach { (k, v) -> put(k, JSONArray(v)) }
@@ -450,9 +458,11 @@ class RevVaultStore(val env: EngineEnvironment) {
             put("messages_portable_json", cfg.messagesPortableJson)
             put("messages_max_count", cfg.messagesMaxCount)
             put("messages_max_backups", cfg.messagesMaxBackups)
+            put("messages_compression", CompressionCodec.normalizeKey(cfg.messagesCompression))
             put("call_logs_max_count", cfg.callLogsMaxCount)
             put("call_logs_max_backups", cfg.callLogsMaxBackups)
             put("call_logs_include_blocked", cfg.callLogsIncludeBlocked)
+            put("call_logs_compression", CompressionCodec.normalizeKey(cfg.callLogsCompression))
             put("folders_include_hidden", cfg.foldersIncludeHidden)
             put("folders_skip_cache", cfg.foldersSkipCache)
             put("folders_preserve_timestamps", cfg.foldersPreserveTimestamps)
@@ -785,6 +795,30 @@ class RevVaultStore(val env: EngineEnvironment) {
         val strategy = readEncryptionStrategySync()
         if (strategy.equals("advanced", ignoreCase = true)) {
             return@synchronized globalPass.ifBlank { STANDARD_PORTABLE_VAULT_KEY }
+        }
+        STANDARD_PORTABLE_VAULT_KEY
+    }
+
+    /**
+     * Swift v5.1.1 parity (`Lr66.e`): when `advanced` (USER_PASSWORD) mode is enabled, refuse to
+     * silently encrypt new backups with the standard key if no custom user/app password is set.
+     */
+    fun resolvePassphraseForBackup(packageName: String, encryptionRequested: Boolean = true): String = synchronized(stateLock) {
+        if (packageName.isNotBlank()) {
+            val appFile = File(localCredsDir, "pass.app.$packageName")
+            if (appFile.exists()) {
+                val appPass = readSecretSlot(appFile).trim()
+                if (appPass.isNotBlank()) return@synchronized appPass
+            }
+        }
+        val globalFile = File(localCredsDir, "pass.global")
+        val globalPass = readSecretSlot(globalFile).trim()
+        val strategy = readEncryptionStrategySync()
+        if (strategy.equals("advanced", ignoreCase = true)) {
+            if (encryptionRequested && globalPass.isBlank()) {
+                throw IllegalStateException("ERR_NO_PASSWORD: Custom password mode is enabled, but no encryption password is set.")
+            }
+            return@synchronized globalPass
         }
         STANDARD_PORTABLE_VAULT_KEY
     }

@@ -238,7 +238,9 @@ class RevPrivilegedAppEngine(
         val excludeCache = !(request.backupCacheOverride ?: cfg.includeCache)
         val maxSizeMb = if (request.maxSizeMb > 0) request.maxSizeMb else (cfg.appMaxSizeMb[app.packageName] ?: 0)
         val partLimits = request.perPartSizeLimits ?: cfg.perPartSizeLimits
-        val effectivePass = request.passphrase.ifBlank { resolvePassphrase(app.packageName) }
+        val effectivePass = request.passphrase.ifBlank {
+            store.resolvePassphraseForBackup(app.packageName, encryptionRequested = request.encryptApk || request.encryptData)
+        }
         val encryptData = request.encryptData && effectivePass.isNotBlank()
 
         var skipDataForLimit = false
@@ -1392,7 +1394,7 @@ class RevPrivilegedAppEngine(
             manifest.optInt("user_id", manifest.optInt("user", 0))
         }
         val originalInstaller = manifest.optString("installer_package", "")
-        val targetInstaller = if (spoofInstaller || cfg.forcePlayStoreInstaller) "com.android.vending" else originalInstaller
+        val targetInstaller = cfg.resolveTargetInstaller(spoofInstaller, originalInstaller)
         val effectiveSelectedItems = if (selectedItems.isEmpty()) setOf(BackupItemType.APK) else selectedItems
         val wantedKeys = effectiveSelectedItems.map { it.apiKey }.toSet()
 
@@ -2463,6 +2465,14 @@ class RevPrivilegedAppEngine(
                 failedCount == 0 && partOutcomes.isNotEmpty() && partOutcomes.all { it.status == PartOutcomeStatus.SKIPPED } ->
                     OperationRunStatus.COMPLETED_WITH_ISSUES
                 else -> OperationRunStatus.FAILED
+            }
+            if (cfg.relaunchApps && !isBatchRestore && runStatus != OperationRunStatus.FAILED && savedEnabledState != 3 && resolvedTargetUserId == 0) {
+                runCatching {
+                    context.packageManager.getLaunchIntentForPackage(pkg)?.let { intent ->
+                        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        context.startActivity(intent)
+                    }
+                }
             }
             val mergedSpans = linkedMapOf<String, Long>().apply {
                 putAll(timingSpans)
