@@ -14,11 +14,17 @@ int aegis128x4_pick_best_implementation(void) { return 0; }
 int aegis256x2_pick_best_implementation(void) { return 0; }
 int aegis256x4_pick_best_implementation(void) { return 0; }
 
-static void put_le32(uint8_t *dst, uint32_t v) {
-    dst[0] = (uint8_t)(v & 0xFFu);
-    dst[1] = (uint8_t)((v >> 8) & 0xFFu);
-    dst[2] = (uint8_t)((v >> 16) & 0xFFu);
-    dst[3] = (uint8_t)((v >> 24) & 0xFFu);
+static void put_be32(uint8_t *dst, uint32_t v) {
+    dst[0] = (uint8_t)((v >> 24) & 0xFFu);
+    dst[1] = (uint8_t)((v >> 16) & 0xFFu);
+    dst[2] = (uint8_t)((v >> 8) & 0xFFu);
+    dst[3] = (uint8_t)(v & 0xFFu);
+}
+
+static void put_be64(uint8_t *dst, uint64_t v) {
+    for (int i = 0; i < 8; i++) {
+        dst[i] = (uint8_t)((v >> ((7 - i) * 8)) & 0xFFu);
+    }
 }
 
 void sba_crypto_init(void) {
@@ -245,9 +251,9 @@ void sba_compute_key_check(
     sba_sha256_ctx ctx;
     sba_sha256_init(&ctx);
     sba_sha256_update(&ctx, (const uint8_t *)SBA_DOMAIN_KEYCHECK, strlen(SBA_DOMAIN_KEYCHECK));
-    sba_sha256_update(&ctx, key, key_len);
     sba_sha256_update(&ctx, salt, SBA_SALT_LEN);
     sba_sha256_update(&ctx, nonce_seed, SBA_NONCE_SEED_LEN);
+    sba_sha256_update(&ctx, key, key_len);
     sba_sha256_final(&ctx, out);
 }
 
@@ -256,24 +262,66 @@ void sba_compute_index_mac(
     int has_key,
     const uint8_t salt[16],
     const uint8_t nonce_seed[16],
+    const uint8_t header_144[144],
+    uint64_t index_offset,
+    uint64_t index_size,
+    uint32_t index_crc32,
     const uint8_t *index_bytes, size_t index_len,
     uint8_t out[32]
 ) {
+    uint8_t hdr_zeroed[SBA_HEADER_SIZE_V2];
+    memcpy(hdr_zeroed, header_144, SBA_HEADER_SIZE_V2);
+    memset(hdr_zeroed + SBA_INDEX_MAC_OFFSET_V2, 0, SBA_INDEX_MAC_LEN);
+
+    uint8_t footer_meta[20];
+    put_be64(footer_meta, index_offset);
+    put_be64(footer_meta + 8, index_size);
+    put_be32(footer_meta + 16, index_crc32);
+
+    const uint8_t *meta_dom = (const uint8_t *)SBA_DOMAIN_IDXMETA;
+    const size_t meta_dom_len = strlen(SBA_DOMAIN_IDXMETA);
+
     if (has_key && key && key_len > 0) {
         uint8_t mac_key[32];
         sba_sha256_ctx kctx;
         sba_sha256_init(&kctx);
         sba_sha256_update(&kctx, (const uint8_t *)SBA_DOMAIN_IDXMAC, strlen(SBA_DOMAIN_IDXMAC));
-        sba_sha256_update(&kctx, key, key_len);
         sba_sha256_update(&kctx, salt, SBA_SALT_LEN);
         sba_sha256_update(&kctx, nonce_seed, SBA_NONCE_SEED_LEN);
+        sba_sha256_update(&kctx, key, key_len);
         sba_sha256_final(&kctx, mac_key);
-        sba_hmac_sha256(mac_key, sizeof(mac_key), index_bytes, index_len, out);
+
+        uint8_t ipad[64], opad[64];
+        for (int i = 0; i < 64; i++) {
+            uint8_t kb = (i < 32) ? mac_key[i] : 0u;
+            ipad[i] = (uint8_t)(kb ^ 0x36u);
+            opad[i] = (uint8_t)(kb ^ 0x5Cu);
+        }
+        uint8_t inner[32];
+        sba_sha256_ctx ictx;
+        sba_sha256_init(&ictx);
+        sba_sha256_update(&ictx, ipad, 64);
+        sba_sha256_update(&ictx, meta_dom, meta_dom_len);
+        sba_sha256_update(&ictx, hdr_zeroed, sizeof(hdr_zeroed));
+        sba_sha256_update(&ictx, footer_meta, sizeof(footer_meta));
+        sba_sha256_update(&ictx, index_bytes, index_len);
+        sba_sha256_final(&ictx, inner);
+
+        sba_sha256_ctx octx;
+        sba_sha256_init(&octx);
+        sba_sha256_update(&octx, opad, 64);
+        sba_sha256_update(&octx, inner, 32);
+        sba_sha256_final(&octx, out);
+
         memset(mac_key, 0, sizeof(mac_key));
+        memset(ipad, 0, sizeof(ipad));
+        memset(opad, 0, sizeof(opad));
     } else {
         sba_sha256_ctx ctx;
         sba_sha256_init(&ctx);
-        sba_sha256_update(&ctx, (const uint8_t *)SBA_DOMAIN_IDXMAC, strlen(SBA_DOMAIN_IDXMAC));
+        sba_sha256_update(&ctx, meta_dom, meta_dom_len);
+        sba_sha256_update(&ctx, hdr_zeroed, sizeof(hdr_zeroed));
+        sba_sha256_update(&ctx, footer_meta, sizeof(footer_meta));
         sba_sha256_update(&ctx, index_bytes, index_len);
         sba_sha256_final(&ctx, out);
     }
@@ -281,62 +329,82 @@ void sba_compute_index_mac(
 
 void sba_derive_chunk_nonce(
     const uint8_t nonce_seed[16],
-    uint32_t entry_order,
-    uint32_t chunk_index,
-    uint8_t is_final,
+    uint64_t entry_order,
+    const uint8_t *entry_name, size_t entry_name_len,
+    uint64_t chunk_index,
     uint8_t out_nonce[32]
 ) {
-    uint8_t meta[9];
-    put_le32(meta, entry_order);
-    put_le32(meta + 4, chunk_index);
-    meta[8] = is_final ? 1u : 0u;
+    uint8_t order_and_len[12];
+    uint8_t idx_be[8];
+    put_be64(order_and_len, entry_order);
+    put_be32(order_and_len + 8, (uint32_t)entry_name_len);
+    put_be64(idx_be, chunk_index);
     sba_sha256_ctx ctx;
     sba_sha256_init(&ctx);
     sba_sha256_update(&ctx, (const uint8_t *)SBA_DOMAIN_NONCE, strlen(SBA_DOMAIN_NONCE));
     sba_sha256_update(&ctx, nonce_seed, SBA_NONCE_SEED_LEN);
-    sba_sha256_update(&ctx, meta, sizeof(meta));
+    sba_sha256_update(&ctx, order_and_len, sizeof(order_and_len));
+    if (entry_name && entry_name_len > 0) {
+        sba_sha256_update(&ctx, entry_name, entry_name_len);
+    }
+    sba_sha256_update(&ctx, idx_be, sizeof(idx_be));
     sba_sha256_final(&ctx, out_nonce);
 }
 
 size_t sba_build_chunk_aad(
-    uint32_t entry_order,
-    uint32_t chunk_index,
-    uint8_t is_final,
-    uint32_t plaintext_len,
+    uint64_t entry_order,
+    const uint8_t *entry_name, size_t entry_name_len,
+    uint64_t chunk_index,
+    uint64_t plaintext_len,
     uint8_t *out_aad
 ) {
     const size_t dlen = strlen(SBA_DOMAIN_AAD);
-    memcpy(out_aad, SBA_DOMAIN_AAD, dlen);
-    put_le32(out_aad + dlen, entry_order);
-    put_le32(out_aad + dlen + 4, chunk_index);
-    out_aad[dlen + 8] = is_final ? 1u : 0u;
-    put_le32(out_aad + dlen + 9, plaintext_len);
-    return dlen + 13;
+    size_t pos = 0;
+    memcpy(out_aad + pos, SBA_DOMAIN_AAD, dlen);
+    pos += dlen;
+    put_be64(out_aad + pos, entry_order);
+    pos += 8;
+    put_be32(out_aad + pos, (uint32_t)entry_name_len);
+    pos += 4;
+    if (entry_name && entry_name_len > 0) {
+        memcpy(out_aad + pos, entry_name, entry_name_len);
+        pos += entry_name_len;
+    }
+    put_be64(out_aad + pos, chunk_index);
+    pos += 8;
+    put_be64(out_aad + pos, plaintext_len);
+    pos += 8;
+    return pos;
 }
 
 int sba_aegis256_seal_chunk(
     const uint8_t key[32],
     const uint8_t nonce_seed[16],
-    uint32_t entry_order,
-    uint32_t chunk_index,
-    uint8_t is_final,
+    uint64_t entry_order,
+    const uint8_t *entry_name, size_t entry_name_len,
+    uint64_t chunk_index,
     const uint8_t *plain, size_t plain_len,
     uint8_t *out_cipher_with_tag
 ) {
     sba_crypto_init();
     uint8_t nonce[32];
-    uint8_t aad[64];
-    sba_derive_chunk_nonce(nonce_seed, entry_order, chunk_index, is_final, nonce);
-    size_t aad_len = sba_build_chunk_aad(entry_order, chunk_index, is_final, (uint32_t)plain_len, aad);
-    return aegis256_encrypt(out_cipher_with_tag, SBA_AEGIS_TAG_LEN, plain, plain_len, aad, aad_len, nonce, key);
+    sba_derive_chunk_nonce(nonce_seed, entry_order, entry_name, entry_name_len, chunk_index, nonce);
+    size_t aad_need = strlen(SBA_DOMAIN_AAD) + 12u + entry_name_len + 16u;
+    uint8_t stack_aad[256];
+    uint8_t *aad = (aad_need <= sizeof(stack_aad)) ? stack_aad : (uint8_t *)malloc(aad_need);
+    if (!aad) return -1;
+    size_t aad_len = sba_build_chunk_aad(entry_order, entry_name, entry_name_len, chunk_index, (uint64_t)plain_len, aad);
+    int rc = aegis256_encrypt(out_cipher_with_tag, SBA_AEGIS_TAG_LEN, plain, plain_len, aad, aad_len, nonce, key);
+    if (aad != stack_aad) free(aad);
+    return rc;
 }
 
 int sba_aegis256_open_chunk(
     const uint8_t key[32],
     const uint8_t nonce_seed[16],
-    uint32_t entry_order,
-    uint32_t chunk_index,
-    uint8_t is_final,
+    uint64_t entry_order,
+    const uint8_t *entry_name, size_t entry_name_len,
+    uint64_t chunk_index,
     const uint8_t *cipher_with_tag, size_t cipher_with_tag_len,
     uint8_t *out_plain
 ) {
@@ -344,8 +412,13 @@ int sba_aegis256_open_chunk(
     sba_crypto_init();
     size_t plain_len = cipher_with_tag_len - SBA_AEGIS_TAG_LEN;
     uint8_t nonce[32];
-    uint8_t aad[64];
-    sba_derive_chunk_nonce(nonce_seed, entry_order, chunk_index, is_final, nonce);
-    size_t aad_len = sba_build_chunk_aad(entry_order, chunk_index, is_final, (uint32_t)plain_len, aad);
-    return aegis256_decrypt(out_plain, cipher_with_tag, cipher_with_tag_len, SBA_AEGIS_TAG_LEN, aad, aad_len, nonce, key);
+    sba_derive_chunk_nonce(nonce_seed, entry_order, entry_name, entry_name_len, chunk_index, nonce);
+    size_t aad_need = strlen(SBA_DOMAIN_AAD) + 12u + entry_name_len + 16u;
+    uint8_t stack_aad[256];
+    uint8_t *aad = (aad_need <= sizeof(stack_aad)) ? stack_aad : (uint8_t *)malloc(aad_need);
+    if (!aad) return -1;
+    size_t aad_len = sba_build_chunk_aad(entry_order, entry_name, entry_name_len, chunk_index, (uint64_t)plain_len, aad);
+    int rc = aegis256_decrypt(out_plain, cipher_with_tag, cipher_with_tag_len, SBA_AEGIS_TAG_LEN, aad, aad_len, nonce, key);
+    if (aad != stack_aad) free(aad);
+    return rc;
 }

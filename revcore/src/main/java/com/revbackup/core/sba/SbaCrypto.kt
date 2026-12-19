@@ -23,18 +23,18 @@ internal interface SbaCryptoBackend {
     fun sealChunkAegis256(
         key: ByteArray,
         nonceSeed: ByteArray,
-        entryOrder: Int,
-        chunkIndex: Int,
-        isFinal: Boolean,
+        entryOrder: Long,
+        entryNameUtf8: ByteArray,
+        chunkIndex: Long,
         plain: ByteArray
     ): ByteArray
 
     fun openChunkAegis256(
         key: ByteArray,
         nonceSeed: ByteArray,
-        entryOrder: Int,
-        chunkIndex: Int,
-        isFinal: Boolean,
+        entryOrder: Long,
+        entryNameUtf8: ByteArray,
+        chunkIndex: Long,
         cipherWithTag: ByteArray
     ): ByteArray
 }
@@ -198,94 +198,132 @@ object SbaCrypto {
     fun computeKeyCheck(key: ByteArray, salt: ByteArray, nonceSeed: ByteArray): ByteArray =
         sha256(
             SbaContainerFormat.DOMAIN_KEY_CHECK.toByteArray(Charsets.US_ASCII),
-            key,
             salt,
-            nonceSeed
+            nonceSeed,
+            key
         ).copyOf(SbaContainerFormat.KEY_CHECK_LEN)
 
     fun computeIndexMac(
         key: ByteArray?,
         salt: ByteArray,
         nonceSeed: ByteArray,
+        headerBytes: ByteArray,
+        indexOffset: Long,
+        indexSize: Long,
+        indexCrc32: Long,
         indexBytes: ByteArray
     ): ByteArray {
-        val domain = SbaContainerFormat.DOMAIN_INDEX_MAC.toByteArray(Charsets.US_ASCII)
+        require(headerBytes.size == SbaContainerFormat.HEADER_SIZE_V2) {
+            "Header must be ${SbaContainerFormat.HEADER_SIZE_V2} bytes"
+        }
+        val headerZeroed = headerBytes.copyOf()
+        headerZeroed.fill(
+            0,
+            SbaContainerFormat.INDEX_MAC_OFFSET_V2,
+            SbaContainerFormat.INDEX_MAC_OFFSET_V2 + SbaContainerFormat.INDEX_MAC_LEN
+        )
+        val footerMeta = ByteArray(20)
+        putBe64(footerMeta, 0, indexOffset)
+        putBe64(footerMeta, 8, indexSize)
+        putBe32(footerMeta, 16, indexCrc32.toInt())
+        val metaDomain = SbaContainerFormat.DOMAIN_INDEX_META_MAC.toByteArray(Charsets.US_ASCII)
         return if (key != null && key.isNotEmpty()) {
-            val macKey = sha256(domain, key, salt, nonceSeed)
-            hmacSha256(macKey, indexBytes)
+            val macKey = sha256(
+                SbaContainerFormat.DOMAIN_INDEX_MAC.toByteArray(Charsets.US_ASCII),
+                salt,
+                nonceSeed,
+                key
+            )
+            val mac = Mac.getInstance("HmacSHA256")
+            mac.init(SecretKeySpec(macKey, "HmacSHA256"))
+            mac.update(metaDomain)
+            mac.update(headerZeroed)
+            mac.update(footerMeta)
+            mac.update(indexBytes)
+            mac.doFinal()
         } else {
-            sha256(domain, indexBytes)
+            sha256(metaDomain, headerZeroed, footerMeta, indexBytes)
         }
     }
 
     fun deriveChunkNonce(
         nonceSeed: ByteArray,
-        entryOrder: Int,
-        chunkIndex: Int,
-        isFinal: Boolean
+        entryOrder: Long,
+        entryNameUtf8: ByteArray,
+        chunkIndex: Long
     ): ByteArray {
-        val meta = ByteArray(9)
-        putLe32(meta, 0, entryOrder)
-        putLe32(meta, 4, chunkIndex)
-        meta[8] = if (isFinal) 1 else 0
+        val orderAndLen = ByteArray(12)
+        putBe64(orderAndLen, 0, entryOrder)
+        putBe32(orderAndLen, 8, entryNameUtf8.size)
+        val idxBuf = ByteArray(8)
+        putBe64(idxBuf, 0, chunkIndex)
         return sha256(
             SbaContainerFormat.DOMAIN_NONCE.toByteArray(Charsets.US_ASCII),
             nonceSeed,
-            meta
+            orderAndLen,
+            entryNameUtf8,
+            idxBuf
         )
     }
 
     fun buildChunkAad(
-        entryOrder: Int,
-        chunkIndex: Int,
-        isFinal: Boolean,
-        plaintextLen: Int
+        entryOrder: Long,
+        entryNameUtf8: ByteArray,
+        chunkIndex: Long,
+        plaintextLen: Long
     ): ByteArray {
         val domain = SbaContainerFormat.DOMAIN_AAD.toByteArray(Charsets.US_ASCII)
-        val out = ByteArray(domain.size + 13)
-        System.arraycopy(domain, 0, out, 0, domain.size)
-        putLe32(out, domain.size, entryOrder)
-        putLe32(out, domain.size + 4, chunkIndex)
-        out[domain.size + 8] = if (isFinal) 1 else 0
-        putLe32(out, domain.size + 9, plaintextLen)
+        val out = ByteArray(domain.size + 12 + entryNameUtf8.size + 16)
+        var pos = 0
+        System.arraycopy(domain, 0, out, pos, domain.size)
+        pos += domain.size
+        putBe64(out, pos, entryOrder)
+        pos += 8
+        putBe32(out, pos, entryNameUtf8.size)
+        pos += 4
+        System.arraycopy(entryNameUtf8, 0, out, pos, entryNameUtf8.size)
+        pos += entryNameUtf8.size
+        putBe64(out, pos, chunkIndex)
+        pos += 8
+        putBe64(out, pos, plaintextLen)
         return out
     }
 
     fun sealChunkAegis256(
         key: ByteArray,
         nonceSeed: ByteArray,
-        entryOrder: Int,
-        chunkIndex: Int,
-        isFinal: Boolean,
+        entryOrder: Long,
+        entryNameUtf8: ByteArray,
+        chunkIndex: Long,
         plain: ByteArray
     ): ByteArray {
         val k32 = if (key.size == 32) key else key.copyOf(32)
         val override = if (BuildConfig.DEBUG) testBackendOverride else null
         return when (resolveBackend(BuildConfig.DEBUG, RevNativeBridge.isAvailable, override)) {
             CryptoBackendKind.NATIVE ->
-                RevNativeBridge.nativeAegis256SealChunk(k32, nonceSeed, entryOrder, chunkIndex, isFinal, plain)
+                RevNativeBridge.nativeAegis256SealChunk(k32, nonceSeed, entryOrder, entryNameUtf8, chunkIndex, plain)
                     ?: error("Native AEGIS-256 seal failed")
             CryptoBackendKind.TEST_OVERRIDE ->
-                checkNotNull(override).sealChunkAegis256(k32, nonceSeed, entryOrder, chunkIndex, isFinal, plain)
+                checkNotNull(override).sealChunkAegis256(k32, nonceSeed, entryOrder, entryNameUtf8, chunkIndex, plain)
         }
     }
 
     fun openChunkAegis256(
         key: ByteArray,
         nonceSeed: ByteArray,
-        entryOrder: Int,
-        chunkIndex: Int,
-        isFinal: Boolean,
+        entryOrder: Long,
+        entryNameUtf8: ByteArray,
+        chunkIndex: Long,
         cipherWithTag: ByteArray
     ): ByteArray {
         val k32 = if (key.size == 32) key else key.copyOf(32)
         val override = if (BuildConfig.DEBUG) testBackendOverride else null
         return when (resolveBackend(BuildConfig.DEBUG, RevNativeBridge.isAvailable, override)) {
             CryptoBackendKind.NATIVE ->
-                RevNativeBridge.nativeAegis256OpenChunk(k32, nonceSeed, entryOrder, chunkIndex, isFinal, cipherWithTag)
-                    ?: throw SecurityException("AEGIS-256 chunk authentication failed (entry=$entryOrder chunk=$chunkIndex final=$isFinal)")
+                RevNativeBridge.nativeAegis256OpenChunk(k32, nonceSeed, entryOrder, entryNameUtf8, chunkIndex, cipherWithTag)
+                    ?: throw SecurityException("AEGIS-256 chunk authentication failed (entry=$entryOrder chunk=$chunkIndex)")
             CryptoBackendKind.TEST_OVERRIDE ->
-                checkNotNull(override).openChunkAegis256(k32, nonceSeed, entryOrder, chunkIndex, isFinal, cipherWithTag)
+                checkNotNull(override).openChunkAegis256(k32, nonceSeed, entryOrder, entryNameUtf8, chunkIndex, cipherWithTag)
         }
     }
 }

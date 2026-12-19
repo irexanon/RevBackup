@@ -349,6 +349,85 @@ class SwiftSampleConformanceTest {
     }
 
     @Test
+    fun realSwiftPasswordSampleStructuralConformance() {
+        val samplesDir = locateSamplesDir()
+        val pwSample = samplesDir?.let { File(it, "gg.altare.verify.pw.dat") }
+        Assume.assumeTrue(
+            "SKIPPED: gg.altare.verify.pw.dat not found under swift_samples/",
+            pwSample != null && pwSample.isFile
+        )
+        val file = pwSample!!
+        val report = inspectPartFile(file, passphrase = null)
+        println(report.format())
+        assertTrue("gg.altare.verify.pw.dat structural conformance diffs:\n${report.format()}", report.diffs.isEmpty())
+
+        val structure = SbaContainerReader.readStructure(file)
+        assertEquals(2, structure.records.size)
+        assertEquals("data", structure.records[0].name)
+        assertEquals(291_328L, structure.records[0].uncompressedSize)
+        assertEquals("data_de", structure.records[1].name)
+        assertEquals(2_560L, structure.records[1].uncompressedSize)
+        assertEquals(0xadef51e9L, structure.footer.indexCrc32)
+        assertEquals(0xecc0598dL, structure.footer.footerCrc32)
+    }
+
+    @Test
+    fun realArgon2idRoundTripAndHeaderMacTamperDetection() {
+        SbaTestCryptoBackend.install(realArgon2 = true)
+        try {
+            val out = File(tmp.root, "rev_real_argon2.dat")
+            val pass = "1234567890"
+            val tarPayload = SbaTarStream.writeAllBytes(
+                listOf(
+                    SbaTarStream.TarEntryData(
+                        meta = SbaTarStream.TarEntryMeta(
+                            path = "shared_prefs/app.xml",
+                            type = SbaTarStream.EntryType.FILE,
+                            mode = 0b110_100_000,
+                            realSize = 18L
+                        ),
+                        data = "<map name='rev'/>\n".toByteArray(Charsets.UTF_8)
+                    )
+                )
+            )
+            val entries = listOf(
+                SbaEntryInput(SbaContainerFormat.DAT_ENTRY_CE, tarPayload, totalCount = 1L, dirCount = 0L, fileCount = 1L, isTar = true),
+                SbaEntryInput(SbaContainerFormat.DAT_ENTRY_DE, SbaTarStream.writeAllBytes(emptyList()), totalCount = 0L, dirCount = 0L, fileCount = 0L, isTar = true)
+            )
+            SbaContainerWriter.write(
+                outputFile = out,
+                entries = entries,
+                zstdLevel = 1,
+                passphrase = pass,
+                argon2Iterations = 3,
+                argon2MemoryKiB = 16_384,
+                argon2Parallelism = 1
+            )
+
+            // Full structural + decryption conformance using real RFC-9106 Argon2id + AEGIS-256 + Zstd
+            val report = inspectPartFile(out, pass)
+            println(report.format())
+            assertTrue(report.format(), report.diffs.isEmpty())
+
+            // Tampering with creationTimeMs in SBA1 header must be rejected by SBA2 indexMac
+            val tampered = File(tmp.root, "rev_real_argon2_hdr_tamper.dat")
+            val bytes = out.readBytes()
+            bytes[19] = (bytes[19].toInt() xor 0x01).toByte()
+            tampered.writeBytes(bytes)
+            val err = runCatching { SbaContainerReader.readAll(tampered, pass) }.exceptionOrNull()
+            assertTrue("Expected SecurityException for tampered header, got $err", err is SecurityException)
+            assertEquals(SbaContainerFormat.ERROR_INDEX_MAC_MISMATCH, err?.message)
+
+            // Wrong password rejected by keyCheck
+            val wrongErr = runCatching { SbaContainerReader.readAll(out, "0987654321") }.exceptionOrNull()
+            assertTrue("Expected SecurityException for wrong password, got $wrongErr", wrongErr is SecurityException)
+            assertEquals(SbaContainerFormat.ERROR_WRONG_PASSWORD, wrongErr?.message)
+        } finally {
+            SbaTestCryptoBackend.install(realArgon2 = false)
+        }
+    }
+
+    @Test
     fun writerReverseConformance() {
         val longName = "files/" + "deep_dir_".repeat(12) + "config.dat"
         val tarPayload = SbaTarStream.writeAllBytes(

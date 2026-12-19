@@ -86,6 +86,7 @@ object SbaContainerFormat {
     const val DOMAIN_NONCE = "SBA1-AEGIS256-entry-chunk-nonce-v1"
     const val DOMAIN_KEY_CHECK = "SBA1-AEGIS256-key-check-v1"
     const val DOMAIN_INDEX_MAC = "SBA2-index-mac-key-v1"
+    const val DOMAIN_INDEX_META_MAC = "SBA2-index-metadata-mac-v1"
 
     // Exact part code names per Swift Backup v5.1.1 sample (`<pkg>.<part>`)
     const val PART_APP = "app"

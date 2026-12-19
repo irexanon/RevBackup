@@ -39,17 +39,17 @@ object RevNativeBridge {
     @JvmStatic external fun nativeAegis256SealChunk(
         key: ByteArray,
         nonceSeed: ByteArray,
-        entryOrder: Int,
-        chunkIndex: Int,
-        isFinal: Boolean,
+        entryOrder: Long,
+        entryNameUtf8: ByteArray,
+        chunkIndex: Long,
         plain: ByteArray
     ): ByteArray?
     @JvmStatic external fun nativeAegis256OpenChunk(
         key: ByteArray,
         nonceSeed: ByteArray,
-        entryOrder: Int,
-        chunkIndex: Int,
-        isFinal: Boolean,
+        entryOrder: Long,
+        entryNameUtf8: ByteArray,
+        chunkIndex: Long,
         cipherWithTag: ByteArray
     ): ByteArray?
 

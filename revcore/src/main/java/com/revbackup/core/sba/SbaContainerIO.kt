@@ -109,16 +109,15 @@ object SbaContainerWriter {
                     if (isEncrypted) {
                         val key = masterKey!!
                         if (compBytes.isEmpty()) {
-                            val sealed = SbaCrypto.sealChunkAegis256(key, nonceSeed, order, 0, true, ByteArray(0))
+                            val sealed = SbaCrypto.sealChunkAegis256(key, nonceSeed, order.toLong(), nameBytes, 0L, ByteArray(0))
                             payloadOut.write(sealed)
                         } else {
                             var off = 0
-                            var chunkIdx = 0
+                            var chunkIdx = 0L
                             while (off < compBytes.size) {
                                 val end = minOf(off + effChunkSize, compBytes.size)
-                                val isFinal = (end == compBytes.size)
                                 val plainChunk = compBytes.copyOfRange(off, end)
-                                val sealed = SbaCrypto.sealChunkAegis256(key, nonceSeed, order, chunkIdx, isFinal, plainChunk)
+                                val sealed = SbaCrypto.sealChunkAegis256(key, nonceSeed, order.toLong(), nameBytes, chunkIdx, plainChunk)
                                 payloadOut.write(sealed)
                                 chunkIdx++
                                 off = end
@@ -212,8 +211,17 @@ object SbaContainerWriter {
                 SbaCrypto.putBe32(footer, 28, footerCrc.toInt())
                 raf.write(footer)
 
-                // 5. Patch indexMac[32] at header offset 104
-                val indexMac = SbaCrypto.computeIndexMac(masterKey, salt, nonceSeed, indexBuf)
+                // 5. Patch indexMac[32] at header offset 104 (covers zeroed header + footer metadata + SAI1 index)
+                val indexMac = SbaCrypto.computeIndexMac(
+                    key = masterKey,
+                    salt = salt,
+                    nonceSeed = nonceSeed,
+                    headerBytes = headerBytes,
+                    indexOffset = indexOffset,
+                    indexSize = indexBuf.size.toLong(),
+                    indexCrc32 = indexCrc,
+                    indexBytes = indexBuf
+                )
                 System.arraycopy(indexMac, 0, headerBytes, SbaContainerFormat.INDEX_MAC_OFFSET_V2, SbaContainerFormat.INDEX_MAC_LEN)
                 raf.seek(SbaContainerFormat.INDEX_MAC_OFFSET_V2.toLong())
                 raf.write(indexMac)
@@ -470,12 +478,24 @@ object SbaContainerReader {
                     }
                 }
 
-                // Verify indexMac[32] (when present/non-zero or always for our archives)
+                // Verify indexMac[32] (covers zeroed 144B header + footer metadata + SAI1 index)
+                val hdrBytes = ByteArray(SbaContainerFormat.HEADER_SIZE_V2)
+                raf.seek(0L)
+                raf.readFully(hdrBytes)
                 val indexBuf = ByteArray(footer.indexSize.toInt())
                 raf.seek(footer.indexOffset)
                 raf.readFully(indexBuf)
                 if (header.indexMacFlag != 0) {
-                    val computedMac = SbaCrypto.computeIndexMac(masterKey, header.salt, header.nonceSeed, indexBuf)
+                    val computedMac = SbaCrypto.computeIndexMac(
+                        key = masterKey,
+                        salt = header.salt,
+                        nonceSeed = header.nonceSeed,
+                        headerBytes = hdrBytes,
+                        indexOffset = footer.indexOffset,
+                        indexSize = footer.indexSize,
+                        indexCrc32 = footer.indexCrc32,
+                        indexBytes = indexBuf
+                    )
                     if (!SbaCrypto.constantTimeEquals(computedMac, header.indexMac)) {
                         throw SecurityException(SbaContainerFormat.ERROR_INDEX_MAC_MISMATCH)
                     }
@@ -483,6 +503,7 @@ object SbaContainerReader {
 
                 val entries = linkedMapOf<String, ByteArray>()
                 info.records.forEachIndexed { order, rec ->
+                    val nameBytes = rec.name.toByteArray(Charsets.UTF_8)
                     val payload = ByteArray(rec.storedSize.toInt())
                     raf.seek(rec.dataOffset)
                     raf.readFully(payload)
@@ -504,13 +525,12 @@ object SbaContainerReader {
                             val chunk = payload.copyOfRange(off, off + cipherLen)
                             off += cipherLen
                             remComp -= plainChunkLen
-                            val isFinal = (chunkIdx + 1 == expectedChunks)
                             val plainChunk = SbaCrypto.openChunkAegis256(
                                 key = key,
                                 nonceSeed = header.nonceSeed,
-                                entryOrder = order,
-                                chunkIndex = chunkIdx,
-                                isFinal = isFinal,
+                                entryOrder = order.toLong(),
+                                entryNameUtf8 = nameBytes,
+                                chunkIndex = chunkIdx.toLong(),
                                 cipherWithTag = chunk
                             )
                             out.write(plainChunk)

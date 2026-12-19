@@ -8,11 +8,16 @@ package com.revbackup.core.sba
 internal object SbaTestCryptoBackend : SbaCryptoBackend {
     private val ARGON2_STANDIN_DOMAIN = "SBA-JVM-TEST-ARGON2ID-v1".toByteArray(Charsets.US_ASCII)
 
-    fun install() {
+    @Volatile
+    private var useRealArgon2: Boolean = false
+
+    fun install(realArgon2: Boolean = false) {
+        useRealArgon2 = realArgon2
         SbaCrypto.testBackendOverride = this
     }
 
     fun clear() {
+        useRealArgon2 = false
         SbaCrypto.testBackendOverride = null
     }
 
@@ -24,6 +29,16 @@ internal object SbaTestCryptoBackend : SbaCryptoBackend {
         parallelism: Int,
         outLen: Int
     ): ByteArray {
+        if (useRealArgon2) {
+            return com.revbackup.core.crypto.Argon2id.deriveRaw(
+                password = passwordBytes,
+                salt = salt,
+                memoryKiB = memoryKiB,
+                iterations = iterations,
+                parallelism = parallelism,
+                outputLength = outLen
+            )
+        }
         val paramsBytes = ByteArray(16).apply {
             SbaCrypto.putLe32(this, 0, iterations)
             SbaCrypto.putLe32(this, 4, memoryKiB)
@@ -51,32 +66,32 @@ internal object SbaTestCryptoBackend : SbaCryptoBackend {
     override fun sealChunkAegis256(
         key: ByteArray,
         nonceSeed: ByteArray,
-        entryOrder: Int,
-        chunkIndex: Int,
-        isFinal: Boolean,
+        entryOrder: Long,
+        entryNameUtf8: ByteArray,
+        chunkIndex: Long,
         plain: ByteArray
     ): ByteArray {
-        val nonce = SbaCrypto.deriveChunkNonce(nonceSeed, entryOrder, chunkIndex, isFinal)
-        val aad = SbaCrypto.buildChunkAad(entryOrder, chunkIndex, isFinal, plain.size)
+        val nonce = SbaCrypto.deriveChunkNonce(nonceSeed, entryOrder, entryNameUtf8, chunkIndex)
+        val aad = SbaCrypto.buildChunkAad(entryOrder, entryNameUtf8, chunkIndex, plain.size.toLong())
         return SbaAegis256.encrypt(key, nonce, aad, plain)
     }
 
     override fun openChunkAegis256(
         key: ByteArray,
         nonceSeed: ByteArray,
-        entryOrder: Int,
-        chunkIndex: Int,
-        isFinal: Boolean,
+        entryOrder: Long,
+        entryNameUtf8: ByteArray,
+        chunkIndex: Long,
         cipherWithTag: ByteArray
     ): ByteArray {
-        val nonce = SbaCrypto.deriveChunkNonce(nonceSeed, entryOrder, chunkIndex, isFinal)
+        val nonce = SbaCrypto.deriveChunkNonce(nonceSeed, entryOrder, entryNameUtf8, chunkIndex)
         val aad = SbaCrypto.buildChunkAad(
             entryOrder,
+            entryNameUtf8,
             chunkIndex,
-            isFinal,
-            (cipherWithTag.size - SbaContainerFormat.AEGIS_TAG_LEN).coerceAtLeast(0)
+            (cipherWithTag.size - SbaContainerFormat.AEGIS_TAG_LEN).coerceAtLeast(0).toLong()
         )
         return SbaAegis256.decrypt(key, nonce, aad, cipherWithTag)
-            ?: throw SecurityException("AEGIS-256 chunk authentication failed (entry=$entryOrder chunk=$chunkIndex final=$isFinal)")
+            ?: throw SecurityException("AEGIS-256 chunk authentication failed (entry=$entryOrder chunk=$chunkIndex)")
     }
 }

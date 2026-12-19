@@ -190,7 +190,9 @@ static int is_safe_rel_path(const char *rel) {
 typedef struct {
     int out_fd;
     off_t file_offset;
-    uint32_t entry_order;
+    uint64_t entry_order;
+    const char *entry_name;
+    size_t entry_name_len;
     uint32_t zstd_level;
     int encrypted;
     uint32_t chunk_size;
@@ -210,12 +212,12 @@ typedef struct {
     uint64_t total_count;
     uint64_t dir_count;
     uint64_t file_count;
-    uint32_t chunk_count;
+    uint64_t chunk_count;
     sba_progress_t *progress;
     int err;
 } entry_writer_t;
 
-static int ew_flush_chunk(entry_writer_t *w, uint8_t is_final) {
+static int ew_flush_chunk(entry_writer_t *w, int allow_empty) {
     if (w->err) return w->err;
     if (!w->encrypted) {
         if (w->chunk_used > 0) {
@@ -231,10 +233,11 @@ static int ew_flush_chunk(entry_writer_t *w, uint8_t is_final) {
         return 0;
     }
     /* Encrypted (sample-exact): raw back-to-back [ciphertext + 16B AEGIS-256 tag], NO 4B length prefix */
-    if (w->chunk_used == 0 && !is_final) return 0;
+    if (w->chunk_used == 0 && !allow_empty) return 0;
     size_t cipher_len = w->chunk_used + SBA_AEGIS_TAG_LEN;
     if (sba_aegis256_seal_chunk(
-            w->key, w->nonce_seed, w->entry_order, w->chunk_count, is_final,
+            w->key, w->nonce_seed, w->entry_order,
+            (const uint8_t *)w->entry_name, w->entry_name_len, w->chunk_count,
             w->chunk_buf, w->chunk_used, w->cipher_buf) != 0) {
         w->err = -EFAULT;
         return w->err;
@@ -260,15 +263,8 @@ static int ew_push_compressed(entry_writer_t *w, const uint8_t *data, size_t len
         w->chunk_used += take;
         off += take;
         if (w->chunk_used == w->chunk_size) {
-            if (w->encrypted && off == len) {
-                /* Wait until next push or finalize to know is_final accurately */
-                break;
-            }
             if (ew_flush_chunk(w, 0) != 0) return w->err;
         }
-    }
-    if (w->chunk_used == w->chunk_size && !w->encrypted) {
-        return ew_flush_chunk(w, 0);
     }
     return 0;
 }
@@ -318,7 +314,7 @@ static int ew_finish(entry_writer_t *w) {
             }
         }
     }
-    return ew_flush_chunk(w, 1);
+    return ew_flush_chunk(w, w->chunk_count == 0 ? 1 : 0);
 }
 
 /* ---- Xattr helpers with retry on ERANGE ---- */
@@ -1063,7 +1059,9 @@ int sba_pack_trees_to_fd(
         memset(&ew, 0, sizeof(ew));
         ew.out_fd = out_fd;
         ew.file_offset = cur_off;
-        ew.entry_order = (uint32_t)written_entries;
+        ew.entry_order = (uint64_t)written_entries;
+        ew.entry_name = entry_names[r];
+        ew.entry_name_len = ename_len;
         ew.zstd_level = (uint32_t)zstd_level;
         ew.encrypted = use_enc;
         ew.chunk_size = chunk_size;
@@ -1150,7 +1148,11 @@ int sba_pack_trees_to_fd(
 
     uint32_t idx_crc = sba_crc32(idx_buf, idx_size);
     uint8_t idx_mac[SBA_INDEX_MAC_LEN];
-    sba_compute_index_mac(master_key, sizeof(master_key), use_enc, salt, nonce_seed, idx_buf, idx_size, idx_mac);
+    sba_compute_index_mac(
+        master_key, sizeof(master_key), use_enc, salt, nonce_seed,
+        file_hdr, (uint64_t)index_offset, (uint64_t)idx_size, idx_crc,
+        idx_buf, idx_size, idx_mac
+    );
     free(idx_buf);
 
     /* Write SAF1 footer (32 bytes BE: indexCrc32 at 24..27, footerCrc32 over 0..27 at 28..31) */
@@ -1196,7 +1198,9 @@ typedef struct {
     int in_fd;
     off_t cur_off;
     off_t end_off;
-    uint32_t entry_order;
+    uint64_t entry_order;
+    const char *entry_name;
+    size_t entry_name_len;
     int encrypted;
     int compressed;
     uint32_t expected_chunks;
@@ -1251,9 +1255,9 @@ static int er_refill_dec(entry_reader_t *r) {
     }
     r->cur_off += (off_t)clen;
     r->rem_compressed -= plain_len64;
-    uint8_t is_final = (r->chunks_read + 1u == r->expected_chunks) ? 1u : 0u;
     if (sba_aegis256_open_chunk(
-            r->key, r->nonce_seed, r->entry_order, r->chunks_read, is_final,
+            r->key, r->nonce_seed, r->entry_order,
+            (const uint8_t *)r->entry_name, r->entry_name_len, (uint64_t)r->chunks_read,
             r->cipher_buf, clen, r->dec_buf) != 0) {
         r->err = -EACCES;
         return -1;
@@ -1730,7 +1734,11 @@ int sba_unpack_fd_to_trees(
     }
     if (idx_mac_flag != 0u) {
         uint8_t got_mac[SBA_INDEX_MAC_LEN];
-        sba_compute_index_mac(master_key, 32, is_enc, salt, nonce_seed, idx_buf, (size_t)idx_size, got_mac);
+        sba_compute_index_mac(
+            master_key, 32, is_enc, salt, nonce_seed,
+            hdr, idx_off, idx_size, footer_idx_crc,
+            idx_buf, (size_t)idx_size, got_mac
+        );
         if (!sba_ct_equal(got_mac, hdr + SBA_INDEX_MAC_OFFSET_V2, SBA_INDEX_MAC_LEN)) {
             free(idx_buf);
             memset(master_key, 0, sizeof(master_key));
@@ -1795,20 +1803,19 @@ int sba_unpack_fd_to_trees(
         }
         expected_next_off = doff + ssize;
 
-        char *ename = (char *)malloc((size_t)nlen + 1u);
-        if (!ename) { rc = -ENOMEM; goto cleanup; }
-        memcpy(ename, idx_buf + pos, nlen);
-        ename[nlen] = '\0';
+        const uint8_t *ename_ptr = idx_buf + pos;
         pos += nlen;
 
         const char *matched_target = NULL;
         for (int r = 0; r < root_count; r++) {
-            if (entry_names[r] && target_dirs[r] && strcmp(entry_names[r], ename) == 0 && target_dirs[r][0] != '\0') {
+            if (entry_names[r] && target_dirs[r] &&
+                strlen(entry_names[r]) == (size_t)nlen &&
+                memcmp(entry_names[r], ename_ptr, nlen) == 0 &&
+                target_dirs[r][0] != '\0') {
                 matched_target = target_dirs[r];
                 break;
             }
         }
-        free(ename);
         if (!matched_target) continue;
 
         uint8_t ehdr[SBA_ENTRY_HDR_SIZE];
@@ -1845,7 +1852,9 @@ int sba_unpack_fd_to_trees(
         er.in_fd = in_fd;
         er.cur_off = (off_t)doff;
         er.end_off = (off_t)(doff + ssize);
-        er.entry_order = i;
+        er.entry_order = (uint64_t)i;
+        er.entry_name = (const char *)ename_ptr;
+        er.entry_name_len = (size_t)nlen;
         er.encrypted = is_enc;
         er.compressed = is_comp;
         er.expected_chunks = expected_chunks;

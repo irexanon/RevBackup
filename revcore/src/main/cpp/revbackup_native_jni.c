@@ -55,22 +55,24 @@ JNIEXPORT jbyteArray JNICALL
 Java_com_revbackup_core_sba_RevNativeBridge_nativeAegis256SealChunk(
     JNIEnv *env, jclass clazz,
     jbyteArray key, jbyteArray nonceSeed,
-    jint entryOrder, jint chunkIndex, jboolean isFinal,
+    jlong entryOrder, jbyteArray entryNameUtf8, jlong chunkIndex,
     jbyteArray plain
 ) {
     (void)clazz;
-    if (!key || !nonceSeed || !plain) return NULL;
+    if (!key || !nonceSeed || !entryNameUtf8 || !plain) return NULL;
     if ((*env)->GetArrayLength(env, key) != 32 || (*env)->GetArrayLength(env, nonceSeed) != 16) return NULL;
+    jsize nlen = (*env)->GetArrayLength(env, entryNameUtf8);
     jsize plen = (*env)->GetArrayLength(env, plain);
     jbyte *kptr = (*env)->GetByteArrayElements(env, key, NULL);
     jbyte *nptr = (*env)->GetByteArrayElements(env, nonceSeed, NULL);
+    jbyte *eptr = (*env)->GetByteArrayElements(env, entryNameUtf8, NULL);
     jbyte *pptr = (*env)->GetByteArrayElements(env, plain, NULL);
     size_t clen = (size_t)plen + SBA_AEGIS_TAG_LEN;
     uint8_t *cbuf = (uint8_t *)malloc(clen);
     jbyteArray res = NULL;
     if (cbuf && sba_aegis256_seal_chunk(
             (const uint8_t *)kptr, (const uint8_t *)nptr,
-            (uint32_t)entryOrder, (uint32_t)chunkIndex, isFinal ? 1u : 0u,
+            (uint64_t)entryOrder, (const uint8_t *)eptr, (size_t)nlen, (uint64_t)chunkIndex,
             (const uint8_t *)pptr, (size_t)plen, cbuf) == 0) {
         res = (*env)->NewByteArray(env, (jsize)clen);
         if (res) (*env)->SetByteArrayRegion(env, res, 0, (jsize)clen, (const jbyte *)cbuf);
@@ -78,6 +80,7 @@ Java_com_revbackup_core_sba_RevNativeBridge_nativeAegis256SealChunk(
     free(cbuf);
     (*env)->ReleaseByteArrayElements(env, key, kptr, JNI_ABORT);
     (*env)->ReleaseByteArrayElements(env, nonceSeed, nptr, JNI_ABORT);
+    (*env)->ReleaseByteArrayElements(env, entryNameUtf8, eptr, JNI_ABORT);
     (*env)->ReleaseByteArrayElements(env, plain, pptr, JNI_ABORT);
     return res;
 }
@@ -86,23 +89,25 @@ JNIEXPORT jbyteArray JNICALL
 Java_com_revbackup_core_sba_RevNativeBridge_nativeAegis256OpenChunk(
     JNIEnv *env, jclass clazz,
     jbyteArray key, jbyteArray nonceSeed,
-    jint entryOrder, jint chunkIndex, jboolean isFinal,
+    jlong entryOrder, jbyteArray entryNameUtf8, jlong chunkIndex,
     jbyteArray cipherWithTag
 ) {
     (void)clazz;
-    if (!key || !nonceSeed || !cipherWithTag) return NULL;
+    if (!key || !nonceSeed || !entryNameUtf8 || !cipherWithTag) return NULL;
     if ((*env)->GetArrayLength(env, key) != 32 || (*env)->GetArrayLength(env, nonceSeed) != 16) return NULL;
+    jsize nlen = (*env)->GetArrayLength(env, entryNameUtf8);
     jsize clen = (*env)->GetArrayLength(env, cipherWithTag);
     if (clen < (jsize)SBA_AEGIS_TAG_LEN) return NULL;
     size_t plen = (size_t)clen - SBA_AEGIS_TAG_LEN;
     jbyte *kptr = (*env)->GetByteArrayElements(env, key, NULL);
     jbyte *nptr = (*env)->GetByteArrayElements(env, nonceSeed, NULL);
+    jbyte *eptr = (*env)->GetByteArrayElements(env, entryNameUtf8, NULL);
     jbyte *cptr = (*env)->GetByteArrayElements(env, cipherWithTag, NULL);
     uint8_t *pbuf = (uint8_t *)malloc(plen > 0 ? plen : 1);
     jbyteArray res = NULL;
     if (pbuf && sba_aegis256_open_chunk(
             (const uint8_t *)kptr, (const uint8_t *)nptr,
-            (uint32_t)entryOrder, (uint32_t)chunkIndex, isFinal ? 1u : 0u,
+            (uint64_t)entryOrder, (const uint8_t *)eptr, (size_t)nlen, (uint64_t)chunkIndex,
             (const uint8_t *)cptr, (size_t)clen, pbuf) == 0) {
         res = (*env)->NewByteArray(env, (jsize)plen);
         if (res && plen > 0) (*env)->SetByteArrayRegion(env, res, 0, (jsize)plen, (const jbyte *)pbuf);
@@ -110,6 +115,7 @@ Java_com_revbackup_core_sba_RevNativeBridge_nativeAegis256OpenChunk(
     free(pbuf);
     (*env)->ReleaseByteArrayElements(env, key, kptr, JNI_ABORT);
     (*env)->ReleaseByteArrayElements(env, nonceSeed, nptr, JNI_ABORT);
+    (*env)->ReleaseByteArrayElements(env, entryNameUtf8, eptr, JNI_ABORT);
     (*env)->ReleaseByteArrayElements(env, cipherWithTag, cptr, JNI_ABORT);
     return res;
 }

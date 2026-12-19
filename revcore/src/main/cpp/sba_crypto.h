@@ -59,6 +59,7 @@ extern "C" {
 #define SBA_DOMAIN_NONCE    "SBA1-AEGIS256-entry-chunk-nonce-v1"
 #define SBA_DOMAIN_KEYCHECK "SBA1-AEGIS256-key-check-v1"
 #define SBA_DOMAIN_IDXMAC   "SBA2-index-mac-key-v1"
+#define SBA_DOMAIN_IDXMETA  "SBA2-index-metadata-mac-v1"
 
 void sba_crypto_init(void);
 
@@ -109,23 +110,27 @@ void sba_compute_index_mac(
     int has_key,
     const uint8_t salt[16],
     const uint8_t nonce_seed[16],
+    const uint8_t header_144[144],
+    uint64_t index_offset,
+    uint64_t index_size,
+    uint32_t index_crc32,
     const uint8_t *index_bytes, size_t index_len,
     uint8_t out[32]
 );
 
 void sba_derive_chunk_nonce(
     const uint8_t nonce_seed[16],
-    uint32_t entry_order,
-    uint32_t chunk_index,
-    uint8_t is_final,
+    uint64_t entry_order,
+    const uint8_t *entry_name, size_t entry_name_len,
+    uint64_t chunk_index,
     uint8_t out_nonce[32]
 );
 
 size_t sba_build_chunk_aad(
-    uint32_t entry_order,
-    uint32_t chunk_index,
-    uint8_t is_final,
-    uint32_t plaintext_len,
+    uint64_t entry_order,
+    const uint8_t *entry_name, size_t entry_name_len,
+    uint64_t chunk_index,
+    uint64_t plaintext_len,
     uint8_t *out_aad
 );
 
@@ -133,9 +138,9 @@ size_t sba_build_chunk_aad(
 int sba_aegis256_seal_chunk(
     const uint8_t key[32],
     const uint8_t nonce_seed[16],
-    uint32_t entry_order,
-    uint32_t chunk_index,
-    uint8_t is_final,
+    uint64_t entry_order,
+    const uint8_t *entry_name, size_t entry_name_len,
+    uint64_t chunk_index,
     const uint8_t *plain, size_t plain_len,
     uint8_t *out_cipher_with_tag
 );
@@ -144,9 +149,9 @@ int sba_aegis256_seal_chunk(
 int sba_aegis256_open_chunk(
     const uint8_t key[32],
     const uint8_t nonce_seed[16],
-    uint32_t entry_order,
-    uint32_t chunk_index,
-    uint8_t is_final,
+    uint64_t entry_order,
+    const uint8_t *entry_name, size_t entry_name_len,
+    uint64_t chunk_index,
     const uint8_t *cipher_with_tag, size_t cipher_with_tag_len,
     uint8_t *out_plain
 );
