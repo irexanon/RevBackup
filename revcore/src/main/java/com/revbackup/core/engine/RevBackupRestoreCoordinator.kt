@@ -727,9 +727,10 @@ internal class RevBackupRestoreCoordinator(
             val startMs = System.currentTimeMillis()
             val stateMutex = Mutex()
             val installMutex = Mutex()
+            val packageLocks = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
             val completedCount = AtomicInteger(0)
             // Phase 2 (Swift parity): overlap extraction/prep of app N+1 with APK install of app N
-            // while serializing PackageInstaller/pm commits via installMutex.
+            // while serializing PackageInstaller/pm commits via installMutex and same-package restores via packageLocks.
             val restoreConcurrency = if (backups.size > 1) 2 else 1
             val workerSem = Semaphore(restoreConcurrency)
             try {
@@ -737,6 +738,8 @@ internal class RevBackupRestoreCoordinator(
                     backups.forEachIndexed { idx, rec ->
                         launch {
                             workerSem.withPermit {
+                                val pkgMutex = packageLocks.computeIfAbsent(rec.packageName.ifBlank { rec.ref }) { Mutex() }
+                                pkgMutex.withLock {
                                 ensureActive()
                                 if (idx > 0) RevWorkerPool.applyThrottleIfNeeded(env.appContext)
                                 val appStartMs = System.currentTimeMillis()
@@ -875,13 +878,16 @@ internal class RevBackupRestoreCoordinator(
                                 val doneAfter = completedCount.incrementAndGet()
                                 val pctAfter = ((doneAfter * 100) / backups.size.coerceAtLeast(1)).coerceIn(3, 96)
                                 tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "restore-batch", percent = pctAfter, n = doneAfter, of = backups.size, item = appLabel, phase = "restoring"))
+                                }
                             }
                         }
                     }
                 }
             } finally {
                 if (batchVerifierActive && backend != null) {
-                    runCatching { RevDaemonClient.endBatchVerifierGuard(env.appContext, backend) }
+                    withContext(NonCancellable) {
+                        runCatching { RevDaemonClient.endBatchVerifierGuard(env.appContext, backend) }
+                    }
                 }
             }
             val totalElapsedMs = System.currentTimeMillis() - startMs

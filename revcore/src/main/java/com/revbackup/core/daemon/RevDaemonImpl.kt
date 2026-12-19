@@ -1382,7 +1382,7 @@ class RevDaemonImpl(
                             passphrase = req.optString("passphrase", "").ifEmpty { null },
                             argon2Iters = req.optInt("argon2Iters", 3),
                             argon2MemKib = req.optInt("argon2MemKib", 16384),
-                            argon2Par = req.optInt("argon2Par", 2),
+                            argon2Par = req.optInt("argon2Par", 1),
                             chunkSize = req.optInt("chunkSize", 1024 * 1024),
                             archiveMetaJson = req.optString("archiveMetaJson", "{}"),
                             progressHandle = handle
@@ -1391,7 +1391,12 @@ class RevDaemonImpl(
                     var sleepMs = 20L
                     while (true) {
                         val snap = com.revbackup.core.sba.RevNativeBridge.readProgress(handle)
-                        runCatching { callback?.onProgress(50, "packing-sba-native", "", snap.bytesProcessed, snap.entriesProcessed) }
+                        try {
+                            callback?.onProgress(50, "packing-sba-native", "", snap.bytesProcessed, snap.entriesProcessed)
+                        } catch (_: android.os.DeadObjectException) {
+                            com.revbackup.core.sba.RevNativeBridge.nativeCancelProgress(handle)
+                        } catch (_: Throwable) {
+                        }
                         if (snap.done) break
                         Thread.sleep(sleepMs)
                         sleepMs = (sleepMs * 2L).coerceAtMost(250L)
@@ -1401,7 +1406,8 @@ class RevDaemonImpl(
                     val errMsg = com.revbackup.core.sba.RevNativeBridge.nativeReadProgressError(handle)
                     runCatching { outFd.close() }
                     if (snap.errorCode != 0) {
-                        return errorJson("ERR_SBA_PACK", errMsg.ifBlank { "Native SBA pack failed: ${snap.errorCode}" })
+                        val code = if (snap.errorCode == -125) "ERR_CANCELLED" else "ERR_SBA_PACK"
+                        return errorJson(code, errMsg.ifBlank { "Native SBA pack failed: ${snap.errorCode}" })
                     }
                     val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
                     return JSONObject()
@@ -1532,7 +1538,12 @@ class RevDaemonImpl(
                     var sleepMs = 20L
                     while (true) {
                         val snap = com.revbackup.core.sba.RevNativeBridge.readProgress(handle)
-                        runCatching { callback?.onProgress(50, "unpacking-sba-native", "", snap.bytesProcessed, snap.entriesProcessed) }
+                        try {
+                            callback?.onProgress(50, "unpacking-sba-native", "", snap.bytesProcessed, snap.entriesProcessed)
+                        } catch (_: android.os.DeadObjectException) {
+                            com.revbackup.core.sba.RevNativeBridge.nativeCancelProgress(handle)
+                        } catch (_: Throwable) {
+                        }
                         if (snap.done) break
                         Thread.sleep(sleepMs)
                         sleepMs = (sleepMs * 2L).coerceAtMost(250L)
@@ -1542,7 +1553,20 @@ class RevDaemonImpl(
                     val errMsg = com.revbackup.core.sba.RevNativeBridge.nativeReadProgressError(handle)
                     runCatching { inFd.close() }
                     if (snap.errorCode != 0) {
-                        return errorJson("ERR_SBA_UNPACK", errMsg.ifBlank { "Native SBA unpack failed: ${snap.errorCode}" })
+                        val isWrongPwd = snap.errorCode == -13 ||
+                            errMsg.contains("Wrong password", ignoreCase = true) ||
+                            errMsg.contains("authentication failed", ignoreCase = true)
+                        val code = when {
+                            isWrongPwd -> "ERR_WRONG_PASSWORD"
+                            snap.errorCode == -125 -> "ERR_CANCELLED"
+                            else -> "ERR_SBA_UNPACK"
+                        }
+                        val msgOut = if (isWrongPwd && !errMsg.contains("ERR_WRONG_PASSWORD")) {
+                            "ERR_WRONG_PASSWORD: ${errMsg.ifBlank { "Wrong password" }}"
+                        } else {
+                            errMsg.ifBlank { "Native SBA unpack failed: ${snap.errorCode}" }
+                        }
+                        return errorJson(code, msgOut)
                     }
                     val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
                     return JSONObject()

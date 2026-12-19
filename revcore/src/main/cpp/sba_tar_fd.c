@@ -1177,6 +1177,9 @@ int sba_pack_trees_to_fd(
         set_err(progress, rc, "Failed to patch index MAC");
         goto cleanup;
     }
+    if (written_entries > 0) {
+        (void)fsync(out_fd);
+    }
 
 cleanup:
     memset(master_key, 0, sizeof(master_key));
@@ -1317,7 +1320,7 @@ static int er_read_plain(entry_reader_t *r, void *out, size_t len) {
     return 0;
 }
 
-static int ensure_dirs_at(int root_fd, const char *rel_dir, uid_t uid, gid_t gid, gid_t cache_gid) {
+static int ensure_dirs_open_at(int root_fd, const char *rel_dir, uid_t uid, gid_t gid, gid_t cache_gid, int keep_final_fd) {
     char *copy = strdup(rel_dir);
     if (!copy) return -ENOMEM;
     int cur_fd = dup(root_fd);
@@ -1326,15 +1329,17 @@ static int ensure_dirs_at(int root_fd, const char *rel_dir, uid_t uid, gid_t gid
     char *tok = strtok_r(copy, "/", &save);
     while (tok) {
         if (mkdirat(cur_fd, tok, 0755) != 0 && errno != EEXIST) {
+            int err = -errno;
             close(cur_fd);
             free(copy);
-            return -errno;
+            return err;
         }
-        int next_fd = openat(cur_fd, tok, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        int next_fd = openat(cur_fd, tok, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         close(cur_fd);
         if (next_fd < 0) {
+            int err = -errno;
             free(copy);
-            return -errno;
+            return err;
         }
         if (uid != (uid_t)-1 && gid != (gid_t)-1) {
             gid_t g = (cache_gid != (gid_t)-1 && (strcmp(tok, "cache") == 0 || strcmp(tok, "code_cache") == 0)) ? cache_gid : gid;
@@ -1343,9 +1348,14 @@ static int ensure_dirs_at(int root_fd, const char *rel_dir, uid_t uid, gid_t gid
         cur_fd = next_fd;
         tok = strtok_r(NULL, "/", &save);
     }
-    close(cur_fd);
     free(copy);
+    if (keep_final_fd) return cur_fd;
+    close(cur_fd);
     return 0;
+}
+
+static int ensure_dirs_at(int root_fd, const char *rel_dir, uid_t uid, gid_t gid, gid_t cache_gid) {
+    return ensure_dirs_open_at(root_fd, rel_dir, uid, gid, cache_gid, 0);
 }
 
 static int open_parent_dir_fd(int root_fd, const char *rel_path, char *out_base, size_t base_cap, uid_t uid, gid_t gid, gid_t cache_gid) {
@@ -1360,11 +1370,51 @@ static int open_parent_dir_fd(int root_fd, const char *rel_path, char *out_base,
     memcpy(dpath, rel_path, dlen);
     dpath[dlen] = '\0';
     snprintf(out_base, base_cap, "%s", slash + 1);
-    int rc = ensure_dirs_at(root_fd, dpath, uid, gid, cache_gid);
-    if (rc != 0) { free(dpath); return rc; }
-    int pfd = openat(root_fd, dpath, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    int pfd = ensure_dirs_open_at(root_fd, dpath, uid, gid, cache_gid, 1);
     free(dpath);
-    return (pfd >= 0) ? pfd : -errno;
+    return pfd;
+}
+
+static int is_safe_symlink_target(const char *rel_path, const char *link_target, const char *target_root) {
+    if (!rel_path || !link_target || link_target[0] == '\0') return 0;
+    const char *check_rel = NULL;
+    int depth = 0;
+    if (link_target[0] == '/') {
+        if (!target_root || target_root[0] != '/') return 0;
+        size_t rlen = strlen(target_root);
+        while (rlen > 1 && target_root[rlen - 1] == '/') rlen--;
+        if (strncmp(link_target, target_root, rlen) != 0) return 0;
+        if (link_target[rlen] != '/' && link_target[rlen] != '\0') return 0;
+        check_rel = (link_target[rlen] == '/') ? (link_target + rlen + 1) : "";
+        depth = 0;
+    } else {
+        /* Count parent directory depth of rel_path */
+        for (const char *p = rel_path; *p; ) {
+            const char *sl = strchr(p, '/');
+            if (!sl) break;
+            if (sl > p && !(sl - p == 1 && p[0] == '.')) depth++;
+            p = sl + 1;
+        }
+        check_rel = link_target;
+    }
+    const char *p = check_rel;
+    while (*p) {
+        while (*p == '/') p++;
+        if (*p == '\0') break;
+        const char *end = strchr(p, '/');
+        size_t slen = end ? (size_t)(end - p) : strlen(p);
+        if (slen == 1 && p[0] == '.') {
+            /* stay */
+        } else if (slen == 2 && p[0] == '.' && p[1] == '.') {
+            depth--;
+            if (depth < 0) return 0;
+        } else {
+            depth++;
+        }
+        if (!end) break;
+        p = end + 1;
+    }
+    return 1;
 }
 
 /* ---- Real POSIX ustar / PAX / GNU long name / GNU sparse tar reader helpers ---- */
@@ -2028,18 +2078,16 @@ int sba_unpack_fd_to_trees(
             times[1].tv_sec = mtime_sec; times[1].tv_nsec = mtime_nsec;
 
             if (type_flag == TAR_TYPE_DIR) {
-                if (ensure_dirs_at(troot_fd, rel, use_uid, use_gid, eff_cgid) == 0) {
-                    int dfd = openat(troot_fd, rel, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-                    if (dfd >= 0) {
-                        fchown(dfd, use_uid, use_gid);
-                        fchmod(dfd, (mode_t)mode);
-                        for (uint32_t x = 0; x < pax.xattr_count; x++) {
-                            if (!restore_selinux && strcmp(pax.xattrs[x].name, "security.selinux") == 0) continue;
-                            fsetxattr(dfd, pax.xattrs[x].name, pax.xattrs[x].val, pax.xattrs[x].val_len, 0);
-                        }
-                        futimens(dfd, times);
-                        close(dfd);
+                int dfd = ensure_dirs_open_at(troot_fd, rel, use_uid, use_gid, eff_cgid, 1);
+                if (dfd >= 0) {
+                    fchown(dfd, use_uid, use_gid);
+                    fchmod(dfd, (mode_t)mode);
+                    for (uint32_t x = 0; x < pax.xattr_count; x++) {
+                        if (!restore_selinux && strcmp(pax.xattrs[x].name, "security.selinux") == 0) continue;
+                        fsetxattr(dfd, pax.xattrs[x].name, pax.xattrs[x].val, pax.xattrs[x].val_len, 0);
                     }
+                    futimens(dfd, times);
+                    close(dfd);
                 }
                 if (progress) atomic_fetch_add(&progress->entries_processed, 1);
             } else if (type_flag == TAR_TYPE_FILE || type_flag == TAR_TYPE_FILE_OLD || is_oldgnu_sparse) {
@@ -2109,17 +2157,21 @@ int sba_unpack_fd_to_trees(
                     close(troot_fd); goto cleanup;
                 }
                 if (progress) atomic_fetch_add(&progress->entries_processed, 1);
-            } else if (type_flag == TAR_TYPE_SYMLINK && link_t) {
-                char base[NAME_MAX + 1];
-                int pfd = open_parent_dir_fd(troot_fd, rel, base, sizeof(base), use_uid, use_gid, eff_cgid);
-                if (pfd >= 0) {
-                    unlinkat(pfd, base, 0);
-                    if (symlinkat(link_t, pfd, base) == 0) {
-                        fchownat(pfd, base, use_uid, use_gid, AT_SYMLINK_NOFOLLOW);
+            } else if (type_flag == TAR_TYPE_SYMLINK) {
+                if (!is_safe_symlink_target(rel, link_t, matched_target)) {
+                    if (progress) atomic_fetch_add(&progress->warnings, 1);
+                } else {
+                    char base[NAME_MAX + 1];
+                    int pfd = open_parent_dir_fd(troot_fd, rel, base, sizeof(base), use_uid, use_gid, eff_cgid);
+                    if (pfd >= 0) {
+                        unlinkat(pfd, base, 0);
+                        if (symlinkat(link_t, pfd, base) == 0) {
+                            fchownat(pfd, base, use_uid, use_gid, AT_SYMLINK_NOFOLLOW);
+                        }
+                        close(pfd);
                     }
-                    close(pfd);
+                    if (progress) atomic_fetch_add(&progress->entries_processed, 1);
                 }
-                if (progress) atomic_fetch_add(&progress->entries_processed, 1);
             } else if (stored_sz > 0) {
                 tar_skip_bytes(&er, stored_sz, io_buf);
                 tar_skip_pad(&er, stored_sz, io_buf);

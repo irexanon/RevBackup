@@ -33,7 +33,14 @@ object RevPasswordKeyring {
         var cur = err
         var depth = 0
         while (cur != null && depth < 8) {
-            if (cur is AEADBadTagException || cur.message?.contains("ERR_WRONG_PASSWORD") == true) {
+            val msg = cur.message.orEmpty()
+            if (cur is AEADBadTagException ||
+                msg.contains("ERR_WRONG_PASSWORD") ||
+                msg.equals("Wrong password", ignoreCase = true) ||
+                msg.contains("Wrong password", ignoreCase = true) ||
+                msg.contains("AEGIS-256 chunk authentication failed", ignoreCase = true) ||
+                msg.contains("AEGIS-256 authentication failed", ignoreCase = true)
+            ) {
                 return true
             }
             cur = cur.cause

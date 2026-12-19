@@ -88,7 +88,7 @@ object RevVaultCrypto {
     const val ROLE_METADATA: Byte = 5
 
     enum class KdfAlgorithm(val label: String) {
-        ARGON2ID("Argon2id (16 MiB, t=2, p=2)"),
+        ARGON2ID("Argon2id (16 MiB, t=3, p=1)"),
         PBKDF2_HMAC_SHA256_600K("PBKDF2-HMAC-SHA256 (600,000 iterations)")
     }
 
@@ -493,7 +493,7 @@ object RevVaultCrypto {
                     val parallelism = (costPacked ushr 16) and 0xFFFF
                     val iterations = costPacked and 0xFFFF
                     val chunkSize = dataIn.readInt()
-                    if (memoryKiB !in 8..(512 * 1024) || parallelism !in 1..32 || iterations !in 1..64 ||
+                    if (memoryKiB !in 8..(512 * 1024) || parallelism !in 1..32 || iterations !in 1..100 ||
                         chunkSize !in MIN_CHUNK_SIZE..(16 * 1024 * 1024)
                     ) {
                         throw IllegalArgumentException("ERR_CRYPTO: Invalid Argon2id or chunk parameters")
@@ -563,7 +563,7 @@ object RevVaultCrypto {
                             val parallelism = (costPacked ushr 16) and 0xFFFF
                             val iterations = costPacked and 0xFFFF
                             val chunkSize = dataIn.readInt()
-                            if (memoryKiB !in 8..(512 * 1024) || parallelism !in 1..32 || iterations !in 1..64 ||
+                            if (memoryKiB !in 8..(512 * 1024) || parallelism !in 1..32 || iterations !in 1..100 ||
                                 chunkSize !in MIN_CHUNK_SIZE..(16 * 1024 * 1024)
                             ) {
                                 throw IllegalArgumentException("ERR_CRYPTO: Invalid Argon2id or chunk parameters")
@@ -907,10 +907,13 @@ object RevVaultCrypto {
             } catch (_: EOFException) {
                 throw SecurityException("ERR_CRYPTO_TRUNCATED: Encrypted archive ended unexpectedly before final chunk")
             }
-            if (ctLen < 16 || ctLen > maxChunkPlaintext + 64) {
+            if (ctLen < 16 || ctLen > maxChunkPlaintext + 16) {
                 throw IllegalArgumentException("ERR_CRYPTO: Corrupt chunk length $ctLen")
             }
             val finalFlag = input.readByte().toInt() != 0
+            if (!finalFlag && ctLen != maxChunkPlaintext + 16) {
+                throw SecurityException("ERR_CRYPTO: Non-final chunk length mismatch ($ctLen != ${maxChunkPlaintext + 16})")
+            }
             val ct = ByteArray(ctLen)
             input.readFully(ct)
             val iv = buildChunkIv(noncePrefix, chunkIndex)
@@ -1090,7 +1093,7 @@ object RevVaultCrypto {
                     val parallelism = (packedParams ushr 16) and 0xFFFF
                     val iterations = packedParams and 0xFFFF
                     chunkSize = raf.readInt()
-                    if (memoryKiB !in 8..(512 * 1024) || parallelism !in 1..32 || iterations !in 1..64 ||
+                    if (memoryKiB !in 8..(512 * 1024) || parallelism !in 1..32 || iterations !in 1..100 ||
                         chunkSize !in MIN_CHUNK_SIZE..(16 * 1024 * 1024)
                     ) {
                         throw IllegalArgumentException("ERR_CRYPTO: Invalid Argon2id or chunk parameters")
@@ -1140,10 +1143,13 @@ object RevVaultCrypto {
             val fileLen = raf.length()
             while (raf.filePointer < fileLen) {
                 val ctLen = raf.readInt()
-                if (ctLen < 16 || ctLen > chunkSize + 64) {
+                if (ctLen < 16 || ctLen > chunkSize + 16) {
                     throw IllegalArgumentException("ERR_CRYPTO: Corrupt chunk length $ctLen")
                 }
                 val isFinal = raf.readByte().toInt() != 0
+                if (!isFinal && ctLen != chunkSize + 16) {
+                    throw SecurityException("ERR_CRYPTO: Non-final chunk length mismatch ($ctLen != ${chunkSize + 16})")
+                }
                 val payloadPos = raf.filePointer
                 offsets.add(payloadPos)
                 ctLens.add(ctLen)

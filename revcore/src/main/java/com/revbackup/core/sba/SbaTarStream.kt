@@ -1,9 +1,15 @@
 package com.revbackup.core.sba
 
+import com.revbackup.core.archive.RevPosixFs
+import com.revbackup.core.security.RevSecurityGuards
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.io.RandomAccessFile
 import kotlin.math.ceil
 
 /**
@@ -77,6 +83,13 @@ object SbaTarStream {
         return true
     }
 
+    data class TarWriteCounts(
+        val totalCount: Long,
+        val dirCount: Long,
+        val fileCount: Long,
+        val rawContentBytes: Long
+    )
+
     fun writeAll(out: OutputStream, entries: List<TarEntryData>) {
         val writer = TarWriter(out)
         for (entry in entries) {
@@ -89,6 +102,328 @@ object SbaTarStream {
         val baos = ByteArrayOutputStream()
         writeAll(baos, entries)
         return baos.toByteArray()
+    }
+
+    fun hasReadableDirectoryEntries(root: File, excludeCache: Boolean = false): Boolean {
+        if (!root.isDirectory || !root.canRead()) return false
+        return root.walkTopDown()
+            .onEnter { dir ->
+                if (dir == root) return@onEnter true
+                val name = dir.name
+                !(excludeCache && (name == "cache" || name == "code_cache"))
+            }
+            .any { f ->
+                if (f == root) return@any false
+                val rel = runCatching { f.relativeTo(root).invariantSeparatorsPath }.getOrNull() ?: return@any false
+                isSafeRelativePath(rel) && (f.isDirectory || (f.isFile && f.canRead()))
+            }
+    }
+
+    fun writeDirectoryToStream(
+        out: OutputStream,
+        root: File,
+        excludeCache: Boolean = false
+    ): TarWriteCounts {
+        val writer = TarWriter(out)
+        val ioBuf = ByteArray(256 * 1024)
+        var dirs = 0L
+        var files = 0L
+        var rawBytes = 0L
+        if (root.isDirectory && root.canRead()) {
+            root.walkTopDown()
+                .onEnter { dir ->
+                    if (dir == root) return@onEnter true
+                    val name = dir.name
+                    !(excludeCache && (name == "cache" || name == "code_cache"))
+                }
+                .forEach { f ->
+                    if (f == root) return@forEach
+                    val rel = runCatching { f.relativeTo(root).invariantSeparatorsPath }.getOrNull() ?: return@forEach
+                    if (!isSafeRelativePath(rel)) return@forEach
+                    if (RevPosixFs.isSymlink(f)) {
+                        val target = runCatching { android.system.Os.readlink(f.absolutePath) }.getOrNull().orEmpty()
+                        if (target.isNotEmpty()) {
+                            writer.writeEntry(
+                                TarEntryMeta(
+                                    path = rel,
+                                    type = EntryType.SYMLINK,
+                                    mode = 0b111_111_111,
+                                    mtimeSec = (f.lastModified() / 1000L).coerceAtLeast(0L),
+                                    linkTarget = target
+                                ),
+                                ByteArray(0)
+                            )
+                        }
+                    } else if (f.isDirectory) {
+                        writer.writeEntry(
+                            TarEntryMeta(
+                                path = rel,
+                                type = EntryType.DIR,
+                                mode = 0b111_101_101,
+                                mtimeSec = (f.lastModified() / 1000L).coerceAtLeast(0L)
+                            ),
+                            ByteArray(0)
+                        )
+                        dirs++
+                    } else if (f.isFile && f.canRead()) {
+                        val written = writer.writeFileEntry(
+                            meta = TarEntryMeta(
+                                path = rel,
+                                type = EntryType.FILE,
+                                mode = 0b110_100_100,
+                                mtimeSec = (f.lastModified() / 1000L).coerceAtLeast(0L),
+                                realSize = f.length()
+                            ),
+                            sourceFile = f,
+                            ioBuf = ioBuf
+                        )
+                        files++
+                        rawBytes += written
+                    }
+                }
+        }
+        writer.finish()
+        return TarWriteCounts(
+            totalCount = dirs + files,
+            dirCount = dirs,
+            fileCount = files,
+            rawContentBytes = rawBytes
+        )
+    }
+
+    fun writeNamedFilesToStream(
+        out: OutputStream,
+        namedFiles: List<Pair<String, File>>
+    ): TarWriteCounts {
+        val writer = TarWriter(out)
+        val ioBuf = ByteArray(256 * 1024)
+        var files = 0L
+        var rawBytes = 0L
+        for ((relPath, f) in namedFiles) {
+            if (!isSafeRelativePath(relPath) || !f.isFile || !f.canRead()) continue
+            val written = writer.writeFileEntry(
+                meta = TarEntryMeta(
+                    path = relPath,
+                    type = EntryType.FILE,
+                    mode = 0b110_100_100,
+                    mtimeSec = (f.lastModified() / 1000L).coerceAtLeast(0L),
+                    realSize = f.length()
+                ),
+                sourceFile = f,
+                ioBuf = ioBuf
+            )
+            files++
+            rawBytes += written
+        }
+        writer.finish()
+        return TarWriteCounts(
+            totalCount = files,
+            dirCount = 0L,
+            fileCount = files,
+            rawContentBytes = rawBytes
+        )
+    }
+
+    fun extractStreamToDirectory(
+        input: InputStream,
+        targetDir: File
+    ): Long {
+        targetDir.mkdirs()
+        val hdr = ByteArray(BLOCK_SIZE)
+        val ioBuf = ByteArray(256 * 1024)
+        var paxAttrs = linkedMapOf<String, ByteArray>()
+        var gnuLongName: String? = null
+        var gnuLongLink: String? = null
+        var extractedEntries = 0L
+
+        while (true) {
+            val got = readFullyOrEof(input, hdr)
+            if (got == 0) break
+            if (got != BLOCK_SIZE) throw EOFException("Truncated tar header block")
+            if (isZeroBlock(hdr)) break
+
+            verifyChecksum(hdr)
+            val typeFlag = hdr[156]
+            val rawSize = parseOctal(hdr, 124, 12)
+
+            if (typeFlag == TYPE_PAX) {
+                val paxData = readBytesExact(input, rawSize)
+                skipPadding(input, rawSize)
+                parsePaxRecords(paxData, paxAttrs)
+                continue
+            }
+            if (typeFlag == TYPE_GNU_LONGNAME) {
+                val nameBytes = readBytesExact(input, rawSize)
+                skipPadding(input, rawSize)
+                gnuLongName = trimNull(nameBytes)
+                continue
+            }
+            if (typeFlag == TYPE_GNU_LONGLINK) {
+                val linkBytes = readBytesExact(input, rawSize)
+                skipPadding(input, rawSize)
+                gnuLongLink = trimNull(linkBytes)
+                continue
+            }
+
+            val rawPrefix = readAsciiZ(hdr, 345, 155)
+            val rawName = readAsciiZ(hdr, 0, 100)
+            val baseName = if (rawPrefix.isNotEmpty() && readAsciiZ(hdr, 257, 6).startsWith("ustar")) {
+                "$rawPrefix/$rawName"
+            } else {
+                rawName
+            }
+            val rawLink = readAsciiZ(hdr, 157, 100)
+            val headerMtimeSec = parseOctal(hdr, 136, 12)
+            var mtimeSec = headerMtimeSec
+            paxAttrs["mtime"]?.let { mb ->
+                val ms = String(mb, Charsets.UTF_8).trim()
+                val dot = ms.indexOf('.')
+                mtimeSec = (if (dot >= 0) ms.substring(0, dot) else ms).toLongOrNull() ?: headerMtimeSec
+            }
+
+            val paxSparseName = paxAttrs["GNU.sparse.name"]?.let { String(it, Charsets.UTF_8) }
+            val paxPath = paxAttrs["path"]?.let { String(it, Charsets.UTF_8) }
+            val resolvedPath = (paxSparseName ?: paxPath ?: gnuLongName ?: baseName).removeSuffix("/")
+            val resolvedLink = paxAttrs["linkpath"]?.let { String(it, Charsets.UTF_8) } ?: gnuLongLink ?: rawLink
+
+            val storedSize = paxAttrs["size"]?.let { String(it, Charsets.UTF_8).toLongOrNull() } ?: rawSize
+            val sparseMajor = paxAttrs["GNU.sparse.major"]?.let { String(it, Charsets.UTF_8).trim() }
+            val sparseMinor = paxAttrs["GNU.sparse.minor"]?.let { String(it, Charsets.UTF_8).trim() }
+            val paxSparseRealSize = paxAttrs["GNU.sparse.realsize"]?.let { String(it, Charsets.UTF_8).trim().toLongOrNull() }
+                ?: paxAttrs["GNU.sparse.size"]?.let { String(it, Charsets.UTF_8).trim().toLongOrNull() }
+            val sparseMap01 = paxAttrs["GNU.sparse.map"]?.let { String(it, Charsets.UTF_8).trim() }.orEmpty()
+
+            paxAttrs = linkedMapOf()
+            gnuLongName = null
+            gnuLongLink = null
+
+            if (resolvedPath.isEmpty() || resolvedPath == ".") {
+                skipExactBytes(input, storedSize, ioBuf)
+                skipPadding(input, storedSize)
+                continue
+            }
+            if (!isSafeRelativePath(resolvedPath)) {
+                throw SecurityException("ERR_UNSAFE_ARCHIVE: Unsafe path in tar stream: '$resolvedPath'")
+            }
+
+            val destFile = RevSecurityGuards.requirePathUnderTarget(targetDir, resolvedPath)
+            when (typeFlag) {
+                TYPE_DIR -> {
+                    destFile.mkdirs()
+                    if (mtimeSec > 0L) runCatching { destFile.setLastModified(mtimeSec * 1000L) }
+                    extractedEntries++
+                }
+                TYPE_SYMLINK -> {
+                    if (RevSecurityGuards.isSafeSymlinkTarget(targetDir, destFile, resolvedLink)) {
+                        destFile.parentFile?.mkdirs()
+                        RevPosixFs.createSymlink(resolvedLink, destFile)
+                        extractedEntries++
+                    }
+                }
+                TYPE_GNU_SPARSE, TYPE_FILE, TYPE_FILE_OLD -> {
+                    destFile.parentFile?.mkdirs()
+                    val tmpFile = SbaLayoutManager.tempSiblingFile(destFile)
+                    var ok = false
+                    try {
+                        val sparseExtents = mutableListOf<SparseExtent>()
+                        var realSize = storedSize
+                        var payloadRemaining = storedSize
+                        var isSparseFile = false
+                        if (typeFlag == TYPE_GNU_SPARSE) {
+                            isSparseFile = true
+                            readOldGnuSparseList(hdr, 386, 4, sparseExtents)
+                            var isExt = hdr[482].toInt() != 0
+                            val extBlock = ByteArray(BLOCK_SIZE)
+                            while (isExt) {
+                                if (readFullyOrEof(input, extBlock) != BLOCK_SIZE) throw EOFException("Truncated GNU sparse extension block")
+                                readOldGnuSparseList(extBlock, 0, 21, sparseExtents)
+                                isExt = extBlock[504].toInt() != 0
+                            }
+                            realSize = parseOctal(hdr, 483, 12)
+                        } else if (sparseMajor == "1" && sparseMinor == "0") {
+                            isSparseFile = true
+                            realSize = paxSparseRealSize ?: storedSize
+                            val mapHeader = readSparse10Map(input, sparseExtents)
+                            payloadRemaining = (storedSize - mapHeader.bytesConsumed).coerceAtLeast(0L)
+                        } else if (sparseMajor == "0" && sparseMinor == "1") {
+                            isSparseFile = true
+                            realSize = paxSparseRealSize ?: storedSize
+                            if (sparseMap01.isNotEmpty()) {
+                                val nums = sparseMap01.split(',').mapNotNull { it.trim().toLongOrNull() }
+                                var i = 0
+                                while (i + 1 < nums.size) {
+                                    sparseExtents.add(SparseExtent(nums[i], nums[i + 1]))
+                                    i += 2
+                                }
+                            }
+                        }
+
+                        if (isSparseFile) {
+                            RandomAccessFile(tmpFile, "rw").use { raf ->
+                                raf.setLength(realSize.coerceAtLeast(0L))
+                                var consumed = 0L
+                                for (ext in sparseExtents) {
+                                    raf.seek(ext.offset)
+                                    var rem = ext.length
+                                    while (rem > 0L) {
+                                        val take = minOf(ioBuf.size.toLong(), rem).toInt()
+                                        val n = input.read(ioBuf, 0, take)
+                                        if (n < 0) throw EOFException("Truncated sparse tar payload")
+                                        raf.write(ioBuf, 0, n)
+                                        rem -= n
+                                        consumed += n
+                                    }
+                                }
+                                if (payloadRemaining > consumed) {
+                                    skipExactBytes(input, payloadRemaining - consumed, ioBuf)
+                                }
+                                runCatching { raf.fd.sync() }
+                            }
+                        } else {
+                            FileOutputStream(tmpFile).use { fos ->
+                                var rem = payloadRemaining
+                                while (rem > 0L) {
+                                    val take = minOf(ioBuf.size.toLong(), rem).toInt()
+                                    val n = input.read(ioBuf, 0, take)
+                                    if (n < 0) throw EOFException("Truncated tar entry payload")
+                                    fos.write(ioBuf, 0, n)
+                                    rem -= n
+                                }
+                                fos.flush()
+                                runCatching { fos.fd.sync() }
+                            }
+                        }
+                        skipPadding(input, storedSize)
+                        if (mtimeSec > 0L) runCatching { tmpFile.setLastModified(mtimeSec * 1000L) }
+                        if (!tmpFile.renameTo(destFile)) {
+                            tmpFile.copyTo(destFile, overwrite = true)
+                            tmpFile.delete()
+                        }
+                        ok = true
+                        extractedEntries++
+                    } finally {
+                        if (!ok) tmpFile.delete()
+                    }
+                }
+                else -> {
+                    if (storedSize > 0L) {
+                        skipExactBytes(input, storedSize, ioBuf)
+                        skipPadding(input, storedSize)
+                    }
+                }
+            }
+        }
+        return extractedEntries
+    }
+
+    private fun skipExactBytes(input: InputStream, count: Long, buf: ByteArray) {
+        var rem = count
+        while (rem > 0L) {
+            val take = minOf(buf.size.toLong(), rem).toInt()
+            val n = input.read(buf, 0, take)
+            if (n < 0) throw EOFException("Truncated tar skip payload")
+            rem -= n
+        }
     }
 
     fun readAll(input: InputStream): List<TarEntryData> {
@@ -344,6 +679,78 @@ object SbaTarStream {
                 if (payload.isNotEmpty()) out.write(payload)
                 writePadding(out, storedPayloadSize)
             }
+        }
+
+        fun writeFileEntry(meta: TarEntryMeta, sourceFile: File, ioBuf: ByteArray = ByteArray(256 * 1024)): Long {
+            require(meta.type == EntryType.FILE) { "writeFileEntry requires EntryType.FILE" }
+            require(isSafeRelativePath(meta.path)) { "Unsafe tar path: ${meta.path}" }
+            val snapshotLen = sourceFile.length().coerceAtLeast(0L)
+            val normPath = meta.path
+            val pathBytes = normPath.toByteArray(Charsets.UTF_8)
+            val pax = ByteArrayOutputStream()
+            val needsPathPax = pathBytes.size > 100 || pathBytes.any { (it.toInt() and 0xFF) >= 0x80 }
+            if (needsPathPax) appendPaxRecord(pax, "path", pathBytes)
+            if (meta.uid > 0x1FFFFFL) appendPaxRecord(pax, "uid", meta.uid.toString().toByteArray(Charsets.UTF_8))
+            if (meta.gid > 0x1FFFFFL) appendPaxRecord(pax, "gid", meta.gid.toString().toByteArray(Charsets.UTF_8))
+            if (snapshotLen > 0x1FFFFFFFFL) {
+                appendPaxRecord(pax, "size", snapshotLen.toString().toByteArray(Charsets.UTF_8))
+            }
+            if (meta.mtimeNsec != 0) {
+                val frac = meta.mtimeNsec.coerceIn(0, 999_999_999).toString().padStart(9, '0')
+                appendPaxRecord(pax, "mtime", "${meta.mtimeSec}.$frac".toByteArray(Charsets.UTF_8))
+            }
+            meta.xattrs.forEach { (k, v) ->
+                appendPaxRecord(pax, "SCHILY.xattr.$k", v)
+            }
+            val paxBytes = pax.toByteArray()
+            if (paxBytes.isNotEmpty()) {
+                val baseName = normPath.substringAfterLast('/').ifEmpty { "entry" }
+                val paxHdr = buildUstarHeader(
+                    name = "PaxHeaders.0/${baseName.take(80)}",
+                    mode = 0b110_100_100,
+                    uid = meta.uid,
+                    gid = meta.gid,
+                    size = paxBytes.size.toLong(),
+                    mtimeSec = meta.mtimeSec,
+                    typeFlag = TYPE_PAX,
+                    linkName = ""
+                )
+                out.write(paxHdr)
+                out.write(paxBytes)
+                writePadding(out, paxBytes.size.toLong())
+            }
+            val ustarHdr = buildUstarHeader(
+                name = normPath,
+                mode = meta.mode,
+                uid = meta.uid,
+                gid = meta.gid,
+                size = snapshotLen,
+                mtimeSec = meta.mtimeSec,
+                typeFlag = TYPE_FILE,
+                linkName = ""
+            )
+            out.write(ustarHdr)
+            var written = 0L
+            FileInputStream(sourceFile).use { fis ->
+                while (written < snapshotLen) {
+                    val want = minOf(ioBuf.size.toLong(), snapshotLen - written).toInt()
+                    val n = fis.read(ioBuf, 0, want)
+                    if (n <= 0) break
+                    out.write(ioBuf, 0, n)
+                    written += n
+                }
+            }
+            if (written < snapshotLen) {
+                var padZeros = snapshotLen - written
+                val zeroChunk = ByteArray(minOf(ioBuf.size.toLong(), padZeros).toInt())
+                while (padZeros > 0L) {
+                    val take = minOf(zeroChunk.size.toLong(), padZeros).toInt()
+                    out.write(zeroChunk, 0, take)
+                    padZeros -= take
+                }
+            }
+            writePadding(out, snapshotLen)
+            return snapshotLen
         }
 
         fun finish() {

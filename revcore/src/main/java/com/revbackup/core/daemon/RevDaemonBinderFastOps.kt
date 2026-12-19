@@ -341,6 +341,7 @@ internal object RevDaemonBinderFastOps {
                         }
                     }
                     out.flush()
+                    runCatching { pfd.fileDescriptor.sync() }
                 }
                 true
             }.getOrDefault(false)

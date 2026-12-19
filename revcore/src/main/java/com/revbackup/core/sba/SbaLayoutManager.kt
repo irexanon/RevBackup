@@ -261,14 +261,25 @@ object SbaLayoutManager {
 
     fun writeMetadataAtomic(backupDir: File, metadata: LocalMetadata): File {
         val bytes = metadata.toJsonBytes()
+        backupDir.mkdirs()
         val dest = File(backupDir, METADATA_FILE_NAME)
         val tmp = tempSiblingFile(dest)
-        tmp.writeBytes(bytes)
-        if (!tmp.renameTo(dest)) {
-            tmp.copyTo(dest, overwrite = true)
-            tmp.delete()
+        var ok = false
+        try {
+            java.io.FileOutputStream(tmp).use { fos ->
+                fos.write(bytes)
+                fos.flush()
+                runCatching { fos.fd.sync() }
+            }
+            if (!tmp.renameTo(dest)) {
+                tmp.copyTo(dest, overwrite = true)
+                tmp.delete()
+            }
+            ok = true
+            return dest
+        } finally {
+            if (!ok) tmp.delete()
         }
-        return dest
     }
 
     fun readMetadata(backupDir: File): LocalMetadata {
