@@ -5,6 +5,8 @@ import android.os.Build
 import android.os.Environment
 import com.revbackup.core.api.RevFormatters
 import com.revbackup.core.archive.RevArchiveEngine
+import com.revbackup.core.archive.RevFolderIncrementalEngine
+import com.revbackup.core.archive.RevPosixFs
 import com.revbackup.core.crypto.RevPasswordKeyring
 import com.revbackup.core.crypto.RevRecoveryKit
 import com.revbackup.core.crypto.RevVaultCrypto
@@ -12,6 +14,7 @@ import com.revbackup.core.model.*
 import com.revbackup.core.privilege.RootShell
 import com.revbackup.core.privilege.SecurityValidators
 import com.revbackup.core.store.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -22,6 +25,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.Locale
+import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -126,19 +130,99 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
 
     suspend fun prunePathBackups(sourcePath: String, keep: Int): Int = withContext(Dispatchers.IO) {
         if (keep <= 0) return@withContext 0
+        val folderId = if (sourcePath.startsWith("content://")) {
+            runCatching {
+                UnifiedManifestCodec.computeFolderId(
+                    "saf:${android.provider.DocumentsContract.getTreeDocumentId(android.net.Uri.parse(sourcePath))}"
+                )
+            }.getOrElse { UnifiedManifestCodec.computeFolderId(sourcePath) }
+        } else {
+            UnifiedManifestCodec.computeFolderId(sourcePath)
+        }
         val allForPath = unified.listFolderUnifiedBackups().filter {
-            it.folderMeta?.sourcePath == sourcePath &&
+            (it.scopeId == folderId ||
+                it.folderMeta?.sourcePath == sourcePath ||
+                it.folderMeta?.safTreeUri == sourcePath) &&
                 !File(it.ref, UnifiedBackupStore.PENDING_MARKER_FILE).exists()
         }.sortedByDescending { it.createdAtMs }
-        val fullBackups = allForPath.filter { it.runStatus == RunStatus.SUCCESS }
-        if (fullBackups.size <= keep) return@withContext 0
-        val newestFullRef = fullBackups.firstOrNull()?.ref
-        val keepRefs = fullBackups.take(keep).map { it.ref }.toSet()
-        var removed = 0
-        allForPath.forEach { rec ->
-            if (!rec.locked && !rec.pinned && rec.ref != newestFullRef && rec.ref !in keepRefs) {
-                if (unified.deleteBackup(rec.ref)) removed++
+        if (allForPath.isEmpty()) return@withContext 0
+
+        val protectedByFlag = allForPath.filter { it.locked || it.pinned }
+        val candidates = allForPath.filter { !it.locked && !it.pinned }
+        val unitKeyFor: (UnifiedManifest) -> String = { mf ->
+            val fm = mf.folderMeta
+            if (fm != null && fm.engine == "revcore-incremental") {
+                val baseId = fm.baseBackupId.ifBlank {
+                    fm.baseRef.takeIf { it.isNotBlank() }?.let { File(it).name } ?: mf.backupId
+                }
+                "chain:$baseId"
+            } else {
+                "single:${mf.ref}"
             }
+        }
+        val units = candidates
+            .groupBy(unitKeyFor)
+            .map { (k, members) ->
+                Triple(k, members, members.maxOf { it.createdAtMs })
+            }
+            .sortedByDescending { it.third }
+        val successUnits = units.filter { (_, members, _) -> members.any { it.runStatus == RunStatus.SUCCESS } }
+        val keptUnitKeys = if (successUnits.isNotEmpty()) {
+            val topSuccess = successUnits.take(keep)
+            val oldestMs = topSuccess.last().third
+            buildSet {
+                topSuccess.forEach { add(it.first) }
+                units.filter { it.third > oldestMs }.forEach { add(it.first) }
+            }
+        } else {
+            units.take(keep).map { it.first }.toSet()
+        }
+
+        val keptRefs = mutableSetOf<String>()
+        protectedByFlag.forEach { keptRefs.add(it.ref) }
+        units.filter { it.first in keptUnitKeys }.forEach { (_, members, _) ->
+            members.forEach { keptRefs.add(it.ref) }
+        }
+
+        // Transitive ancestor closure: never delete a BASE or parent delta referenced by any surviving/protected backup
+        val byBackupId = HashMap<String, UnifiedManifest>()
+        val byRef = HashMap<String, UnifiedManifest>()
+        for (mf in allForPath) {
+            byRef[mf.ref] = mf
+            if (mf.backupId.isNotBlank()) byBackupId[mf.backupId] = mf
+            val dirName = File(mf.ref).name
+            if (dirName.isNotBlank()) byBackupId.putIfAbsent(dirName, mf)
+        }
+        val queue = ArrayDeque<UnifiedManifest>()
+        allForPath.filter { it.ref in keptRefs }.forEach { queue.addLast(it) }
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            val fm = cur.folderMeta ?: continue
+            val ancestorKeys = listOfNotNull(
+                fm.parentBackupId.takeIf { it.isNotBlank() },
+                fm.baseBackupId.takeIf { it.isNotBlank() },
+                fm.parentRef.takeIf { it.isNotBlank() },
+                fm.baseRef.takeIf { it.isNotBlank() },
+                fm.parentRef.takeIf { it.isNotBlank() }?.let { File(it).name },
+                fm.baseRef.takeIf { it.isNotBlank() }?.let { File(it).name }
+            )
+            for (ancKey in ancestorKeys) {
+                val anc = byRef[ancKey] ?: byBackupId[ancKey]
+                if (anc != null && keptRefs.add(anc.ref)) {
+                    queue.addLast(anc)
+                }
+            }
+        }
+
+        val toDelete = candidates
+            .filter { it.ref !in keptRefs }
+            .sortedWith(
+                compareByDescending<UnifiedManifest> { it.folderMeta?.backupType == FolderBackupType.INCREMENTAL }
+                    .thenByDescending { it.createdAtMs }
+            )
+        var removed = 0
+        toDelete.forEach { rec ->
+            if (unified.deleteBackup(rec.ref)) removed++
         }
         if (removed > 0) {
             appendAudit("prune-path", sourcePath, "ok", "Pruned $removed old folder backup(s), kept $keep", "ERR_NONE")
@@ -164,95 +248,99 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
             val folderId = UnifiedManifestCodec.computeFolderId(sourcePath)
             val displayName = src.name.ifBlank { sourcePath }
             val outDir = unified.allocateBackupDir(BackupKind.FOLDER, folderId)
-            val zipFile = File(outDir, "path.zip")
-            onProgress(15, "scanning", displayName)
-
-            val cacheNames = setOf("cache", "code_cache", ".thumbnails", "thumbnails", "tmp", "temp")
-            var base = src
-            var files = if (src.isFile) {
-                listOf(src)
-            } else {
-                src.walkTopDown()
-                    .onEnter { dir ->
-                        if (dir == src) return@onEnter true
-                        val n = dir.name
-                        if (!includeHidden && n.startsWith(".")) return@onEnter false
-                        if (skipCache && n.lowercase(Locale.US) in cacheNames) return@onEnter false
-                        true
-                    }
-                    .filter { f ->
-                        f.isFile && f.canRead() &&
-                            (includeHidden || !f.name.startsWith(".")) &&
-                            (!skipCache || !f.name.endsWith(".tmp", ignoreCase = true))
-                    }
-                    .toList()
-            }
-
-            if (files.isEmpty() && !src.isFile) {
-                val mirror = File(context.cacheDir, "rootmirror_${System.currentTimeMillis()}").apply { mkdirs() }
-                val r = RootShell.execRootArgs(
-                    "cp -a -- \"\$1/.\" \"\$2/\" && chmod -R a+rX -- \"\$2\"",
-                    listOf(src.absolutePath, mirror.absolutePath),
-                    timeoutSec = 600
-                )
-                if (r.exitCode == 0) {
-                    base = mirror
-                    files = mirror.walkTopDown()
-                        .onEnter { dir ->
-                            if (dir == mirror) return@onEnter true
-                            val n = dir.name
-                            if (!includeHidden && n.startsWith(".")) return@onEnter false
-                            if (skipCache && n.lowercase(Locale.US) in cacheNames) return@onEnter false
-                            true
-                        }
-                        .filter { f -> f.isFile && f.canRead() && (includeHidden || !f.name.startsWith(".")) }
-                        .toList()
-                }
-            }
-
-            val startMs = System.currentTimeMillis()
-            val noComp = CompressionCodec.fromApiKey(compression) == CompressionCodec.NONE
+            var completed = false
             try {
-                ZipOutputStream(BufferedOutputStream(FileOutputStream(zipFile))).use { zos ->
-                    zos.setLevel(if (noComp) java.util.zip.Deflater.NO_COMPRESSION else java.util.zip.Deflater.BEST_SPEED)
-                    if (files.isEmpty()) {
-                        // Match Swift Backup: empty folders back up cleanly as a valid Base backup.
-                        val dirEntry = ZipEntry("${src.name.trimEnd('/')}/").apply {
-                            if (preserveTimestamps && src.lastModified() > 0L) time = src.lastModified()
-                        }
-                        zos.putNextEntry(dirEntry)
-                        zos.closeEntry()
-                        onProgress(75, "archiving", src.name)
-                    } else {
-                        files.forEachIndexed { idx, file ->
-                            val rel = if (src.isFile) file.name else file.relativeTo(base).path
-                            val entry = ZipEntry(rel).apply {
-                                if (preserveTimestamps) time = file.lastModified()
+                val zipFile = File(outDir, "path.zip")
+                val tmpZipFile = File(outDir, ".path.zip.${UUID.randomUUID().toString().take(8)}.tmp")
+                onProgress(15, "scanning", displayName)
+
+                val cacheNames = setOf("cache", "code_cache", ".thumbnails", "thumbnails", "tmp", "temp")
+                val emptySubDirs = mutableListOf<Pair<String, Long>>()
+                val files = mutableListOf<File>()
+                if (src.isFile) {
+                    files.add(src)
+                } else {
+                    fun scanDir(dir: File, relBase: String): Boolean {
+                        val children = dir.listFiles()?.sortedBy { it.name }
+                            ?: throw java.io.IOException("ERR_PERMISSION: Cannot list directory: ${dir.absolutePath}")
+                        var hasAnyEntry = false
+                        for (child in children) {
+                            val n = child.name
+                            if (!includeHidden && n.startsWith(".")) continue
+                            if (child.isDirectory) {
+                                if (skipCache && n.lowercase(Locale.US) in cacheNames) continue
+                                val childRel = if (relBase.isEmpty()) n else "$relBase/$n"
+                                val childHadEntries = scanDir(child, childRel)
+                                if (!childHadEntries) {
+                                    emptySubDirs.add(childRel to child.lastModified())
+                                }
+                                hasAnyEntry = true
+                            } else if (child.isFile && child.canRead()) {
+                                if (skipCache && n.endsWith(".tmp", ignoreCase = true)) continue
+                                files.add(child)
+                                hasAnyEntry = true
                             }
-                            zos.putNextEntry(entry)
-                            BufferedInputStream(FileInputStream(file)).use { it.copyTo(zos, 64 * 1024) }
-                            zos.closeEntry()
-                            onProgress(20 + ((idx + 1) * 55 / files.size.coerceAtLeast(1)), "archiving", rel)
                         }
+                        return hasAnyEntry
+                    }
+                    scanDir(src, "")
+                }
+
+                val startMs = System.currentTimeMillis()
+                val noComp = CompressionCodec.fromApiKey(compression) == CompressionCodec.NONE
+                FileOutputStream(tmpZipFile).use { fos ->
+                    ZipOutputStream(BufferedOutputStream(fos)).use { zos ->
+                        zos.setLevel(if (noComp) java.util.zip.Deflater.NO_COMPRESSION else java.util.zip.Deflater.BEST_SPEED)
+                        // Empty root folder writes an authentic 0-entry ZIP (never a synthetic "<folderName>/" entry
+                        // that would create a bogus nested subfolder on restore); nested empty subdirectories ARE preserved.
+                        for ((relDir, mtime) in emptySubDirs) {
+                            val dirEntry = ZipEntry("${relDir.trimEnd('/')}/").apply {
+                                if (preserveTimestamps && mtime > 0L) time = mtime
+                            }
+                            zos.putNextEntry(dirEntry)
+                            zos.closeEntry()
+                        }
+                        if (files.isEmpty()) {
+                            onProgress(75, "archiving", src.name)
+                        } else {
+                            files.forEachIndexed { idx, file ->
+                                val rel = if (src.isFile) file.name else file.relativeTo(src).path.replace('\\', '/')
+                                val entry = ZipEntry(rel).apply {
+                                    if (preserveTimestamps) time = file.lastModified()
+                                }
+                                zos.putNextEntry(entry)
+                                BufferedInputStream(FileInputStream(file)).use { it.copyTo(zos, 64 * 1024) }
+                                zos.closeEntry()
+                                onProgress(20 + ((idx + 1) * 55 / files.size.coerceAtLeast(1)), "archiving", rel)
+                            }
+                        }
+                        zos.finish()
+                        zos.flush()
+                        fos.flush()
+                        runCatching { fos.fd.sync() }
                     }
                 }
-            } finally {
-                if (base != src) runCatching { base.deleteRecursively() }
-            }
+                RevPosixFs.atomicReplaceFile(tmpZipFile, zipFile, fsyncFile = false)
 
-            val encrypted = passphrase.isNotBlank()
-            val finalFile = if (encrypted) {
-                onProgress(80, "encrypting", "aes-256-gcm")
-                val enc = File(outDir, "path.zip.rvb2")
-                encryptFileAesGcm(zipFile, enc, passphrase)
-                zipFile.delete()
-                RevRecoveryKit.writeRecoveryKit(outDir, src.name, "zip", encrypted = true)
-                enc
-            } else {
-                zipFile
-            }
+                val encrypted = passphrase.isNotBlank()
+                val finalFile = if (encrypted) {
+                    onProgress(80, "encrypting", "aes-256-gcm")
+                    val enc = File(outDir, "path.zip.rvb2")
+                    val tmpEnc = File(outDir, ".path.zip.rvb2.${UUID.randomUUID().toString().take(8)}.tmp")
+                    try {
+                        encryptFileAesGcm(zipFile, tmpEnc, passphrase)
+                        RevPosixFs.atomicReplaceFile(tmpEnc, enc, fsyncFile = true)
+                    } finally {
+                        if (tmpEnc.exists()) runCatching { tmpEnc.delete() }
+                    }
+                    zipFile.delete()
+                    RevRecoveryKit.writeRecoveryKit(outDir, src.name, "zip", encrypted = true)
+                    enc
+                } else {
+                    zipFile
+                }
 
-            val sha = sha256OfFile(finalFile)
+                val sha = sha256OfFile(finalFile)
             val nowMs = System.currentTimeMillis()
             val created = UnifiedManifestCodec.formatMsToIso(nowMs)
             val committed = unified.commitBackup(
@@ -296,10 +384,16 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
                 ),
                 passphrase = if (encrypted) passphrase else ""
             )
-            onProgress(100, "verified", src.name)
-            appendAudit("path-backup", sourcePath, "ok", "Archived ${files.size} file(s) (${RevFormatters.formatBytes(finalFile.length())})", "ERR_NONE")
-            committed.toPathBackupRecord()
-        }
+                onProgress(100, "verified", src.name)
+                appendAudit("path-backup", sourcePath, "ok", "Archived ${files.size} file(s) (${RevFormatters.formatBytes(finalFile.length())})", "ERR_NONE")
+                completed = true
+                committed.toPathBackupRecord()
+            } finally {
+                if (!completed && outDir.exists()) {
+                    runCatching { outDir.deleteRecursively() }
+                }
+            }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     suspend fun listPathBackups(): List<PathBackupRecord> =
@@ -314,9 +408,30 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val dir = File(ref)
-            val candidatePasses = store.resolveCandidatePasswords("", passphrase)
-            val initialMf = unified.inspectBackup(ref, passphrase)
+            val initialMf = unified.inspectBackupWithStoredKeys(dir, BackupKind.FOLDER, passphrase)
+                ?: unified.inspectBackup(ref, passphrase)
                 ?: error("ERR_BAD_REF: Path manifest missing")
+            val candidatePasses = store.resolveCandidatePasswords(initialMf.scopeId.ifBlank { "folder" }, passphrase)
+            val targetPath = customTargetPath.ifBlank { initialMf.folderMeta?.sourcePath.orEmpty() }
+            if (targetPath.isBlank()) error("ERR_BAD_REF: Source path missing in manifest")
+
+            // Delegate incremental folder backups (including deletion-only deltas with no archiveFile) to chain restore
+            if (initialMf.folderMeta?.engine == "revcore-incremental" || File(dir, "file_index.json").exists()) {
+                val primaryPass = passphrase.ifBlank { candidatePasses.firstOrNull().orEmpty() }
+                val count = RevFolderIncrementalEngine.restoreIncrementalChain(
+                    ref = ref,
+                    targetDir = File(targetPath),
+                    passphrase = if (initialMf.encrypted) primaryPass else "",
+                    strategy = strategy,
+                    candidatePassphrases = candidatePasses
+                ) { pct, item ->
+                    onProgress(pct, "restoring", item)
+                }
+                onProgress(100, "restored", targetPath)
+                appendAudit("path-restore", targetPath, "ok", "Restored incremental chain ($count entries)", "ERR_NONE")
+                return@runCatching "Restored $count file(s) to $targetPath"
+            }
+
             val preliminaryPart = initialMf.parts.firstOrNull { it.archiveFile.isNotBlank() }
             val preliminaryArchive = File(dir, preliminaryPart?.archiveFile ?: "path.zip")
             val isEncrypted = initialMf.encrypted || RevVaultCrypto.isEncryptedContainer(preliminaryArchive)
@@ -337,8 +452,6 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
             val mf = if (effectivePass.isNotBlank() && effectivePass != passphrase) {
                 unified.inspectBackup(ref, effectivePass) ?: initialMf
             } else initialMf
-            val targetPath = customTargetPath.ifBlank { mf.folderMeta?.sourcePath.orEmpty() }
-            if (targetPath.isBlank()) error("ERR_BAD_REF: Source path missing in manifest")
             val part = mf.parts.firstOrNull { it.archiveFile.isNotBlank() }
             val archiveName = part?.archiveFile ?: "path.zip"
             val archiveFile = File(dir, archiveName)
@@ -352,7 +465,8 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
 
             if (archiveName.endsWith(".tar.zst") || archiveName.endsWith(".tar.zst.rvb2") ||
                 archiveName.endsWith(".tar.lz4") || archiveName.endsWith(".tar.lz4.rvb2") ||
-                archiveName.endsWith(".tar.gz") || archiveName.endsWith(".tar.gz.rvb2")
+                archiveName.endsWith(".tar.gz") || archiveName.endsWith(".tar.gz.rvb2") ||
+                archiveName.endsWith(".tar") || archiveName.endsWith(".tar.rvb2")
             ) {
                 val resolvedTarPass = if (isEncrypted) {
                     RevPasswordKeyring.resolveWorkingPassphrase(archiveFile, candidatePasses)?.first
@@ -384,7 +498,7 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
                     if (e.message?.startsWith("ERR_EMPTY_ARCHIVE") == true) {
                         onProgress(100, "restored", targetPath)
                         appendAudit("path-restore", targetPath, "ok", "Backup was empty, nothing to restore", "ERR_NONE")
-                        return@runCatching "Nothing to restore: this folder backup is empty"
+                        return@runCatching "Restored 0 file(s) to $targetPath"
                     }
                     throw e
                 }
@@ -409,37 +523,98 @@ class RevVaultBrowserEngine(private val store: RevVaultStore) {
 
             try {
                 val targetDir = File(targetPath).apply { mkdirs() }
-                if (strategy == FolderRestoreStrategy.CLEAN_SYNC) {
-                    targetDir.listFiles()?.forEach { it.deleteRecursively() }
-                }
+                val cleanSync = strategy == FolderRestoreStrategy.CLEAN_SYNC
                 val skipExisting = strategy == FolderRestoreStrategy.MISSING_ONLY
+                val preserveTimestamps = mf.folderMeta?.preserveTimestamps ?: true
+                val expectedZipPaths = HashSet<String>()
+                fun markExpected(relPath: String) {
+                    var cur = relPath.trim('/').replace('\\', '/')
+                    while (cur.isNotEmpty()) {
+                        if (!expectedZipPaths.add(cur)) break
+                        cur = cur.substringBeforeLast('/', "")
+                    }
+                }
                 var count = 0
+                var sawAnyEntry = false
+                val singleLegacyEmptyDir = "${targetDir.name.trimEnd('/')}/"
                 onProgress(65, "restoring", targetPath)
                 ZipInputStream(BufferedInputStream(FileInputStream(tempZip))).use { zis ->
                     var entry = zis.nextEntry
                     while (entry != null) {
-                        val out = SecurityValidators.requirePathUnderTarget(targetDir, entry.name)
+                        val entryNameNorm = entry.name.replace('\\', '/').trimStart('/')
+                        // Guard against legacy 1-entry "<folderName>/" empty-folder placeholder creating a bogus nested subfolder
+                        if (entry.isDirectory && !sawAnyEntry && entryNameNorm == singleLegacyEmptyDir) {
+                            val next = zis.nextEntry
+                            if (next == null) {
+                                break
+                            }
+                            // There are more entries, so it really was a subdirectory named after parent
+                            sawAnyEntry = true
+                            val outFirst = SecurityValidators.requirePathUnderTarget(targetDir, entryNameNorm)
+                            outFirst.mkdirs()
+                            markExpected(entryNameNorm)
+                            entry = next
+                            continue
+                        }
+                        sawAnyEntry = true
+                        val out = SecurityValidators.requirePathUnderTarget(targetDir, entryNameNorm)
+                        markExpected(entryNameNorm)
                         if (!entry.isDirectory) {
                             if (!(skipExisting && out.exists())) {
                                 out.parentFile?.mkdirs()
-                                FileOutputStream(out).use { zis.copyTo(it, 64 * 1024) }
+                                val tmpOut = File(out.parentFile ?: targetDir, ".${out.name}.${UUID.randomUUID().toString().take(8)}.tmp")
+                                var wroteOk = false
+                                try {
+                                    FileOutputStream(tmpOut).use { fos ->
+                                        zis.copyTo(fos, 64 * 1024)
+                                        fos.flush()
+                                        runCatching { fos.fd.sync() }
+                                    }
+                                    if (preserveTimestamps && entry.time > 0L) {
+                                        runCatching { tmpOut.setLastModified(entry.time) }
+                                    }
+                                    RevPosixFs.atomicReplaceFile(tmpOut, out, fsyncFile = false)
+                                    wroteOk = true
+                                } finally {
+                                    if (!wroteOk && tmpOut.exists()) runCatching { tmpOut.delete() }
+                                }
                                 count++
                             }
                         } else {
                             out.mkdirs()
+                            if (preserveTimestamps && entry.time > 0L && !(skipExisting && out.exists())) {
+                                runCatching { out.setLastModified(entry.time) }
+                            }
                         }
                         zis.closeEntry()
                         entry = zis.nextEntry
                     }
                 }
-                // An empty folder backs up as an empty archive; restoring it is a valid no-op, not an error.
+                // Swift FULL_RESTORE parity: prune extraneous files/directories ONLY after extraction succeeds
+                if (cleanSync) {
+                    fun pruneZipTarget(curDir: File, relBase: String) {
+                        val children = curDir.listFiles() ?: return
+                        for (child in children) {
+                            val rel = if (relBase.isEmpty()) child.name else "$relBase/${child.name}"
+                            if (child.isDirectory && !RevPosixFs.isSymlink(child)) {
+                                pruneZipTarget(child, rel)
+                                if (rel !in expectedZipPaths) {
+                                    RevPosixFs.deleteRecursivelyNoFollow(child)
+                                }
+                            } else if (rel !in expectedZipPaths) {
+                                RevPosixFs.deleteRecursivelyNoFollow(child)
+                            }
+                        }
+                    }
+                    pruneZipTarget(targetDir, "")
+                }
                 onProgress(100, "restored", targetPath)
                 appendAudit("path-restore", targetPath, "ok", "Restored $count file(s)", "ERR_NONE")
                 "Restored $count file(s) to $targetPath"
             } finally {
                 if (encrypted) tempZip.delete()
             }
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     suspend fun listLocalVolumes(): List<StorageVolumeInfo> = withContext(Dispatchers.IO) {

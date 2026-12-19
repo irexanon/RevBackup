@@ -285,6 +285,7 @@ object RevSnapshotEngine {
         targetDir: File,
         passphrase: String = "",
         cleanRestore: Boolean = false,
+        skipExisting: Boolean = false,
         targetUid: Int = -1,
         targetGid: Int = -1
     ): Int = withRepoLock(repoDir) {
@@ -354,7 +355,8 @@ object RevSnapshotEngine {
             targetDir.mkdirs()
 
             // For cleanRestore, stage on the same filesystem first and swap only after extraction succeeds
-            val stageDir: File? = if (cleanRestore) {
+            val effectiveClean = cleanRestore && !skipExisting
+            val stageDir: File? = if (effectiveClean) {
                 val parent = targetDir.parentFile?.takeIf { it.exists() && it.canWrite() } ?: targetDir
                 File(parent, ".rev_snap_stage_${UUID.randomUUID().toString().take(8)}").apply { mkdirs() }
             } else null
@@ -371,9 +373,12 @@ object RevSnapshotEngine {
                     when (e.kind) {
                         "dir" -> {
                             outFile.mkdirs()
-                            deferredDirs.add(outFile to e)
+                            if (!(skipExisting && finalDest.exists())) {
+                                deferredDirs.add(outFile to e)
+                            }
                         }
                         "symlink" -> {
+                            if (skipExisting && RevPosixFs.isReadableLinkOrFile(finalDest)) continue
                             // Allow intra-app absolute symlinks; skip escaping symlinks instead of aborting restore
                             if (!RevSecurityGuards.isSafeSymlinkTarget(targetDir, finalDest, e.symlinkTarget)) {
                                 continue
@@ -383,6 +388,7 @@ object RevSnapshotEngine {
                             restored++
                         }
                         "file" -> {
+                            if (skipExisting && RevPosixFs.isReadableLinkOrFile(finalDest)) continue
                             outFile.parentFile?.mkdirs()
                             if (RevPosixFs.isSymlink(outFile)) outFile.delete()
                             var writtenBytes = 0L

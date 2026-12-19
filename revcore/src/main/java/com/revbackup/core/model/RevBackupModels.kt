@@ -529,6 +529,7 @@ data class AppEngineConfig(
     val foldersIncludeHidden: Boolean = false,
     val foldersSkipCache: Boolean = true,
     val foldersPreserveTimestamps: Boolean = true,
+    val foldersEncrypt: Boolean = true,
     val autoCloudUpload: Boolean = false,
     val autoCloudWifiOnly: Boolean = true,
     val testPdras: Boolean = false,

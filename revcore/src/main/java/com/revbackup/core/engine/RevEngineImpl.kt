@@ -306,7 +306,7 @@ internal class RevEngineImpl(private val env: EngineEnvironment) : RevEngine, Re
             is EngineRestoreRequest.LocalPath ->
                 specialCoordinator.startPathRestore(request.ref, request.password, request.customTargetPath, request.strategy)
             is EngineRestoreRequest.SafTree ->
-                specialCoordinator.startSafPathRestore(request.ref, request.targetTreeUri, request.password)
+                specialCoordinator.startSafPathRestore(request.ref, request.targetTreeUri, request.password, request.strategy)
             is EngineRestoreRequest.AdbTree ->
                 specialCoordinator.startAdbRestore(request.ref, request.paths, request.password)
             is EngineRestoreRequest.ExternalImport ->

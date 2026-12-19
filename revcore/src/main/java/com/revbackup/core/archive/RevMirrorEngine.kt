@@ -54,6 +54,7 @@ object RevMirrorEngine {
         includeGlobs: List<String> = emptyList(),
         excludeGlobs: List<String> = emptyList(),
         deleteExtraneous: Boolean = true,
+        skipExisting: Boolean = false,
         dryRun: Boolean = false,
         isAppData: Boolean = false
     ): MirrorStats {
@@ -125,7 +126,7 @@ object RevMirrorEngine {
                         }
                         liveRelativePaths.add(relPath)
                         val dstStat = if (RevPosixFs.isReadableLinkOrFile(dst)) RevPosixFs.stat(dst) else null
-                        if (dstStat != null && dstStat.isSymlink && dstStat.symlinkTarget == target) {
+                        if ((skipExisting && dstStat != null) || (dstStat != null && dstStat.isSymlink && dstStat.symlinkTarget == target)) {
                             skippedUnchanged++
                         } else {
                             if (!dryRun) RevPosixFs.createSymlink(target, dst)
@@ -138,6 +139,10 @@ object RevMirrorEngine {
                         }
                         val dst = RevSecurityGuards.requirePathUnderTarget(mirrorDir, relPath)
                         liveRelativePaths.add(relPath)
+                        if (skipExisting && RevPosixFs.isReadableLinkOrFile(dst)) {
+                            skippedUnchanged++
+                            continue
+                        }
                         val sameSize = dst.exists() && dst.isFile && !RevPosixFs.isSymlink(dst) && dst.length() == child.length()
                         val srcMtimeMs = child.lastModified()
                         val dstMtimeMs = if (sameSize) dst.lastModified() else -1L
@@ -190,7 +195,7 @@ object RevMirrorEngine {
         walk(sourceDir, "", preloadedChildren = rootListing)
 
         var deleted = 0
-        if (deleteExtraneous && walkErrors == 0 && mirrorDir.exists()) {
+        if (deleteExtraneous && !skipExisting && walkErrors == 0 && mirrorDir.exists()) {
             val isPrivateAppTarget = RevPosixFs.isPrivateAppDataRoot(mirrorDir)
             fun pruneMirror(dir: File, relBase: String) {
                 val children = dir.listFiles() ?: return

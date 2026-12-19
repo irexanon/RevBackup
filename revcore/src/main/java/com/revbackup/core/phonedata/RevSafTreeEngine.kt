@@ -4,9 +4,11 @@ import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
 import com.revbackup.core.api.RevFormatters
+import com.revbackup.core.archive.RevPosixFs
 import com.revbackup.core.crypto.RevPasswordKeyring
 import com.revbackup.core.crypto.RevRecoveryKit
 import com.revbackup.core.engine.RevVaultStore
+import com.revbackup.core.model.FolderRestoreStrategy
 import com.revbackup.core.model.PathBackupRecord
 import com.revbackup.core.privilege.SecurityValidators
 import com.revbackup.core.store.BackupKind
@@ -25,6 +27,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.Locale
+import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -53,77 +56,104 @@ class RevSafTreeEngine(
             val resolver = context.contentResolver
             val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
             val rootDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId)
-            val folderName = queryDisplayName(treeUri, rootDocUri) ?: treeDocId.substringAfterLast(':').ifBlank { "Folder" }
+            val rootMeta = queryRootDocMeta(rootDocUri)
+                ?: error("ERR_NOT_FOUND: Selected SAF folder does not exist or access was revoked: $treeUri")
+            if (rootMeta.second.isNotBlank() && rootMeta.second != DocumentsContract.Document.MIME_TYPE_DIR) {
+                error("ERR_NOT_FOUND: Selected SAF URI is not a directory: $treeUri")
+            }
+            val folderName = rootMeta.first.ifBlank { treeDocId.substringAfterLast(':').ifBlank { "Folder" } }
 
             val folderId = UnifiedManifestCodec.computeFolderId("saf:$treeDocId")
             val outDir = engine.unifiedStore.allocateBackupDir(BackupKind.FOLDER, folderId)
-            val zipFile = File(outDir, "path.zip")
+            var completed = false
+            try {
+                val zipFile = File(outDir, "path.zip")
+                val tmpZipFile = File(outDir, ".path.zip.${UUID.randomUUID().toString().take(8)}.tmp")
 
-            onProgress(10, "scanning", folderName)
-            val entries = mutableListOf<Triple<String, Uri, Long>>()
-            collectSafFiles(treeUri, treeDocId, "", includeHidden, skipCache, entries)
-            if (entries.isEmpty()) {
-                val vol = treeDocId.substringBefore(':', "")
-                val sub = treeDocId.substringAfter(':', "")
-                if (vol == "primary") {
-                    val dir = if (sub.isBlank()) android.os.Environment.getExternalStorageDirectory()
-                    else File(android.os.Environment.getExternalStorageDirectory(), sub)
-                    runCatching {
-                        dir.walkTopDown()
-                            .onEnter { d -> skipCache.not() || d.name.lowercase(Locale.US) !in setOf("cache", "code_cache", ".thumbnails", "thumbnails", "tmp", "temp") }
-                            .filter { it.isFile && (includeHidden || !it.name.startsWith(".")) }
-                            .forEach { f ->
-                                entries.add(Triple(f.relativeTo(dir).path.replace('\\', '/'), Uri.fromFile(f), f.lastModified()))
+                onProgress(10, "scanning", folderName)
+                val entries = mutableListOf<Triple<String, Uri, Long>>()
+                val emptySubDirs = mutableListOf<Pair<String, Long>>()
+                collectSafFiles(treeUri, treeDocId, "", includeHidden, skipCache, entries, emptySubDirs)
+                if (entries.isEmpty() && emptySubDirs.isEmpty()) {
+                    val vol = treeDocId.substringBefore(':', "")
+                    val sub = treeDocId.substringAfter(':', "")
+                    if (vol == "primary") {
+                        val dir = if (sub.isBlank()) android.os.Environment.getExternalStorageDirectory()
+                        else File(android.os.Environment.getExternalStorageDirectory(), sub)
+                        runCatching {
+                            if (dir.exists() && dir.isDirectory && dir.canRead()) {
+                                dir.walkTopDown()
+                                    .onEnter { d -> skipCache.not() || d.name.lowercase(Locale.US) !in setOf("cache", "code_cache", ".thumbnails", "thumbnails", "tmp", "temp") }
+                                    .filter { it.isFile && (includeHidden || !it.name.startsWith(".")) }
+                                    .forEach { f ->
+                                        entries.add(Triple(f.relativeTo(dir).path.replace('\\', '/'), Uri.fromFile(f), f.lastModified()))
+                                    }
                             }
+                        }
                     }
                 }
-            }
-            onProgress(25, "archiving", folderName)
-            var archivedFiles = 0
-            var unreadableFiles = 0
-            val noComp = com.revbackup.core.model.CompressionCodec.fromApiKey(compression) == com.revbackup.core.model.CompressionCodec.NONE
-            ZipOutputStream(BufferedOutputStream(FileOutputStream(zipFile))).use { zos ->
-                zos.setLevel(if (noComp) java.util.zip.Deflater.NO_COMPRESSION else java.util.zip.Deflater.BEST_SPEED)
-                if (entries.isEmpty()) {
-                    val ze = ZipEntry("${folderName.trimEnd('/')}/")
-                    zos.putNextEntry(ze)
-                    zos.closeEntry()
-                    onProgress(80, "archiving", folderName)
-                } else {
-                    entries.forEachIndexed { idx, (relPath, fileUri, lastModified) ->
-                        val ok = runCatching {
-                            val stream = resolver.openInputStream(fileUri) ?: return@runCatching false
-                            stream.use { bis ->
-                                val ze = ZipEntry(relPath).apply {
-                                    if (preserveTimestamps && lastModified > 0L) time = lastModified
-                                }
-                                zos.putNextEntry(ze)
-                                bis.copyTo(zos, 64 * 1024)
-                                zos.closeEntry()
+                onProgress(25, "archiving", folderName)
+                var archivedFiles = 0
+                var unreadableFiles = 0
+                val noComp = com.revbackup.core.model.CompressionCodec.fromApiKey(compression) == com.revbackup.core.model.CompressionCodec.NONE
+                FileOutputStream(tmpZipFile).use { fos ->
+                    ZipOutputStream(BufferedOutputStream(fos)).use { zos ->
+                        zos.setLevel(if (noComp) java.util.zip.Deflater.NO_COMPRESSION else java.util.zip.Deflater.BEST_SPEED)
+                        for ((relDir, lastMod) in emptySubDirs) {
+                            val ze = ZipEntry("${relDir.trimEnd('/')}/").apply {
+                                if (preserveTimestamps && lastMod > 0L) time = lastMod
                             }
-                            true
-                        }.getOrDefault(false)
-                        if (ok) archivedFiles++ else unreadableFiles++
-                        onProgress(25 + ((idx + 1) * 55 / entries.size), "archiving", relPath)
+                            zos.putNextEntry(ze)
+                            zos.closeEntry()
+                        }
+                        if (entries.isEmpty()) {
+                            onProgress(80, "archiving", folderName)
+                        } else {
+                            entries.forEachIndexed { idx, (relPath, fileUri, lastModified) ->
+                                val ok = runCatching {
+                                    val stream = resolver.openInputStream(fileUri) ?: return@runCatching false
+                                    stream.use { bis ->
+                                        val ze = ZipEntry(relPath).apply {
+                                            if (preserveTimestamps && lastModified > 0L) time = lastModified
+                                        }
+                                        zos.putNextEntry(ze)
+                                        bis.copyTo(zos, 64 * 1024)
+                                        zos.closeEntry()
+                                    }
+                                    true
+                                }.getOrDefault(false)
+                                if (ok) archivedFiles++ else unreadableFiles++
+                                onProgress(25 + ((idx + 1) * 55 / entries.size), "archiving", relPath)
+                            }
+                        }
+                        zos.finish()
+                        zos.flush()
+                        fos.flush()
+                        runCatching { fos.fd.sync() }
                     }
                 }
-            }
-            if (entries.isNotEmpty() && archivedFiles == 0) {
-                runCatching { outDir.deleteRecursively() }
-                error("ERR_SAF_READ: Unable to read any of the ${entries.size} file(s) in $folderName (re-grant folder access)")
-            }
+                RevPosixFs.atomicReplaceFile(tmpZipFile, zipFile, fsyncFile = false)
+                if (entries.isNotEmpty() && archivedFiles == 0) {
+                    error("ERR_SAF_READ: Unable to read any of the ${entries.size} file(s) in $folderName (re-grant folder access)")
+                }
 
-            val encrypted = passphrase.isNotBlank()
-            val finalFile = if (encrypted) {
-                onProgress(85, "encrypting", "aes-256-gcm")
-                val enc = File(outDir, "path.zip.rvb2")
-                engine.encryptFileAesGcmPublic(zipFile, enc, passphrase)
-                zipFile.delete()
-                RevRecoveryKit.writeRecoveryKit(outDir, folderName, "zip", encrypted = true)
-                enc
-            } else zipFile
+                val encrypted = passphrase.isNotBlank()
+                val finalFile = if (encrypted) {
+                    onProgress(85, "encrypting", "aes-256-gcm")
+                    val enc = File(outDir, "path.zip.rvb2")
+                    val tmpEnc = File(outDir, ".path.zip.rvb2.${UUID.randomUUID().toString().take(8)}.tmp")
+                    try {
+                        engine.encryptFileAesGcmPublic(zipFile, tmpEnc, passphrase)
+                        RevPosixFs.atomicReplaceFile(tmpEnc, enc, fsyncFile = true)
+                    } finally {
+                        if (tmpEnc.exists()) runCatching { tmpEnc.delete() }
+                    }
+                    zipFile.delete()
+                    RevRecoveryKit.writeRecoveryKit(outDir, folderName, "zip", encrypted = true)
+                    enc
+                } else zipFile
 
-            val sha = engine.sha256Public(finalFile)
+                val sha = engine.sha256Public(finalFile)
             val nowMs = System.currentTimeMillis()
             val created = UnifiedManifestCodec.formatMsToIso(nowMs)
             val displaySource = "SAF/$folderName ($treeDocId)"
@@ -192,7 +222,13 @@ class RevSafTreeEngine(
                 "ERR_NONE"
             )
 
-            committed.toPathBackupRecord()
+                completed = true
+                committed.toPathBackupRecord()
+            } finally {
+                if (!completed && outDir.exists()) {
+                    runCatching { outDir.deleteRecursively() }
+                }
+            }
         }.onFailure { if (it is CancellationException) throw it }
     }
 
@@ -200,6 +236,7 @@ class RevSafTreeEngine(
         ref: String,
         targetTreeUri: Uri?,
         passphrase: String,
+        strategy: FolderRestoreStrategy = FolderRestoreStrategy.OVERWRITE,
         onProgress: (Int, String, String) -> Unit
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
@@ -236,8 +273,24 @@ class RevSafTreeEngine(
 
             val resolver = context.contentResolver
             val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val rootDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
+            if (queryRootDocMeta(rootDocUri) == null) {
+                error("ERR_NOT_FOUND: Target SAF folder does not exist or access was revoked: $treeUri")
+            }
             var restored = 0
             val srcName = mf.folderMeta?.sourcePath?.ifBlank { mf.title } ?: mf.title
+            val skipExisting = strategy == FolderRestoreStrategy.MISSING_ONLY
+            val cleanSync = strategy == FolderRestoreStrategy.CLEAN_SYNC
+            val expectedSafPaths = HashSet<String>()
+            fun markExpected(relPath: String) {
+                var cur = relPath.trim('/').replace('\\', '/')
+                while (cur.isNotEmpty()) {
+                    if (!expectedSafPaths.add(cur)) break
+                    cur = cur.substringBeforeLast('/', "")
+                }
+            }
+            var sawAnyEntry = false
+            val legacyEmptyPlaceholder = "${mf.title.trimEnd('/')}/"
             onProgress(50, "restoring", srcName)
             try {
                 rawStream.use { decOrRaw ->
@@ -247,26 +300,56 @@ class RevSafTreeEngine(
                     ZipInputStream(BufferedInputStream(nonClosing)).use { zis ->
                         var entry = zis.nextEntry
                         while (entry != null) {
-                            val safeRel = SecurityValidators.sanitizeArchiveEntry(entry.name)
-                            if (!entry.isDirectory && safeRel != null) {
-                                val parts = safeRel.split('/').filter { it.isNotBlank() }
-                                if (parts.isNotEmpty()) {
-                                    val fileName = parts.last()
+                            val rawNorm = entry.name.replace('\\', '/').trimStart('/')
+                            if (entry.isDirectory && !sawAnyEntry && rawNorm == legacyEmptyPlaceholder) {
+                                val next = zis.nextEntry
+                                if (next == null) break
+                                sawAnyEntry = true
+                                val safeFirst = SecurityValidators.sanitizeArchiveEntry(rawNorm)
+                                if (safeFirst != null) {
                                     var parentDocId = rootDocId
-                                    for (dirName in parts.dropLast(1)) {
+                                    for (dirName in safeFirst.split('/').filter { it.isNotBlank() }) {
                                         parentDocId = findOrCreateSafChildDir(treeUri, parentDocId, dirName) ?: parentDocId
                                     }
-                                    val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
-                                    val existingFileUri = findSafChildUri(treeUri, parentDocId, fileName)
-                                    val targetFileUri = existingFileUri ?: DocumentsContract.createDocument(
-                                        resolver,
-                                        parentUri,
-                                        "application/octet-stream",
-                                        fileName
-                                    )
-                                    if (targetFileUri != null) {
-                                        resolver.openOutputStream(targetFileUri, "wt")?.use { zis.copyTo(it) }
-                                        restored++
+                                    markExpected(safeFirst)
+                                }
+                                entry = next
+                                continue
+                            }
+                            sawAnyEntry = true
+                            val safeRel = SecurityValidators.sanitizeArchiveEntry(rawNorm)
+                            if (safeRel != null) {
+                                markExpected(safeRel)
+                                val parts = safeRel.split('/').filter { it.isNotBlank() }
+                                if (parts.isNotEmpty()) {
+                                    if (entry.isDirectory) {
+                                        var parentDocId = rootDocId
+                                        for (dirName in parts) {
+                                            parentDocId = findOrCreateSafChildDir(treeUri, parentDocId, dirName) ?: parentDocId
+                                        }
+                                    } else {
+                                        val fileName = parts.last()
+                                        var parentDocId = rootDocId
+                                        for (dirName in parts.dropLast(1)) {
+                                            parentDocId = findOrCreateSafChildDir(treeUri, parentDocId, dirName) ?: parentDocId
+                                        }
+                                        val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
+                                        val existingFileUri = findSafChildUri(treeUri, parentDocId, fileName)
+                                        if (!(skipExisting && existingFileUri != null)) {
+                                            val targetFileUri = existingFileUri ?: DocumentsContract.createDocument(
+                                                resolver,
+                                                parentUri,
+                                                "application/octet-stream",
+                                                fileName
+                                            )
+                                            if (targetFileUri != null) {
+                                                resolver.openOutputStream(targetFileUri, "wt")?.use { out ->
+                                                    zis.copyTo(out, 64 * 1024)
+                                                    out.flush()
+                                                }
+                                                restored++
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -278,6 +361,9 @@ class RevSafTreeEngine(
                         val drainBuf = ByteArray(16 * 1024)
                         while (decOrRaw.read(drainBuf) >= 0) { /* verify final AEAD GCM tag */ }
                     }
+                }
+                if (cleanSync) {
+                    pruneExtraneousSafChildren(treeUri, rootDocId, "", expectedSafPaths)
                 }
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
@@ -292,13 +378,59 @@ class RevSafTreeEngine(
         }.onFailure { if (it is CancellationException) throw it }
     }
 
-    private fun queryDisplayName(treeUri: Uri, docUri: Uri): String? = runCatching {
+    private fun queryRootDocMeta(docUri: Uri): Pair<String, String>? = runCatching {
         context.contentResolver.query(
             docUri,
-            arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+            arrayOf(
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE
+            ),
             null, null, null
-        )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+        )?.use { c ->
+            if (c.moveToFirst()) {
+                (c.getString(0) ?: "") to (c.getString(1) ?: "")
+            } else null
+        }
     }.getOrNull()
+
+    private fun pruneExtraneousSafChildren(
+        treeUri: Uri,
+        docId: String,
+        relPrefix: String,
+        expectedPaths: Set<String>
+    ) {
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
+        val children = mutableListOf<Triple<String, String, String>>()
+        context.contentResolver.query(
+            childrenUri,
+            arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE
+            ),
+            null, null, null
+        )?.use { c ->
+            while (c.moveToNext()) {
+                val cid = c.getString(0) ?: continue
+                val cname = c.getString(1) ?: continue
+                val cmime = c.getString(2) ?: ""
+                children.add(Triple(cid, cname, cmime))
+            }
+        }
+        for ((childId, name, mime) in children) {
+            val rel = if (relPrefix.isEmpty()) name else "$relPrefix/$name"
+            val childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
+            if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                if (rel in expectedPaths) {
+                    pruneExtraneousSafChildren(treeUri, childId, rel, expectedPaths)
+                } else {
+                    runCatching { DocumentsContract.deleteDocument(context.contentResolver, childUri) }
+                }
+            } else if (rel !in expectedPaths) {
+                runCatching { DocumentsContract.deleteDocument(context.contentResolver, childUri) }
+            }
+        }
+    }
 
     private fun collectSafFiles(
         treeUri: Uri,
@@ -306,10 +438,12 @@ class RevSafTreeEngine(
         relPrefix: String,
         includeHidden: Boolean,
         skipCache: Boolean,
-        out: MutableList<Triple<String, Uri, Long>>
-    ) {
+        out: MutableList<Triple<String, Uri, Long>>,
+        emptySubDirs: MutableList<Pair<String, Long>>
+    ): Boolean {
         val cacheNames = setOf("cache", "code_cache", ".thumbnails", "thumbnails", "tmp", "temp")
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
+        var hasEntries = false
         context.contentResolver.query(
             childrenUri,
             arrayOf(
@@ -329,13 +463,19 @@ class RevSafTreeEngine(
                 if (skipCache && name.lowercase(Locale.US) in cacheNames) continue
                 val rel = if (relPrefix.isEmpty()) name else "$relPrefix/$name"
                 if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                    collectSafFiles(treeUri, childId, rel, includeHidden, skipCache, out)
+                    val childHas = collectSafFiles(treeUri, childId, rel, includeHidden, skipCache, out, emptySubDirs)
+                    if (!childHas) {
+                        emptySubDirs.add(rel to lastMod)
+                    }
+                    hasEntries = true
                 } else {
                     if (skipCache && name.endsWith(".tmp", ignoreCase = true)) continue
                     out.add(Triple(rel, DocumentsContract.buildDocumentUriUsingTree(treeUri, childId), lastMod))
+                    hasEntries = true
                 }
             }
         }
+        return hasEntries
     }
 
     private fun findSafChildUri(treeUri: Uri, parentDocId: String, displayName: String): Uri? {

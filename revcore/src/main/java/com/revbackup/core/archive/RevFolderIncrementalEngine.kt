@@ -1,7 +1,9 @@
 package com.revbackup.core.archive
 
+import com.revbackup.core.crypto.RevPasswordKeyring
 import com.revbackup.core.crypto.RevSealedMetadata
 import com.revbackup.core.crypto.RevVaultCrypto
+import com.revbackup.core.model.FolderRestoreStrategy
 import com.revbackup.core.security.RevSecurityGuards
 import com.revbackup.core.store.BackupKind
 import com.revbackup.core.store.FolderBackupType
@@ -11,6 +13,7 @@ import com.revbackup.core.store.UnifiedBackupStore
 import com.revbackup.core.store.UnifiedFolderMeta
 import com.revbackup.core.store.UnifiedManifest
 import com.revbackup.core.store.UnifiedManifestCodec
+import kotlinx.coroutines.CancellationException
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -47,7 +50,11 @@ object RevFolderIncrementalEngine {
         val unchangedSkipped: Int,
         val deletedPaths: List<String>,
         val archiveFile: File?,
-        val manifest: UnifiedManifest? = null
+        val manifest: UnifiedManifest? = null,
+        val noChanges: Boolean = false,
+        val filesAdded: List<String> = emptyList(),
+        val filesModified: List<String> = emptyList(),
+        val directoriesDeleted: List<String> = emptyList()
     )
 
     data class ChainValidationResult(
@@ -71,7 +78,10 @@ object RevFolderIncrementalEngine {
         val parentRef: String = "",
         val archiveFile: String = "",
         val archiveSha256: String = "",
-        val deletedPaths: List<String> = emptyList()
+        val deletedPaths: List<String> = emptyList(),
+        val filesAdded: List<String> = emptyList(),
+        val filesModified: List<String> = emptyList(),
+        val directoriesDeleted: List<String> = emptyList()
     ) {
         val isBaseSnapshot: Boolean
             get() = backupType.equals("BASE", ignoreCase = true) || kind == "BaseBackup"
@@ -81,15 +91,23 @@ object RevFolderIncrementalEngine {
         sourceDir: File,
         unifiedStore: UnifiedBackupStore,
         passphrase: String = "",
+        candidatePassphrases: List<String> = emptyList(),
+        compression: String = "zstd:1",
         includeHidden: Boolean = true,
         excludeCache: Boolean = true,
+        preserveTimestamps: Boolean = true,
         includeGlobs: List<String> = emptyList(),
         excludeGlobs: List<String> = emptyList(),
         forceBase: Boolean = false,
+        skipIfNoChanges: Boolean = true,
         onProgress: (percent: Int, currentItem: String) -> Unit = { _, _ -> }
     ): IncrementalCreateResult {
+        require(sourceDir.exists() && sourceDir.isDirectory) {
+            "ERR_NOT_FOUND: Folder not found: ${sourceDir.absolutePath}"
+        }
         val folderId = UnifiedManifestCodec.computeFolderId(sourceDir.absolutePath)
         val scopeRoot = unifiedStore.scopeRoot(BackupKind.FOLDER, folderId)
+        val allCandidates = buildCandidateList(passphrase, candidatePassphrases)
         val latestFromStore = if (forceBase) {
             null
         } else {
@@ -102,22 +120,40 @@ object RevFolderIncrementalEngine {
                 ?.let { File(it.ref) }
         }
         val outDir = unifiedStore.allocateBackupDir(BackupKind.FOLDER, folderId)
-        val result = createIncrementalInternal(
-            sourceDir = sourceDir,
-            outDir = outDir,
-            latestOverride = latestFromStore,
-            searchRoot = scopeRoot,
-            folderId = folderId,
-            passphrase = passphrase,
-            includeHidden = includeHidden,
-            excludeCache = excludeCache,
-            includeGlobs = includeGlobs,
-            excludeGlobs = excludeGlobs,
-            forceBase = forceBase,
-            onProgress = onProgress
-        )
-        val committed = result.manifest?.let { unifiedStore.commitBackup(outDir, it, passphrase) }
-        return result.copy(manifest = committed ?: result.manifest)
+        var completed = false
+        try {
+            val result = createIncrementalInternal(
+                sourceDir = sourceDir,
+                outDir = outDir,
+                latestOverride = latestFromStore,
+                searchRoot = scopeRoot,
+                folderId = folderId,
+                passphrase = passphrase,
+                candidatePassphrases = allCandidates,
+                compression = compression,
+                includeHidden = includeHidden,
+                excludeCache = excludeCache,
+                preserveTimestamps = preserveTimestamps,
+                includeGlobs = includeGlobs,
+                excludeGlobs = excludeGlobs,
+                forceBase = forceBase,
+                skipIfNoChanges = skipIfNoChanges,
+                onProgress = onProgress
+            )
+            if (result.noChanges) {
+                runCatching { outDir.deleteRecursively() }
+                val existingMf = unifiedStore.inspectBackupWithStoredKeys(result.outDir, BackupKind.FOLDER, passphrase)
+                completed = true
+                return result.copy(manifest = existingMf ?: result.manifest)
+            }
+            val committed = result.manifest?.let { unifiedStore.commitBackup(outDir, it, passphrase) }
+            completed = true
+            return result.copy(manifest = committed ?: result.manifest)
+        } catch (t: Throwable) {
+            if (!completed) runCatching { outDir.deleteRecursively() }
+            if (t is CancellationException) throw t
+            throw t
+        }
     }
 
     fun createIncrementalBackup(
@@ -125,13 +161,20 @@ object RevFolderIncrementalEngine {
         pathBackupsRoot: File,
         slug: String,
         passphrase: String = "",
+        candidatePassphrases: List<String> = emptyList(),
+        compression: String = "zstd:1",
         includeHidden: Boolean = true,
         excludeCache: Boolean = true,
+        preserveTimestamps: Boolean = true,
         includeGlobs: List<String> = emptyList(),
         excludeGlobs: List<String> = emptyList(),
         forceBase: Boolean = false,
+        skipIfNoChanges: Boolean = true,
         onProgress: (percent: Int, currentItem: String) -> Unit = { _, _ -> }
     ): IncrementalCreateResult {
+        require(sourceDir.exists() && sourceDir.isDirectory) {
+            "ERR_NOT_FOUND: Folder not found: ${sourceDir.absolutePath}"
+        }
         val nowMs = System.currentTimeMillis()
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).apply {
             timeZone = TimeZone.getTimeZone("UTC")
@@ -142,22 +185,39 @@ object RevFolderIncrementalEngine {
             candidate = File(pathBackupsRoot, "${slug}_${stamp}_$suffix")
             suffix++
         }
-        val latest = if (forceBase) null else findLatestForSource(pathBackupsRoot, sourceDir.absolutePath)
+        val allCandidates = buildCandidateList(passphrase, candidatePassphrases)
+        val latest = if (forceBase) null else findLatestForSource(pathBackupsRoot, sourceDir.absolutePath, allCandidates)
         candidate.mkdirs()
-        return createIncrementalInternal(
-            sourceDir = sourceDir,
-            outDir = candidate,
-            latestOverride = latest,
-            searchRoot = pathBackupsRoot,
-            folderId = UnifiedManifestCodec.computeFolderId(sourceDir.absolutePath),
-            passphrase = passphrase,
-            includeHidden = includeHidden,
-            excludeCache = excludeCache,
-            includeGlobs = includeGlobs,
-            excludeGlobs = excludeGlobs,
-            forceBase = forceBase,
-            onProgress = onProgress
-        )
+        var completed = false
+        try {
+            val res = createIncrementalInternal(
+                sourceDir = sourceDir,
+                outDir = candidate,
+                latestOverride = latest,
+                searchRoot = pathBackupsRoot,
+                folderId = UnifiedManifestCodec.computeFolderId(sourceDir.absolutePath),
+                passphrase = passphrase,
+                candidatePassphrases = allCandidates,
+                compression = compression,
+                includeHidden = includeHidden,
+                excludeCache = excludeCache,
+                preserveTimestamps = preserveTimestamps,
+                includeGlobs = includeGlobs,
+                excludeGlobs = excludeGlobs,
+                forceBase = forceBase,
+                skipIfNoChanges = skipIfNoChanges,
+                onProgress = onProgress
+            )
+            if (res.noChanges) {
+                runCatching { candidate.deleteRecursively() }
+            }
+            completed = true
+            return res
+        } finally {
+            if (!completed && candidate.exists()) {
+                runCatching { candidate.deleteRecursively() }
+            }
+        }
     }
 
     private fun createIncrementalInternal(
@@ -167,20 +227,29 @@ object RevFolderIncrementalEngine {
         searchRoot: File,
         folderId: String,
         passphrase: String,
+        candidatePassphrases: List<String>,
+        compression: String,
         includeHidden: Boolean,
         excludeCache: Boolean,
+        preserveTimestamps: Boolean,
         includeGlobs: List<String>,
         excludeGlobs: List<String>,
         forceBase: Boolean,
+        skipIfNoChanges: Boolean,
         onProgress: (percent: Int, currentItem: String) -> Unit
     ): IncrementalCreateResult {
         require(sourceDir.exists() && sourceDir.isDirectory) {
             "ERR_NOT_FOUND: Folder not found: ${sourceDir.absolutePath}"
         }
         val startMs = System.currentTimeMillis()
-        val latest = if (forceBase) null else (latestOverride ?: findLatestForSource(searchRoot, sourceDir.absolutePath))
-        val prevIndex = latest?.let { readIndex(File(it, INDEX_FILE)) } ?: emptyMap()
-        val prevManifest = latest?.let { readManifest(File(it, MANIFEST_FILE), passphrase) }
+        val latest = if (forceBase) {
+            null
+        } else {
+            latestOverride ?: findLatestForSource(searchRoot, sourceDir.absolutePath, candidatePassphrases)
+        }
+        val hasPrevIndexFile = latest != null && File(latest, INDEX_FILE).exists()
+        val prevIndex = if (hasPrevIndexFile) readIndex(File(latest!!, INDEX_FILE)) else emptyMap()
+        val prevManifest = latest?.let { readManifest(File(it, MANIFEST_FILE), passphrase, candidatePassphrases) }
         val prevBaseId = prevManifest?.baseBackupId?.takeIf { it.isNotBlank() }
             ?: prevManifest?.baseRef?.takeIf { it.isNotBlank() }?.let { File(it).name }
             ?: latest?.name.orEmpty()
@@ -189,10 +258,12 @@ object RevFolderIncrementalEngine {
             backupId = prevBaseId,
             legacyAbsRef = prevManifest?.baseRef.orEmpty().ifBlank { latest?.absolutePath.orEmpty() }
         )
-        val prevValidation = if (latest != null) validateChain(latest, passphrase) else null
+        val prevValidation = if (latest != null) validateChain(latest, passphrase, candidatePassphrases) else null
 
         val currentFiles = mutableMapOf<String, TrackedFile>()
-        val changedRelPaths = mutableSetOf<String>()
+        val changedRelPaths = linkedSetOf<String>()
+        val filesAdded = mutableListOf<String>()
+        val filesModified = mutableListOf<String>()
 
         fun walk(dir: File, relBase: String) {
             val children = dir.listFiles()?.sortedBy { it.name } ?: return
@@ -213,8 +284,12 @@ object RevFolderIncrementalEngine {
                             .joinToString("") { "%02x".format(it) }
                         val prev = prevIndex[relPath]
                         currentFiles[relPath] = TrackedFile(relPath, 0L, st.mtimeSec, linkSig, child.lastModified())
-                        if (prev == null || prev.sha256 != linkSig) {
+                        if (prev == null) {
                             changedRelPaths.add(relPath)
+                            filesAdded.add(relPath)
+                        } else if (prev.sha256 != linkSig) {
+                            changedRelPaths.add(relPath)
+                            filesModified.add(relPath)
                         }
                     }
                     st.isDir -> {
@@ -255,8 +330,12 @@ object RevFolderIncrementalEngine {
                             RevSecurityGuards.computeSha256(child)
                         }
                         currentFiles[relPath] = TrackedFile(relPath, st.size, st.mtimeSec, sha, fileMtimeMs)
-                        if (prev == null || prev.sha256 != sha) {
+                        if (prev == null) {
                             changedRelPaths.add(relPath)
+                            filesAdded.add(relPath)
+                        } else if (prev.sha256 != sha) {
+                            changedRelPaths.add(relPath)
+                            filesModified.add(relPath)
                         }
                     }
                 }
@@ -265,23 +344,46 @@ object RevFolderIncrementalEngine {
         walk(sourceDir, "")
 
         val deletedPaths = prevIndex.keys.filter { it !in currentFiles }.sorted()
+        val directoriesDeleted = deletedPaths.filter { prevIndex[it]?.sha256 == "dir" }
+        // Empty-folder BASE backups legitimately have prevIndex.isEmpty(); use hasPrevIndexFile + prevManifest!
         val isDelta = !forceBase &&
-            prevIndex.isNotEmpty() &&
+            hasPrevIndexFile &&
+            prevManifest != null &&
             resolvedBaseDir != null &&
             resolvedBaseDir.exists() &&
             (prevValidation?.valid == true)
 
-        val nowMs = System.currentTimeMillis()
-        val baseBackupId = if (isDelta) prevBaseId.ifBlank { resolvedBaseDir.name } else outDir.name
+        val baseBackupId = if (isDelta) prevBaseId.ifBlank { resolvedBaseDir!!.name } else outDir.name
         val parentBackupId = if (isDelta) latest?.name.orEmpty() else ""
-        // Store sibling backup IDs in base_ref/parent_ref so relocating the backup store keeps chains intact
-        val baseRef = if (isDelta) resolvedBaseDir.absolutePath else outDir.absolutePath
+        val baseRef = if (isDelta) resolvedBaseDir!!.absolutePath else outDir.absolutePath
         val parentRef = parentBackupId
+
+        // Match Swift BackupResult$NoChange: when an incremental run detects zero file/directory changes,
+        // do not write a redundant empty incremental backup directory.
+        if (isDelta && skipIfNoChanges && changedRelPaths.isEmpty() && deletedPaths.isEmpty() && latest != null) {
+            onProgress(100, latest.name)
+            return IncrementalCreateResult(
+                outDir = latest,
+                isDelta = true,
+                baseRef = baseRef,
+                changedFiles = 0,
+                unchangedSkipped = currentFiles.size,
+                deletedPaths = emptyList(),
+                archiveFile = null,
+                manifest = null,
+                noChanges = true
+            )
+        }
+
+        // Guarantee strictly monotonic timestamp relative to parent manifest (Swift ManifestManager parity)
+        val nowMs = maxOf(System.currentTimeMillis(), (prevManifest?.createdAtMs ?: 0L) + 1L)
 
         var archiveFile: File? = null
         val encrypted = passphrase.isNotBlank()
+        val resolvedCodec = RevArchiveEngine.resolveCodecName(compression)
         if (!isDelta || changedRelPaths.isNotEmpty()) {
-            val arcName = if (encrypted) "path.tar.zst.rvb2" else "path.tar.zst"
+            val ext = RevArchiveEngine.archiveExtensionForCodec(resolvedCodec, encrypted)
+            val arcName = "path.$ext"
             val targetArc = File(outDir, arcName)
             RevArchiveEngine.packTreesToArchive(
                 sources = listOf(
@@ -296,6 +398,8 @@ object RevFolderIncrementalEngine {
                 ),
                 outArchiveFile = targetArc,
                 passphrase = passphrase,
+                zstdLevel = RevArchiveEngine.resolveZstdLevel(compression, 1),
+                codec = resolvedCodec,
                 onProgress = { pct, item, _, _ -> onProgress(pct, item) }
             )
             archiveFile = targetArc
@@ -304,6 +408,8 @@ object RevFolderIncrementalEngine {
         writeIndex(File(outDir, INDEX_FILE), currentFiles.values.sortedBy { it.relPath })
         val createdAtIso = UnifiedManifestCodec.formatMsToIso(nowMs)
         val arcSha = archiveFile?.let { RevSecurityGuards.computeSha256(it) }.orEmpty()
+        val sortedAdded = filesAdded.sorted()
+        val sortedModified = filesModified.sorted()
         val part = UnifiedBackupPart(
             partId = if (isDelta) "folder_incremental" else "folder_base",
             archiveFile = archiveFile?.name.orEmpty(),
@@ -322,7 +428,7 @@ object RevFolderIncrementalEngine {
             createdAt = createdAtIso,
             createdAtMs = nowMs,
             mode = if (isDelta) "incremental" else "base",
-            compression = "zstd",
+            compression = resolvedCodec,
             encrypted = encrypted,
             sizeBytes = archiveFile?.length() ?: 0L,
             parts = listOf(part),
@@ -336,15 +442,23 @@ object RevFolderIncrementalEngine {
                 baseRef = baseBackupId,
                 parentRef = parentBackupId,
                 changedCount = changedRelPaths.size,
+                addedCount = sortedAdded.size,
+                modifiedCount = sortedModified.size,
                 unchangedSkipped = (currentFiles.size - changedRelPaths.size).coerceAtLeast(0),
+                filesAdded = sortedAdded,
+                filesModified = sortedModified,
                 deletedPaths = deletedPaths,
+                directoriesDeleted = directoriesDeleted,
                 includeHidden = includeHidden,
                 skipCache = excludeCache,
-                preserveTimestamps = true,
+                preserveTimestamps = preserveTimestamps,
                 engine = "revcore-incremental"
             )
         )
         val deletedJson = deletedPaths.joinToString(",") { jsonStr(it) }
+        val addedJson = sortedAdded.joinToString(",") { jsonStr(it) }
+        val modifiedJson = sortedModified.joinToString(",") { jsonStr(it) }
+        val dirsDeletedJson = directoriesDeleted.joinToString(",") { jsonStr(it) }
         val arcName = archiveFile?.name.orEmpty()
         val arcSize = archiveFile?.length() ?: 0L
         val bType = if (isDelta) "INCREMENTAL" else "BASE"
@@ -383,14 +497,19 @@ object RevFolderIncrementalEngine {
             append("  \"base_ref\": ").append(jsonStr(baseBackupId)).append(",\n")
             append("  \"parent_ref\": ").append(jsonStr(parentRef)).append(",\n")
             append("  \"encrypted\": ").append(encrypted).append(",\n")
-            append("  \"compression\": \"zstd\",\n")
+            append("  \"compression\": ").append(jsonStr(resolvedCodec)).append(",\n")
             append("  \"run_status\": \"SUCCESS\",\n")
             append("  \"archive_file\": ").append(jsonStr(arcName)).append(",\n")
             append("  \"sha256\": ").append(jsonStr(arcSha)).append(",\n")
             append("  \"size_bytes\": ").append(arcSize).append(",\n")
             append("  \"changed_count\": ").append(changedRelPaths.size).append(",\n")
+            append("  \"added_count\": ").append(sortedAdded.size).append(",\n")
+            append("  \"modified_count\": ").append(sortedModified.size).append(",\n")
             append("  \"unchanged_skipped\": ").append((currentFiles.size - changedRelPaths.size).coerceAtLeast(0)).append(",\n")
+            append("  \"files_added\": [").append(addedJson).append("],\n")
+            append("  \"files_modified\": [").append(modifiedJson).append("],\n")
             append("  \"deleted_paths\": [").append(deletedJson).append("],\n")
+            append("  \"directories_deleted\": [").append(dirsDeletedJson).append("],\n")
             append("  \"parts\": [").append(partJson).append("],\n")
             append("  \"items_meta\": [").append(partJson).append("]\n")
             append("}\n")
@@ -406,7 +525,11 @@ object RevFolderIncrementalEngine {
             unchangedSkipped = (currentFiles.size - changedRelPaths.size).coerceAtLeast(0),
             deletedPaths = deletedPaths,
             archiveFile = archiveFile,
-            manifest = manifest
+            manifest = manifest,
+            noChanges = false,
+            filesAdded = sortedAdded,
+            filesModified = sortedModified,
+            directoriesDeleted = directoriesDeleted
         )
     }
 
@@ -415,7 +538,11 @@ object RevFolderIncrementalEngine {
      * begins at a BASE backup, and contains every referenced archive file on disk.
      * Resolves parent backup IDs as siblings FIRST so moving the backup store keeps chains valid.
      */
-    fun validateChain(leafDir: File, passphrase: String = ""): ChainValidationResult {
+    fun validateChain(
+        leafDir: File,
+        passphrase: String = "",
+        candidatePassphrases: List<String> = emptyList()
+    ): ChainValidationResult {
         if (!leafDir.exists() || !leafDir.isDirectory) {
             return ChainValidationResult(
                 valid = false,
@@ -424,11 +551,14 @@ object RevFolderIncrementalEngine {
                 message = "Backup folder missing: ${leafDir.name}"
             )
         }
+        val allCandidates = buildCandidateList(passphrase, candidatePassphrases)
         val chainReversed = mutableListOf<File>()
         val missing = mutableListOf<String>()
         val seen = mutableSetOf<String>()
         var cursor: File? = leafDir
         var reachedBase = false
+        var childCreatedMs: Long? = null
+        var childName: String = ""
 
         while (cursor != null) {
             val canon = runCatching { cursor.canonicalPath }.getOrDefault(cursor.absolutePath)
@@ -448,7 +578,7 @@ object RevFolderIncrementalEngine {
                     message = "Missing ancestor backup directory: ${cursor.name}"
                 )
             }
-            val mf = readManifest(File(cursor, MANIFEST_FILE), passphrase)
+            val mf = readManifest(File(cursor, MANIFEST_FILE), passphrase, allCandidates)
             if (mf == null) {
                 missing += File(cursor, MANIFEST_FILE).absolutePath
                 return ChainValidationResult(
@@ -458,6 +588,17 @@ object RevFolderIncrementalEngine {
                     message = "Missing manifest in backup ${cursor.name}"
                 )
             }
+            val prevChildMs = childCreatedMs
+            if (prevChildMs != null && prevChildMs > 0L && mf.createdAtMs > 0L && prevChildMs < mf.createdAtMs) {
+                return ChainValidationResult(
+                    valid = false,
+                    chain = emptyList(),
+                    message = "Timestamp not monotonic: $childName ($prevChildMs) < ${cursor.name} (${mf.createdAtMs})"
+                )
+            }
+            childCreatedMs = mf.createdAtMs
+            childName = cursor.name
+
             if (mf.archiveFile.isNotBlank()) {
                 val arc = File(cursor, mf.archiveFile)
                 if (!arc.exists() || !arc.isFile) {
@@ -470,6 +611,14 @@ object RevFolderIncrementalEngine {
             if (mf.isBaseSnapshot) {
                 reachedBase = true
                 break
+            }
+            if (mf.parentBackupId.isBlank() && mf.parentRef.isBlank()) {
+                return ChainValidationResult(
+                    valid = false,
+                    chain = emptyList(),
+                    missingFiles = missing,
+                    message = "Incremental backup missing parentBackupId: ${cursor.name}"
+                )
             }
             cursor = resolveRelativeOrFallbackDir(
                 parentDir = cursor.parentFile,
@@ -503,25 +652,39 @@ object RevFolderIncrementalEngine {
 
     /**
      * Validates and replays BaseBackup -> ... -> target IncrementalBackup in chronological order,
-     * verifying every archive's SHA-256 checksum before unpacking, applying deltas, and removing
-     * files recorded in `deleted_paths` (propagating errors instead of swallowing them).
+     * verifying every archive's SHA-256 checksum before unpacking, applying deltas, removing
+     * files recorded in `deleted_paths`, and honouring [FolderRestoreStrategy]:
+     * - [FolderRestoreStrategy.MISSING_ONLY]: preserves all files already present in [targetDir] before restore.
+     * - [FolderRestoreStrategy.OVERWRITE]: overwrites backed-up files and replays chain `deleted_paths` without touching untracked extraneous files.
+     * - [FolderRestoreStrategy.CLEAN_SYNC] (Swift `FULL_RESTORE`): extracts first and removes extraneous files/directories ONLY after all steps complete without error.
      */
     fun restoreIncrementalChain(
         ref: String,
         targetDir: File,
         passphrase: String = "",
+        strategy: FolderRestoreStrategy = FolderRestoreStrategy.OVERWRITE,
+        candidatePassphrases: List<String> = emptyList(),
         onProgress: (percent: Int, currentItem: String) -> Unit = { _, _ -> }
     ): Int {
-        val validation = validateChain(File(ref), passphrase)
+        val allCandidates = buildCandidateList(passphrase, candidatePassphrases)
+        val leafDir = File(ref)
+        val validation = validateChain(leafDir, passphrase, allCandidates)
         require(validation.valid && validation.chain.isNotEmpty()) {
             "ERR_CHAIN_INVALID: ${validation.message.ifBlank { "Incremental backup chain empty or invalid for $ref" }}"
         }
         val chain = validation.chain
 
-        // Pre-verify every archive's SHA-256 across the chain BEFORE modifying targetDir
-        val stepManifests = chain.map { stepDir ->
-            val mf = readManifest(File(stepDir, MANIFEST_FILE), passphrase)
+        // Pre-verify every archive's SHA-256 and resolve working passphrase across the chain BEFORE modifying targetDir
+        data class StepPlan(
+            val stepDir: File,
+            val mf: IncManifest,
+            val archivePassphrase: String
+        )
+
+        val stepPlans = chain.map { stepDir ->
+            val mf = readManifest(File(stepDir, MANIFEST_FILE), passphrase, allCandidates)
                 ?: throw IOException("ERR_CHAIN_INVALID: Missing or corrupt manifest in ${stepDir.name}")
+            var stepPass = passphrase
             if (mf.archiveFile.isNotBlank()) {
                 val arcFile = File(stepDir, mf.archiveFile)
                 if (!arcFile.exists()) {
@@ -535,38 +698,66 @@ object RevFolderIncrementalEngine {
                         )
                     }
                 }
+                if (RevVaultCrypto.isEncryptedContainer(arcFile)) {
+                    stepPass = RevPasswordKeyring.resolveWorkingPassphrase(arcFile, allCandidates)?.first
+                        ?: passphrase.ifBlank { allCandidates.firstOrNull().orEmpty() }
+                    if (stepPass.isBlank()) {
+                        throw SecurityException("ERR_PASSPHRASE_REQUIRED: Passphrase required for encrypted chain archive '${arcFile.name}'")
+                    }
+                } else {
+                    stepPass = ""
+                }
             }
-            stepDir to mf
+            StepPlan(stepDir, mf, stepPass)
+        }
+
+        val skipExistingMode = strategy == FolderRestoreStrategy.MISSING_ONLY
+        val cleanSyncMode = strategy == FolderRestoreStrategy.CLEAN_SYNC
+        val preExistingOnDisk: Set<String> = if (skipExistingMode && targetDir.exists()) {
+            collectExistingRelativeFiles(targetDir)
+        } else {
+            emptySet()
         }
 
         targetDir.mkdirs()
         var totalEntries = 0
-        stepManifests.forEachIndexed { idx, (stepDir, mf) ->
+        stepPlans.forEachIndexed { idx, plan ->
+            val (stepDir, mf, stepPass) = plan
             if (mf.archiveFile.isNotBlank()) {
                 val arcFile = File(stepDir, mf.archiveFile)
                 if (arcFile.exists()) {
-                    val stats = RevArchiveEngine.unpackArchiveToTargets(
-                        archiveFile = arcFile,
-                        targets = listOf(
-                            RevArchiveEngine.RestoreTarget(
-                                archivePrefix = "",
-                                targetDir = targetDir,
-                                restoreSelinux = false,
-                                requireExplicitOwnership = false
-                            )
-                        ),
-                        passphrase = passphrase,
-                        cleanRestore = false,
-                        onProgress = { pct, item, _, _ ->
-                            val overall = ((idx * 100) + pct) / chain.size.coerceAtLeast(1)
-                            onProgress(overall, item)
+                    val stats = try {
+                        RevArchiveEngine.unpackArchiveToTargets(
+                            archiveFile = arcFile,
+                            targets = listOf(
+                                RevArchiveEngine.RestoreTarget(
+                                    archivePrefix = "",
+                                    targetDir = targetDir,
+                                    restoreSelinux = false,
+                                    requireExplicitOwnership = false
+                                )
+                            ),
+                            passphrase = stepPass,
+                            cleanRestore = false,
+                            skipExisting = false,
+                            excludeRelPaths = preExistingOnDisk,
+                            onProgress = { pct, item, _, _ ->
+                                val overall = ((idx * 100) + pct) / chain.size.coerceAtLeast(1)
+                                onProgress(overall, item)
+                            }
+                        )
+                    } catch (e: IllegalStateException) {
+                        if (e.message?.startsWith("ERR_EMPTY_ARCHIVE") == true) {
+                            RevArchiveEngine.ArchiveStats(entriesProcessed = 0, bytesProcessed = 0L, encrypted = stepPass.isNotBlank())
+                        } else {
+                            throw e
                         }
-                    )
+                    }
                     totalEntries += stats.entriesProcessed
                 }
             }
             mf.deletedPaths.forEach { rel ->
-                if (rel.isNotBlank()) {
+                if (rel.isNotBlank() && !(skipExistingMode && rel in preExistingOnDisk)) {
                     val dead = RevSecurityGuards.requirePathUnderTarget(targetDir, rel)
                     if (RevPosixFs.isReadableLinkOrFile(dead)) {
                         val deleted = RevPosixFs.deleteRecursivelyNoFollow(dead)
@@ -577,11 +768,74 @@ object RevFolderIncrementalEngine {
                 }
             }
         }
+
+        // Swift FULL_RESTORE parity: remove extraneous files/directories ONLY after all chain steps succeed
+        if (cleanSyncMode && targetDir.exists()) {
+            val leafIndexFile = File(leafDir, INDEX_FILE)
+            if (leafIndexFile.exists()) {
+                val expectedSet = buildExpectedTreePaths(readIndex(leafIndexFile).keys)
+                pruneExtraneousPaths(targetDir, "", expectedSet)
+            }
+        }
+
         onProgress(100, targetDir.name)
         return totalEntries
     }
 
     fun resolveChain(leafDir: File): List<File> = validateChain(leafDir).chain
+
+    private fun buildCandidateList(primary: String, extras: List<String>): List<String> = buildList {
+        if (primary.isNotBlank()) add(primary)
+        for (p in extras) {
+            if (p.isNotBlank() && p !in this) add(p)
+        }
+    }
+
+    private fun collectExistingRelativeFiles(root: File): Set<String> {
+        val out = HashSet<String>()
+        fun walk(dir: File, relBase: String) {
+            val children = dir.listFiles() ?: return
+            for (child in children) {
+                val rel = if (relBase.isEmpty()) child.name else "$relBase/${child.name}"
+                val st = RevPosixFs.fastStat(child)
+                if (st.kind == RevPosixFs.PosixFileKind.DIRECTORY) {
+                    walk(child, rel)
+                } else {
+                    out.add(rel)
+                }
+            }
+        }
+        walk(root, "")
+        return out
+    }
+
+    private fun buildExpectedTreePaths(leafRelPaths: Collection<String>): Set<String> {
+        val expected = HashSet<String>(leafRelPaths.size * 2)
+        for (p in leafRelPaths) {
+            var cur = p.trim('/')
+            while (cur.isNotEmpty()) {
+                if (!expected.add(cur)) break
+                cur = cur.substringBeforeLast('/', "")
+            }
+        }
+        return expected
+    }
+
+    private fun pruneExtraneousPaths(dir: File, relBase: String, expectedPaths: Set<String>) {
+        val children = dir.listFiles() ?: return
+        for (child in children) {
+            val rel = if (relBase.isEmpty()) child.name else "$relBase/${child.name}"
+            val st = RevPosixFs.fastStat(child)
+            if (st.kind == RevPosixFs.PosixFileKind.DIRECTORY) {
+                pruneExtraneousPaths(child, rel, expectedPaths)
+                if (rel !in expectedPaths) {
+                    RevPosixFs.deleteRecursivelyNoFollow(child)
+                }
+            } else if (rel !in expectedPaths) {
+                RevPosixFs.deleteRecursivelyNoFollow(child)
+            }
+        }
+    }
 
     private fun resolveRelativeOrFallbackDir(
         parentDir: File?,
@@ -612,12 +866,16 @@ object RevFolderIncrementalEngine {
         return null
     }
 
-    private fun findLatestForSource(pathBackupsRoot: File, sourcePath: String): File? {
+    private fun findLatestForSource(
+        pathBackupsRoot: File,
+        sourcePath: String,
+        candidatePassphrases: List<String> = emptyList()
+    ): File? {
         val normSrc = runCatching { File(sourcePath).canonicalPath }.getOrDefault(sourcePath)
         return pathBackupsRoot.listFiles()
             ?.filter { it.isDirectory && File(it, MANIFEST_FILE).exists() && File(it, INDEX_FILE).exists() }
             ?.mapNotNull { dir ->
-                val mf = readManifest(File(dir, MANIFEST_FILE)) ?: return@mapNotNull null
+                val mf = readManifest(File(dir, MANIFEST_FILE), "", candidatePassphrases) ?: return@mapNotNull null
                 if (mf.engine != "revcore-incremental") return@mapNotNull null
                 val src = runCatching { File(mf.sourcePath).canonicalPath }.getOrDefault(mf.sourcePath)
                 if (src != normSrc) return@mapNotNull null
@@ -627,16 +885,33 @@ object RevFolderIncrementalEngine {
             ?.first
     }
 
-    private fun readManifest(file: File, passphrase: String = ""): IncManifest? {
+    private fun readManifest(
+        file: File,
+        passphrase: String = "",
+        candidatePassphrases: List<String> = emptyList()
+    ): IncManifest? {
         if (!file.exists()) return null
         val publicText = runCatching { file.readText() }.getOrNull() ?: return null
         val publicObj = runCatching { parseJsonObject(publicText) }.getOrNull() ?: return null
         val dir = file.parentFile
-        val sealedObj = if (dir != null && passphrase.isNotBlank() && File(dir, RevSealedMetadata.SEALED_META_FILE).exists()) {
-            runCatching {
-                val raw = String(RevVaultCrypto.decryptBytes(File(dir, RevSealedMetadata.SEALED_META_FILE).readBytes(), passphrase), Charsets.UTF_8)
-                parseJsonObject(raw)
-            }.getOrNull()
+        val allCandidates = buildCandidateList(passphrase, candidatePassphrases)
+        val sealedFile = if (dir != null) File(dir, RevSealedMetadata.SEALED_META_FILE) else null
+        val sealedObj = if (sealedFile != null && sealedFile.exists() && allCandidates.isNotEmpty()) {
+            var decoded: Map<String, Any?>? = null
+            val sealedBytes = runCatching { sealedFile.readBytes() }.getOrNull()
+            if (sealedBytes != null) {
+                for (cand in allCandidates) {
+                    val attempt = runCatching {
+                        val raw = String(RevVaultCrypto.decryptBytes(sealedBytes, cand), Charsets.UTF_8)
+                        parseJsonObject(raw)
+                    }.getOrNull()
+                    if (attempt != null) {
+                        decoded = attempt
+                        break
+                    }
+                }
+            }
+            decoded
         } else null
 
         fun pickString(key: String): String =
@@ -648,10 +923,10 @@ object RevFolderIncrementalEngine {
                 ?: publicObj.jsonStringList(key)
 
         val inferredArchive = pickString("archive_file").ifBlank {
-            when {
-                dir != null && File(dir, "path.tar.zst.rvb2").exists() -> "path.tar.zst.rvb2"
-                dir != null && File(dir, "path.tar.zst").exists() -> "path.tar.zst"
-                else -> ""
+            if (dir != null) {
+                RevArchiveEngine.findArchiveFile(dir, "path")?.name.orEmpty()
+            } else {
+                ""
             }
         }
         val shaFromRoot = pickString("sha256")
@@ -674,7 +949,10 @@ object RevFolderIncrementalEngine {
             parentRef = pickString("parent_ref"),
             archiveFile = inferredArchive,
             archiveSha256 = shaFromRoot.ifBlank { shaFromParts },
-            deletedPaths = pickArray("deleted_paths")
+            deletedPaths = pickArray("deleted_paths"),
+            filesAdded = pickArray("files_added"),
+            filesModified = pickArray("files_modified"),
+            directoriesDeleted = pickArray("directories_deleted")
         )
     }
 

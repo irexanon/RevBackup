@@ -428,11 +428,45 @@ class UnifiedBackupStore(val vault: RevVaultStore) {
     suspend fun deleteBackup(ref: String, forceUnlock: Boolean = false): Boolean = withContext(Dispatchers.IO) {
         val dir = File(ref)
         if (!isValidBackupDir(dir)) return@withContext false
-        val mf = inspectBackup(ref)
+        val mf = inspectBackupWithStoredKeys(dir) ?: inspectBackup(ref)
         val isLocked = (mf?.locked == true) ||
             File(dir, ".protectedBackup").exists() ||
             File(dir, ".locked").exists()
         if (isLocked && !forceUnlock) return@withContext false
+
+        // Never orphan surviving incremental folder deltas by deleting a live BASE or parent ancestor
+        if (mf?.kind == BackupKind.FOLDER && mf.folderMeta?.engine == "revcore-incremental") {
+            val targetIds = setOfNotNull(
+                mf.backupId.takeIf { it.isNotBlank() },
+                dir.name.takeIf { it.isNotBlank() },
+                dir.absolutePath
+            )
+            val siblings = listBackups(BackupKind.FOLDER, mf.scopeId, refreshIndex = false)
+            val hasLiveDescendant = siblings.any { other ->
+                if (other.ref == mf.ref || other.ref == dir.absolutePath) return@any false
+                val ofm = other.folderMeta ?: return@any false
+                if (ofm.engine != "revcore-incremental" || ofm.backupType != FolderBackupType.INCREMENTAL) return@any false
+                val parentCandidates = setOfNotNull(
+                    ofm.parentBackupId.takeIf { it.isNotBlank() },
+                    ofm.baseBackupId.takeIf { it.isNotBlank() },
+                    ofm.parentRef.takeIf { it.isNotBlank() },
+                    ofm.baseRef.takeIf { it.isNotBlank() },
+                    ofm.parentRef.takeIf { it.isNotBlank() }?.let { File(it).name },
+                    ofm.baseRef.takeIf { it.isNotBlank() }?.let { File(it).name }
+                )
+                parentCandidates.any { it in targetIds }
+            }
+            if (hasLiveDescendant) {
+                vault.appendAudit(
+                    "delete-backup",
+                    mf.scopeId,
+                    "blocked",
+                    "Refused to delete live incremental ancestor ${dir.name} while dependent delta backups exist",
+                    "ERR_CHAIN_ANCESTOR_IN_USE"
+                )
+                return@withContext false
+            }
+        }
 
         val ok = dir.deleteRecursively()
         if (ok) {
@@ -578,7 +612,13 @@ class UnifiedBackupStore(val vault: RevVaultStore) {
             }
         }
 
-        val toDelete = candidates.filter { it.ref !in keptRefs }
+        // Delete leaf-first (newest createdAtMs descending, INCREMENTAL before BASE) so entire expired chains delete cleanly
+        val toDelete = candidates
+            .filter { it.ref !in keptRefs }
+            .sortedWith(
+                compareByDescending<UnifiedManifest> { it.folderMeta?.backupType == FolderBackupType.INCREMENTAL }
+                    .thenByDescending { it.createdAtMs }
+            )
         var removed = 0
         toDelete.forEach { mf ->
             if (deleteBackup(mf.ref)) removed++

@@ -367,6 +367,7 @@ class RevVaultStore(val env: EngineEnvironment) {
                 foldersIncludeHidden = o.optBoolean("folders_include_hidden", false),
                 foldersSkipCache = o.optBoolean("folders_skip_cache", true),
                 foldersPreserveTimestamps = o.optBoolean("folders_preserve_timestamps", true),
+                foldersEncrypt = o.optBoolean("folders_encrypt", true),
                 autoCloudUpload = o.optBoolean("auto_cloud_upload", false),
                 autoCloudWifiOnly = o.optBoolean("auto_cloud_wifi_only", true),
                 testPdras = o.optBoolean("test_pdras", false),
@@ -455,6 +456,7 @@ class RevVaultStore(val env: EngineEnvironment) {
             put("folders_include_hidden", cfg.foldersIncludeHidden)
             put("folders_skip_cache", cfg.foldersSkipCache)
             put("folders_preserve_timestamps", cfg.foldersPreserveTimestamps)
+            put("folders_encrypt", cfg.foldersEncrypt)
             put("auto_cloud_upload", cfg.autoCloudUpload)
             put("auto_cloud_wifi_only", cfg.autoCloudWifiOnly)
             put("test_pdras", cfg.testPdras)

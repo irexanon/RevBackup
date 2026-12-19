@@ -104,7 +104,8 @@ sealed interface EngineRestoreRequest {
     data class SafTree(
         val ref: String,
         val targetTreeUri: Uri? = null,
-        val password: String = ""
+        val password: String = "",
+        val strategy: FolderRestoreStrategy = FolderRestoreStrategy.OVERWRITE
     ) : EngineRestoreRequest
 
     data class AdbTree(

@@ -20,6 +20,7 @@ import com.revbackup.core.daemon.RevDaemonClient
 import com.revbackup.core.engine.RevVaultStore
 import com.revbackup.core.model.CallLogPreviewItem
 import com.revbackup.core.model.CompressionCodec
+import com.revbackup.core.model.FolderRestoreStrategy
 import com.revbackup.core.model.MessagePreviewItem
 import com.revbackup.core.model.PathBackupRecord
 import com.revbackup.core.model.OperationRunStatus
@@ -1055,6 +1056,7 @@ class RevPhoneDataEngine(
         ref: String,
         targetTreeUri: Uri?,
         passphrase: String = "",
+        strategy: FolderRestoreStrategy = FolderRestoreStrategy.OVERWRITE,
         onProgress: (Int, String, String) -> Unit = { _, _, _ -> }
-    ): Result<String> = safTreeEngine.restoreSafFolderTree(ref, targetTreeUri, passphrase, onProgress)
+    ): Result<String> = safTreeEngine.restoreSafFolderTree(ref, targetTreeUri, passphrase, strategy, onProgress)
 }

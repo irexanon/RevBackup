@@ -251,16 +251,34 @@ internal class RevSpecialAndPathCoordinator(
         launchTrackedOp(opid, title, "path-backup", "path-backup", sourcePath) {
             val startMs = System.currentTimeMillis()
             val cfg = store.readConfig()
-            val effectiveCompression = compression.ifBlank { cfg.folderCompression }
-            val effectivePass = password.ifBlank { store.readGlobalPassphrase() }
+            val hostPrefs = runCatching { env.readHostPrefs() }.getOrDefault(com.revbackup.core.api.PhoneDataEnginePrefs())
+            val effectiveCompression = compression.ifBlank { cfg.folderCompression.ifBlank { hostPrefs.folderCompression } }
+            val effectivePass = if (password.isNotBlank()) {
+                password
+            } else if (cfg.foldersEncrypt && hostPrefs.foldersEncrypt) {
+                store.readGlobalPassphrase()
+            } else {
+                ""
+            }
             val backend = resolveActiveDaemonBackend()
             val folderId = UnifiedManifestCodec.computeFolderId(sourcePath)
             val slug = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "folder" }
-            val canDirectRead = File(sourcePath).canRead()
-            val preflightErr: Throwable? = if (!dryRun && canDirectRead) {
-                val estBytes = if (File(sourcePath).isDirectory) store.calculateDirectorySize(File(sourcePath)) else File(sourcePath).length()
-                store.checkFreeSpaceBytes(estBytes).exceptionOrNull()
-            } else null
+            val srcFile = File(sourcePath)
+            val canDirectRead = srcFile.exists() && srcFile.canRead()
+            val preflightErr: Throwable? = when {
+                sourcePath.contains("..") ->
+                    IllegalArgumentException("ERR_BAD_PATH: Path cannot contain '..'")
+                !srcFile.exists() && (srcFile.parentFile?.canRead() == true || backend == null) ->
+                    IllegalArgumentException("ERR_NO_PATH: Source folder does not exist: $sourcePath")
+                mode.equals("incremental", ignoreCase = true) && canDirectRead && !srcFile.isDirectory ->
+                    IllegalArgumentException("ERR_NOT_DIRECTORY: Incremental backup requires a directory: $sourcePath")
+                !dryRun && canDirectRead -> {
+                    val estBytes = if (srcFile.isDirectory) store.calculateDirectorySize(srcFile) else srcFile.length()
+                    store.checkFreeSpaceBytes(estBytes).exceptionOrNull()
+                }
+                else -> null
+            }
+            var incrementalNoChanges = false
 
             val res: Result<PathBackupRecord> = when {
                 preflightErr != null -> Result.failure(preflightErr)
@@ -499,21 +517,25 @@ internal class RevSpecialAndPathCoordinator(
 
                 mode.equals("incremental", ignoreCase = true) && canDirectRead -> runCatching {
                     val inc = RevFolderIncrementalEngine.createUnifiedIncrementalBackup(
-                        sourceDir = File(sourcePath),
+                        sourceDir = srcFile,
                         unifiedStore = store.unifiedStore,
                         passphrase = effectivePass,
+                        candidatePassphrases = store.resolveCandidatePasswords(folderId, effectivePass),
+                        compression = effectiveCompression,
                         includeHidden = cfg.foldersIncludeHidden,
-                        excludeCache = cfg.foldersSkipCache
+                        excludeCache = cfg.foldersSkipCache,
+                        preserveTimestamps = cfg.foldersPreserveTimestamps
                     ) { pct, item ->
                         tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-backup", percent = pct, phase = "incremental", item = item))
                     }
+                    incrementalNoChanges = inc.noChanges
                     inc.manifest?.toPathBackupRecord() ?: PathBackupRecord(
                         ref = inc.outDir.absolutePath,
                         sourcePath = sourcePath,
                         createdAt = store.nowIso(),
                         sizeBytes = inc.archiveFile?.length() ?: 0L,
                         encrypted = effectivePass.isNotBlank(),
-                        compression = "zstd",
+                        compression = RevArchiveEngine.resolveCodecName(effectiveCompression),
                         mode = if (inc.isDelta) "incremental" else "base",
                         chainId = inc.baseRef
                     )
@@ -598,7 +620,11 @@ internal class RevSpecialAndPathCoordinator(
                 }
             }
             res.onSuccess { rec ->
-                val uploadTarget = cloudCoordinator.resolveUploadDestination(destId, cfg.autoCloudUpload, cfg.autoCloudWifiOnly)
+                val uploadTarget = if (incrementalNoChanges) {
+                    null
+                } else {
+                    cloudCoordinator.resolveUploadDestination(destId, cfg.autoCloudUpload, cfg.autoCloudWifiOnly)
+                }
                 var cloudNote = ""
                 if (uploadTarget != null) {
                     tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-backup", percent = 92, phase = "uploading", item = uploadTarget.first.name))
@@ -612,14 +638,23 @@ internal class RevSpecialAndPathCoordinator(
                         PartOutcome(
                             partId = "folder_payload",
                             label = displayName,
-                            status = PartOutcomeStatus.SUCCESS,
-                            bytesProcessed = rec.sizeBytes,
+                            status = if (incrementalNoChanges) PartOutcomeStatus.SKIPPED else PartOutcomeStatus.SUCCESS,
+                            bytesProcessed = if (incrementalNoChanges) 0L else rec.sizeBytes,
                             durationMs = elapsedMs
                         )
                     )
                 }
-                val finalPhase = if (rec.runStatus == OperationRunStatus.COMPLETED_WITH_ISSUES) "completed_with_issues" else "verified"
-                store.appendAudit("path-backup", sourcePath, rec.runStatus.name, "${rec.sourcePath}$cloudNote", "ERR_NONE", timing)
+                val finalPhase = when {
+                    incrementalNoChanges -> "no_changes"
+                    rec.runStatus == OperationRunStatus.COMPLETED_WITH_ISSUES -> "completed_with_issues"
+                    else -> "verified"
+                }
+                val summaryText = if (incrementalNoChanges) {
+                    "No changes detected since last backup (${rec.sourcePath})"
+                } else {
+                    "${rec.sourcePath}$cloudNote"
+                }
+                store.appendAudit("path-backup", sourcePath, rec.runStatus.name, summaryText, "ERR_NONE", timing)
                 tracker.upsertOp(
                     OperationProgress(
                         opid = opid, title = title, type = "path-backup", percent = 100,
@@ -627,10 +662,13 @@ internal class RevSpecialAndPathCoordinator(
                         runStatus = rec.runStatus,
                         partResults = parts,
                         timingSpans = timing,
-                        summaryDetail = "${rec.sourcePath}$cloudNote"
+                        summaryDetail = summaryText
                     )
                 )
-                tracker.emitMessage("Backed up $displayName$cloudNote")
+                tracker.emitMessage(
+                    if (incrementalNoChanges) "No changes detected in $displayName"
+                    else "Backed up $displayName$cloudNote"
+                )
                 onRefreshVault()
             }.onFailure { err ->
                 if (err is CancellationException) throw err
@@ -693,22 +731,25 @@ internal class RevSpecialAndPathCoordinator(
             val cleanSync = strategy == FolderRestoreStrategy.CLEAN_SYNC
             val skipExisting = strategy == FolderRestoreStrategy.MISSING_ONLY
             val res = when {
-                hasSafUri -> phoneDataEngine.restoreSafFolderTree(ref, null, effectivePass) { pct, phase, item ->
+                hasSafUri -> phoneDataEngine.restoreSafFolderTree(ref, null, effectivePass, strategy) { pct, phase, item ->
                     tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-restore", percent = pct, phase = phase, item = item))
                 }
                 engineKind == "revcore-incremental" -> runCatching {
-                    val validation = RevFolderIncrementalEngine.validateChain(refDir, effectivePass)
+                    val validation = RevFolderIncrementalEngine.validateChain(refDir, effectivePass, candidatePasses)
                     if (!validation.valid) {
                         error("ERR_CHAIN_INVALID: ${validation.message}")
                     }
                     val dstDir = File(srcPath)
-                    if (cleanSync && dstDir.exists()) {
-                        dstDir.listFiles()?.forEach { it.deleteRecursively() }
-                    }
-                    val count = RevFolderIncrementalEngine.restoreIncrementalChain(ref, dstDir, effectivePass) { pct, item ->
+                    val count = RevFolderIncrementalEngine.restoreIncrementalChain(
+                        ref = ref,
+                        targetDir = dstDir,
+                        passphrase = effectivePass,
+                        strategy = strategy,
+                        candidatePassphrases = candidatePasses
+                    ) { pct, item ->
                         tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-restore", percent = pct, phase = "restoring", item = item))
                     }
-                    "Restored incremental folder chain (${validation.chain.size} steps, $count entries) to $srcPath"
+                    "Restored incremental folder chain (${validation.chain.size} steps, $count entries, ${strategy.apiKey}) to $srcPath"
                 }
                 engineKind == "revcore-snapshot" -> runCatching {
                     val repoDir = primaryPart?.snapshotRepo.orEmpty().ifBlank { mfObj?.optString("snapshot_repo").orEmpty() }
@@ -720,11 +761,15 @@ internal class RevSpecialAndPathCoordinator(
                     } else effectivePass
                     val dstFile = File(srcPath)
                     if (dstFile.canWrite() || (dstFile.parentFile?.canWrite() == true)) {
-                        if (cleanSync && dstFile.exists()) {
-                            dstFile.listFiles()?.forEach { it.deleteRecursively() }
-                        }
-                        val count = RevSnapshotEngine.restoreSnapshot(File(repoDir), snapId, dstFile, passForSnap)
-                        "Restored snapshot ($count entries) to $srcPath"
+                        val count = RevSnapshotEngine.restoreSnapshot(
+                            repoDir = File(repoDir),
+                            snapshotId = snapId,
+                            targetDir = dstFile,
+                            passphrase = passForSnap,
+                            cleanRestore = cleanSync,
+                            skipExisting = skipExisting
+                        )
+                        "Restored snapshot ($count entries, ${strategy.apiKey}) to $srcPath"
                     } else if (backend != null) {
                         val resolvedTarget = RevPathResolver.resolvePrivilegedPath(srcPath, userId = 0, isRooted = (backend == RevDaemonClient.Backend.ROOT))
                         val d = RevDaemonClient.restoreDaemonSnapshot(
@@ -740,8 +785,14 @@ internal class RevSpecialAndPathCoordinator(
                     val mirrorDir = File(primaryPart?.mirrorDir.orEmpty().ifBlank { ref })
                     val dstFile = File(srcPath)
                     if (dstFile.canWrite() || (dstFile.parentFile?.canWrite() == true)) {
-                        val stats = RevMirrorEngine.syncTree(mirrorDir, dstFile, excludeGlobs = listOf("manifest.json"), deleteExtraneous = cleanSync)
-                        "Restored mirror (${stats.copiedFiles} copied, ${stats.skippedUnchanged} unchanged) to $srcPath"
+                        val stats = RevMirrorEngine.syncTree(
+                            sourceDir = mirrorDir,
+                            mirrorDir = dstFile,
+                            excludeGlobs = listOf("manifest.json"),
+                            deleteExtraneous = cleanSync,
+                            skipExisting = skipExisting
+                        )
+                        "Restored mirror (${stats.copiedFiles} copied, ${stats.skippedUnchanged} unchanged, ${strategy.apiKey}) to $srcPath"
                     } else if (backend != null) {
                         val resolvedTarget = RevPathResolver.resolvePrivilegedPath(srcPath, userId = 0, isRooted = (backend == RevDaemonClient.Backend.ROOT))
                         val d = RevDaemonClient.syncDaemonMirror(
@@ -765,7 +816,7 @@ internal class RevSpecialAndPathCoordinator(
                     } else ""
                     val isRootBackend = (backend == RevDaemonClient.Backend.ROOT)
                     val resolvedTarget = RevPathResolver.resolvePrivilegedPath(srcPath, userId = 0, isRooted = isRootBackend)
-                    val d = if ((cleanSync || skipExisting) && archFile.exists() && archFile.canRead()) {
+                    val d = if (archFile.exists() && archFile.canRead()) {
                         val reqJson = JSONObject()
                             .put("passphrase", passForUnpack)
                             .put("cleanRestore", cleanSync)
@@ -840,7 +891,14 @@ internal class RevSpecialAndPathCoordinator(
         tracker.notifyForegroundStart(title)
         launchTrackedOp(opid, title, "path-backup", "saf-backup", treeUri.toString()) {
             val cfg = store.readConfig()
-            val effectivePass = password.ifBlank { store.readGlobalPassphrase() }
+            val hostPrefs = runCatching { env.readHostPrefs() }.getOrDefault(com.revbackup.core.api.PhoneDataEnginePrefs())
+            val effectivePass = if (password.isNotBlank()) {
+                password
+            } else if (cfg.foldersEncrypt && hostPrefs.foldersEncrypt) {
+                store.readGlobalPassphrase()
+            } else {
+                ""
+            }
             val res = phoneDataEngine.backupSafFolderTree(
                 treeUri = treeUri,
                 passphrase = effectivePass,
@@ -871,14 +929,33 @@ internal class RevSpecialAndPathCoordinator(
         return opid
     }
 
-    fun startSafPathRestore(ref: String, targetTreeUri: Uri?, password: String): String {
+    fun startSafPathRestore(
+        ref: String,
+        targetTreeUri: Uri?,
+        password: String,
+        strategy: FolderRestoreStrategy = FolderRestoreStrategy.OVERWRITE
+    ): String {
         val opid = "safrest-${UUID.randomUUID().toString().take(8)}"
         val title = "Folder Restore (SAF)"
         tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-restore", percent = 10))
         tracker.notifyForegroundStart(title)
         launchTrackedOp(opid, title, "path-restore", "saf-restore", ref) {
-            val effectivePass = password.ifBlank { store.readGlobalPassphrase() }
-            val res = phoneDataEngine.restoreSafFolderTree(ref, targetTreeUri, effectivePass) { pct, phase, item ->
+            val refDir = File(ref)
+            val unifiedMf = store.unifiedStore.inspectBackupWithStoredKeys(refDir, BackupKind.FOLDER, password)
+            val scopeKey = unifiedMf?.scopeId.orEmpty().ifBlank { "folder" }
+            val candidates = store.resolveCandidatePasswords(scopeKey, password)
+            val arcFile = unifiedMf?.parts?.firstOrNull { it.archiveFile.isNotBlank() }
+                ?.let { File(refDir, it.archiveFile) }
+                ?: File(refDir, "path.zip.rvb2")
+            val resolvedPass = if (unifiedMf != null && !unifiedMf.encrypted && !RevVaultCrypto.isEncryptedContainer(arcFile)) {
+                ""
+            } else if (arcFile.exists() && RevVaultCrypto.isEncryptedContainer(arcFile)) {
+                RevPasswordKeyring.resolveWorkingPassphrase(arcFile, candidates)?.first
+                    ?: password.ifBlank { candidates.firstOrNull().orEmpty() }
+            } else {
+                password.ifBlank { candidates.firstOrNull().orEmpty() }
+            }
+            val res = phoneDataEngine.restoreSafFolderTree(ref, targetTreeUri, resolvedPass, strategy) { pct, phase, item ->
                 tracker.upsertOp(OperationProgress(opid = opid, title = title, type = "path-restore", percent = pct, phase = phase, item = item))
             }
             res.onSuccess { msg ->

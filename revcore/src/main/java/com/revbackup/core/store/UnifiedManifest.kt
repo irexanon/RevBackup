@@ -144,8 +144,13 @@ data class UnifiedFolderMeta(
     val baseRef: String = "",
     val parentRef: String = "",
     val changedCount: Int = 0,
+    val addedCount: Int = 0,
+    val modifiedCount: Int = 0,
     val unchangedSkipped: Int = 0,
+    val filesAdded: List<String> = emptyList(),
+    val filesModified: List<String> = emptyList(),
     val deletedPaths: List<String> = emptyList(),
+    val directoriesDeleted: List<String> = emptyList(),
     val includeHidden: Boolean = false,
     val skipCache: Boolean = true,
     val preserveTimestamps: Boolean = true,
@@ -451,8 +456,13 @@ object UnifiedManifestCodec {
                 put("base_ref", fm.baseRef)
                 put("parent_ref", fm.parentRef)
                 put("changed_count", fm.changedCount)
+                put("added_count", fm.addedCount)
+                put("modified_count", fm.modifiedCount)
                 put("unchanged_skipped", fm.unchangedSkipped)
+                put("files_added", JSONArray(fm.filesAdded))
+                put("files_modified", JSONArray(fm.filesModified))
                 put("deleted_paths", JSONArray(fm.deletedPaths))
+                put("directories_deleted", JSONArray(fm.directoriesDeleted))
                 put("include_hidden", fm.includeHidden)
                 put("skip_cache", fm.skipCache)
                 put("preserve_timestamps", fm.preserveTimestamps)
@@ -678,8 +688,13 @@ object UnifiedManifestCodec {
                         baseRef = json.optString("base_ref", ""),
                         parentRef = json.optString("parent_ref", ""),
                         changedCount = json.optInt("changed_count", 0),
+                        addedCount = json.optInt("added_count", 0),
+                        modifiedCount = json.optInt("modified_count", 0),
                         unchangedSkipped = json.optInt("unchanged_skipped", 0),
+                        filesAdded = readStringList(json, "files_added"),
+                        filesModified = readStringList(json, "files_modified"),
                         deletedPaths = readStringList(json, "deleted_paths"),
+                        directoriesDeleted = readStringList(json, "directories_deleted"),
                         includeHidden = json.optBoolean("include_hidden", false),
                         skipCache = json.optBoolean("skip_cache", true),
                         preserveTimestamps = json.optBoolean("preserve_timestamps", true),

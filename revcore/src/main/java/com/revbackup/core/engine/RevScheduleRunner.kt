@@ -326,14 +326,24 @@ internal class RevScheduleRunner(
                 "folders", "folder" -> {
                     val path = job.folderPath.trim()
                     if (path.isBlank()) return@catching "No folder configured on '${job.name}'."
-                    val pass = if (cfg.encryptDataDefault) store.readGlobalPassphrase() else ""
+                    val hostPrefs = runCatching { env.readHostPrefs() }.getOrDefault(com.revbackup.core.api.PhoneDataEnginePrefs())
+                    val pass = if (cfg.foldersEncrypt && hostPrefs.foldersEncrypt) store.readGlobalPassphrase() else ""
                     val opid = if (path.startsWith("content://")) {
                         specialCoordinator.startSafPathBackup(Uri.parse(path), pass, job.destId)
                     } else {
-                        specialCoordinator.startPathBackup(path, cfg.folderCompression, pass, job.destId)
+                        val folderId = com.revbackup.core.store.UnifiedManifestCodec.computeFolderId(path)
+                        val usesIncremental = store.unifiedStore.listFolderUnifiedBackups(folderId)
+                            .any { it.folderMeta?.engine == "revcore-incremental" }
+                        specialCoordinator.startPathBackup(
+                            sourcePath = path,
+                            compression = cfg.folderCompression,
+                            password = pass,
+                            destId = job.destId,
+                            mode = if (usesIncremental) "incremental" else "full"
+                        )
                     }
                     observeManualScheduleOp(job, opid, "Scheduled folder backup ($path)") {
-                        if (!path.startsWith("content://") && job.keepCount > 0) {
+                        if (job.keepCount > 0) {
                             browser.prunePathBackups(path, job.keepCount)
                         }
                     }
@@ -873,7 +883,8 @@ internal class RevScheduleRunner(
                     val msg = "No folder path configured on '${job.name}'"
                     return ScheduledJobOutcome(OperationRunStatus.FAILED, 0, 1, msg, msg)
                 }
-                val pass = store.readGlobalPassphrase()
+                val pass = if (cfg.foldersEncrypt && prefs.foldersEncrypt) store.readGlobalPassphrase() else ""
+                var incrementalNoChanges = false
                 val res = if (path.startsWith("content://")) {
                     phoneDataEngine.backupSafFolderTree(
                         treeUri = Uri.parse(path),
@@ -884,18 +895,48 @@ internal class RevScheduleRunner(
                         compression = cfg.folderCompression
                     )
                 } else {
-                    browser.backupPath(
-                        sourcePath = path, passphrase = pass,
-                        includeHidden = cfg.foldersIncludeHidden, skipCache = cfg.foldersSkipCache,
-                        preserveTimestamps = cfg.foldersPreserveTimestamps,
-                        compression = cfg.folderCompression
-                    ) { _, _, _ -> }
+                    val folderId = com.revbackup.core.store.UnifiedManifestCodec.computeFolderId(path)
+                    val usesIncremental = store.unifiedStore.listFolderUnifiedBackups(folderId)
+                        .any { it.folderMeta?.engine == "revcore-incremental" }
+                    val srcDir = File(path)
+                    if (usesIncremental && srcDir.isDirectory && srcDir.canRead()) {
+                        runCatching {
+                            val inc = com.revbackup.core.archive.RevFolderIncrementalEngine.createUnifiedIncrementalBackup(
+                                sourceDir = srcDir,
+                                unifiedStore = store.unifiedStore,
+                                passphrase = pass,
+                                candidatePassphrases = store.resolveCandidatePasswords(folderId, pass),
+                                compression = cfg.folderCompression,
+                                includeHidden = cfg.foldersIncludeHidden,
+                                excludeCache = cfg.foldersSkipCache,
+                                preserveTimestamps = cfg.foldersPreserveTimestamps
+                            )
+                            incrementalNoChanges = inc.noChanges
+                            inc.manifest?.toPathBackupRecord() ?: PathBackupRecord(
+                                ref = inc.outDir.absolutePath,
+                                sourcePath = path,
+                                createdAt = store.nowIso(),
+                                sizeBytes = inc.archiveFile?.length() ?: 0L,
+                                encrypted = pass.isNotBlank(),
+                                compression = cfg.folderCompression,
+                                mode = if (inc.isDelta) "incremental" else "base",
+                                chainId = inc.baseRef
+                            )
+                        }.onFailure { if (it is CancellationException) throw it }
+                    } else {
+                        browser.backupPath(
+                            sourcePath = path, passphrase = pass,
+                            includeHidden = cfg.foldersIncludeHidden, skipCache = cfg.foldersSkipCache,
+                            preserveTimestamps = cfg.foldersPreserveTimestamps,
+                            compression = cfg.folderCompression
+                        ) { _, _, _ -> }
+                    }
                 }
                 return res.fold(
                     onSuccess = { rec ->
                         var effectiveStatus = rec.runStatus
                         var cloudErr = ""
-                        if (uploadTarget != null && rec.runStatus != OperationRunStatus.FAILED) {
+                        if (!incrementalNoChanges && uploadTarget != null && rec.runStatus != OperationRunStatus.FAILED) {
                             val upRes = cloudCoordinator.uploadDirToDestination(uploadTarget.first, uploadTarget.second, "_paths", File(rec.ref))
                             if (upRes.isFailure) {
                                 cloudErr = "Cloud upload failed: ${upRes.exceptionOrNull()?.message ?: "unknown error"}"
@@ -904,7 +945,7 @@ internal class RevScheduleRunner(
                                 }
                             }
                         }
-                        if (!path.startsWith("content://") && job.keepCount > 0 && rec.runStatus == OperationRunStatus.SUCCESS) {
+                        if (!incrementalNoChanges && job.keepCount > 0 && rec.runStatus == OperationRunStatus.SUCCESS) {
                             browser.prunePathBackups(path, job.keepCount)
                         }
                         val errMsg = listOfNotNull(
@@ -915,7 +956,8 @@ internal class RevScheduleRunner(
                             runStatus = effectiveStatus,
                             succeededCount = if (rec.runStatus == OperationRunStatus.FAILED) 0 else 1,
                             failedCount = if (rec.runStatus == OperationRunStatus.FAILED || cloudErr.isNotBlank()) 1 else 0,
-                            summary = "Scheduled folder backup ($path)",
+                            summary = if (incrementalNoChanges) "Scheduled folder backup ($path): no changes"
+                            else "Scheduled folder backup ($path)",
                             errorMessage = errMsg
                         )
                     },

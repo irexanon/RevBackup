@@ -1068,6 +1068,7 @@ object RevArchiveEngine {
         passphrase: String = "",
         cleanRestore: Boolean = false,
         skipExisting: Boolean = false,
+        excludeRelPaths: Set<String> = emptySet(),
         stagingParentDir: File? = null,
         expectedSha256: String = "",
         isCancelled: () -> Boolean = { false },
@@ -1097,6 +1098,7 @@ object RevArchiveEngine {
                     passphrase = "",
                     cleanRestore = cleanRestore,
                     skipExisting = skipExisting,
+                    excludeRelPaths = excludeRelPaths,
                     stagingParentDir = stagingParentDir ?: archiveFile.parentFile,
                     isCancelled = isCancelled,
                     onWarning = onWarning,
@@ -1124,6 +1126,7 @@ object RevArchiveEngine {
                 passphrase = "",
                 cleanRestore = cleanRestore,
                 skipExisting = skipExisting,
+                excludeRelPaths = excludeRelPaths,
                 stagingParentDir = stagingParentDir ?: archiveFile.parentFile,
                 preCommitVerify = {
                     val drainBuf = ByteArray(64 * 1024)
@@ -1159,6 +1162,7 @@ object RevArchiveEngine {
         passphrase: String = "",
         cleanRestore: Boolean = false,
         skipExisting: Boolean = false,
+        excludeRelPaths: Set<String> = emptySet(),
         stagingParentDir: File? = null,
         preCommitVerify: (() -> Unit)? = null,
         isCancelled: () -> Boolean = { false },
@@ -1371,7 +1375,9 @@ object RevArchiveEngine {
                         } else {
                             File(target.targetDir, relPath)
                         }
-                        if (skipExisting && type != '5'.code.toByte() && RevPosixFs.isReadableLinkOrFile(finalDestCheck)) {
+                        if (type != '5'.code.toByte() &&
+                            (relPath in excludeRelPaths || (skipExisting && RevPosixFs.isReadableLinkOrFile(finalDestCheck)))
+                        ) {
                             skippedExistingCount++
                             skipPayloadAndPadding(tarStream, entrySize, ioBuf)
                             continue
