@@ -78,6 +78,7 @@ internal object RevDaemonSystemOps {
                 .put("ok", true)
                 .put("installed", true)
                 .put("hidden", false)
+                .put("enabled", true)
                 .put("uid", activeUid)
         }
         val allRes = runFixedProcess(listOf("pm", "list", "packages", "-u", "-U", "--user", userId.toString(), packageName), 12)
@@ -86,6 +87,7 @@ internal object RevDaemonSystemOps {
             .put("ok", true)
             .put("installed", false)
             .put("hidden", hiddenUid >= 0)
+            .put("enabled", false)
             .put("uid", hiddenUid)
     }
 
@@ -182,17 +184,36 @@ internal object RevDaemonSystemOps {
     fun setPackageEnabledState(packageName: String, userId: Int, enabledState: Int): Boolean {
         if (!RevSecurityGuards.isValidPackageName(packageName) || userId < 0 || userId > 9999) return false
         if (RevSecurityGuards.isProtectedDaemonTarget(packageName)) return false
-        if (RevDaemonBinderFastOps.setApplicationEnabledSettingFast(packageName, userId, enabledState)) {
-            return true
-        }
-        val cmd = when (enabledState) {
-            android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-            android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER ->
+        val isDisabling = enabledState == android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
+            enabledState == android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
+        var applied = RevDaemonBinderFastOps.setApplicationEnabledSettingFast(packageName, userId, enabledState)
+        if (!applied) {
+            val cmd = if (isDisabling) {
                 listOf("pm", "disable-user", "--user", userId.toString(), packageName)
-            else ->
+            } else {
                 listOf("pm", "enable", "--user", userId.toString(), packageName)
+            }
+            applied = runFixedProcess(cmd, 10).first == 0
         }
-        return runFixedProcess(cmd, 10).first == 0
+        if (!isDisabling) {
+            val postState = queryPackageState(packageName, userId)
+            if (postState.has("enabled") && !postState.optBoolean("enabled", true)) {
+                android.util.Log.w(
+                    "RevDaemon",
+                    "Failed to enable $packageName due to manufacturer restrictions. Executing a workaround..."
+                )
+                RevDaemonBinderFastOps.setApplicationEnabledSettingFast(
+                    packageName,
+                    userId,
+                    android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                )
+                runFixedProcess(listOf("cmd", "package", "default-state", "--user", userId.toString(), packageName), 10)
+                val enableRes = runFixedProcess(listOf("cmd", "package", "enable", "--user", userId.toString(), packageName), 10)
+                val verifyAfter = queryPackageState(packageName, userId)
+                return verifyAfter.optBoolean("enabled", enableRes.first == 0)
+            }
+        }
+        return applied
     }
 
     fun readPackageSsaid(packageName: String, userId: Int): JSONObject {

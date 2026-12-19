@@ -105,6 +105,23 @@ class UnifiedBackupStore(val vault: RevVaultStore) {
             for (pkgDir in File(root, BackupKind.APP.rootSubdir).listFiles()?.filter { it.isDirectory }.orEmpty()) {
                 for (child in pkgDir.listFiles().orEmpty()) sweepDir(child)
             }
+            for (pkgDir in root.listFiles()?.filter { it.isDirectory && it.name !in reservedDirs && !it.name.startsWith(".") }.orEmpty()) {
+                for (child in pkgDir.listFiles().orEmpty()) {
+                    if (!child.isDirectory || child.name.startsWith(".")) continue
+                    if (isPendingBackupDir(child)) {
+                        sweepDir(child)
+                    } else if (!File(child, "manifest.json").exists() &&
+                        SbaLayoutManager.isValidBackupFolderName(child.name) &&
+                        !SbaLayoutManager.isValidBackupDir(child)
+                    ) {
+                        val ref = child.absolutePath
+                        if (runCatching { child.deleteRecursively() }.getOrDefault(false)) {
+                            cleaned++
+                            runCatching { vault.indexRepository.deleteUnifiedByRef(ref) }
+                        }
+                    }
+                }
+            }
             for (scopeDir in File(root, BackupKind.PHONE_DATA.rootSubdir).listFiles()?.filter { it.isDirectory }.orEmpty()) {
                 sweepDir(scopeDir)
                 for (child in scopeDir.listFiles().orEmpty()) sweepDir(child)
@@ -578,7 +595,7 @@ class UnifiedBackupStore(val vault: RevVaultStore) {
                 part.archiveFile.isNotBlank() &&
                 (part.partId.equals("apk", ignoreCase = true) ||
                     part.partId.equals("apks", ignoreCase = true) ||
-                    part.partId.equals("splits", ignoreCase = true))
+                    part.partId.equals("app", ignoreCase = true))
         }
 
     private fun scanDiskBackups(kind: BackupKind?, scopeId: String?): List<UnifiedManifest> {

@@ -164,14 +164,26 @@ object BackupPlanner {
 
     fun isAppUnchanged(app: AppEntry, latest: BackupRecord?): Boolean {
         if (latest == null) return false
-        return latest.versionCode == app.versionCode &&
-            latest.versionName == app.versionName &&
-            (latest.sizeBytes <= 0L || app.apkSizeBytes <= 0L || latest.sizeBytes >= (app.apkSizeBytes * 0.7).toLong())
+        if (latest.versionCode != app.versionCode || latest.versionName != app.versionName) return false
+        val baseApkLen = app.sourceDir.takeIf { it.isNotBlank() }?.let { java.io.File(it).takeIf(java.io.File::isFile)?.length() } ?: app.apkSizeBytes
+        val dir = latest.ref.takeIf { it.isNotBlank() }?.let { java.io.File(it) }
+        if (dir != null && com.revbackup.core.sba.SbaLayoutManager.isSbaBackupDir(dir) &&
+            !com.revbackup.core.sba.SbaLayoutManager.isLegacyBackupDir(dir)
+        ) {
+            val meta = runCatching { com.revbackup.core.sba.SbaLayoutManager.readMetadata(dir) }.getOrNull()
+            val savedBaseLen = meta?.parts?.get(com.revbackup.core.sba.SbaContainerFormat.PART_APP)?.sizeMirrored ?: 0L
+            if (savedBaseLen > 0L && baseApkLen > 0L && savedBaseLen != baseApkLen) return false
+            val savedHasSplits = com.revbackup.core.sba.SbaLayoutManager.findPartFile(
+                dir, com.revbackup.core.sba.SbaContainerFormat.PART_SPLITS, app.packageName
+            ) != null
+            if (savedHasSplits != app.isSplitApk) return false
+        }
+        return true
     }
 
     private fun isApkUnchanged(app: AppEntry, latest: BackupRecord?, item: BackupItemType): Boolean {
         if (latest == null || item != BackupItemType.APK) return false
-        return latest.versionCode > 0L && latest.versionCode == app.versionCode
+        return latest.versionCode > 0L && isAppUnchanged(app, latest)
     }
 
     private fun requiredBackupCapability(item: BackupItemType): Capability? = when (item) {

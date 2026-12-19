@@ -63,6 +63,8 @@ internal object RevDaemonBinderFastOps {
     @Volatile private var cachedPm: Any? = null
     @Volatile private var cachedPmGetAppInfoLong: Method? = null
     @Volatile private var cachedPmGetAppInfoInt: Method? = null
+    @Volatile private var cachedPmGetPkgInfoLong: Method? = null
+    @Volatile private var cachedPmGetPkgInfoInt: Method? = null
     @Volatile private var cachedPmSetInstaller: Method? = null
     @Volatile private var cachedPmGrantPerm: Method? = null
     @Volatile private var cachedPmRevokePerm: Method? = null
@@ -641,7 +643,41 @@ internal object RevDaemonBinderFastOps {
         return runCatching {
             val pm = getPackageManager() ?: return null
             val matchUninstalled = 0x00002000 // PackageManager.MATCH_UNINSTALLED_PACKAGES
-            val appInfo: ApplicationInfo? = if (Build.VERSION.SDK_INT >= 33) {
+            val getSharedLibs = 0x00000400 // PackageManager.GET_SHARED_LIBRARY_FILES
+            val flags = matchUninstalled or getSharedLibs
+            val pkgInfo: android.content.pm.PackageInfo? = runCatching {
+                if (Build.VERSION.SDK_INT >= 33) {
+                    val m = cachedPmGetPkgInfoLong ?: runCatching {
+                        pm.javaClass.getMethod(
+                            "getPackageInfo",
+                            String::class.java,
+                            Long::class.javaPrimitiveType,
+                            Int::class.javaPrimitiveType
+                        ).also { cachedPmGetPkgInfoLong = it }
+                    }.getOrNull()
+                    if (m != null) {
+                        m.invoke(pm, packageName, flags.toLong(), userId) as? android.content.pm.PackageInfo
+                    } else {
+                        val mInt = cachedPmGetPkgInfoInt ?: pm.javaClass.getMethod(
+                            "getPackageInfo",
+                            String::class.java,
+                            Int::class.javaPrimitiveType,
+                            Int::class.javaPrimitiveType
+                        ).also { cachedPmGetPkgInfoInt = it }
+                        mInt.invoke(pm, packageName, flags, userId) as? android.content.pm.PackageInfo
+                    }
+                } else {
+                    val mInt = cachedPmGetPkgInfoInt ?: pm.javaClass.getMethod(
+                        "getPackageInfo",
+                        String::class.java,
+                        Int::class.javaPrimitiveType,
+                        Int::class.javaPrimitiveType
+                    ).also { cachedPmGetPkgInfoInt = it }
+                    mInt.invoke(pm, packageName, flags, userId) as? android.content.pm.PackageInfo
+                }
+            }.getOrNull()
+
+            val appInfo: ApplicationInfo? = pkgInfo?.applicationInfo ?: if (Build.VERSION.SDK_INT >= 33) {
                 val m = cachedPmGetAppInfoLong ?: runCatching {
                     pm.javaClass.getMethod(
                         "getApplicationInfo",
@@ -651,7 +687,7 @@ internal object RevDaemonBinderFastOps {
                     ).also { cachedPmGetAppInfoLong = it }
                 }.getOrNull()
                 if (m != null) {
-                    m.invoke(pm, packageName, matchUninstalled.toLong(), userId) as? ApplicationInfo
+                    m.invoke(pm, packageName, flags.toLong(), userId) as? ApplicationInfo
                 } else {
                     val mInt = cachedPmGetAppInfoInt ?: pm.javaClass.getMethod(
                         "getApplicationInfo",
@@ -659,7 +695,7 @@ internal object RevDaemonBinderFastOps {
                         Int::class.javaPrimitiveType,
                         Int::class.javaPrimitiveType
                     ).also { cachedPmGetAppInfoInt = it }
-                    mInt.invoke(pm, packageName, matchUninstalled, userId) as? ApplicationInfo
+                    mInt.invoke(pm, packageName, flags, userId) as? ApplicationInfo
                 }
             } else {
                 val mInt = cachedPmGetAppInfoInt ?: pm.javaClass.getMethod(
@@ -668,7 +704,7 @@ internal object RevDaemonBinderFastOps {
                     Int::class.javaPrimitiveType,
                     Int::class.javaPrimitiveType
                 ).also { cachedPmGetAppInfoInt = it }
-                mInt.invoke(pm, packageName, matchUninstalled, userId) as? ApplicationInfo
+                mInt.invoke(pm, packageName, flags, userId) as? ApplicationInfo
             }
 
             if (appInfo == null) {
@@ -678,13 +714,35 @@ internal object RevDaemonBinderFastOps {
                     .put("hidden", false)
                     .put("uid", -1)
             } else {
-                val isInstalled = (appInfo.flags and FLAG_INSTALLED) != 0 && File(appInfo.sourceDir.orEmpty()).exists()
+                val srcFile = File(appInfo.sourceDir.orEmpty())
+                val isInstalled = (appInfo.flags and FLAG_INSTALLED) != 0 && srcFile.exists()
+                val vc = if (pkgInfo == null) {
+                    0L
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    pkgInfo.longVersionCode
+                } else {
+                    @Suppress("DEPRECATION")
+                    pkgInfo.versionCode.toLong()
+                }
+                val splits = appInfo.splitSourceDirs?.filter { it.isNotBlank() }.orEmpty()
+                val sharedApkLibs = appInfo.sharedLibraryFiles
+                    ?.filter { it.endsWith(".apk", ignoreCase = true) }
+                    .orEmpty()
                 JSONObject()
                     .put("ok", true)
                     .put("installed", isInstalled)
                     .put("hidden", !isInstalled && appInfo.uid > 0)
                     .put("enabled", appInfo.enabled)
+                    .put("isSystem", (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0)
                     .put("uid", appInfo.uid)
+                    .put("versionCode", vc)
+                    .put("versionName", pkgInfo?.versionName.orEmpty())
+                    .put("apkSize", if (srcFile.isFile) srcFile.length() else 0L)
+                    .put("sourceDir", appInfo.sourceDir.orEmpty())
+                    .put("splitSourceDirs", org.json.JSONArray(splits))
+                    .put("sharedLibraryFiles", org.json.JSONArray(sharedApkLibs))
+                    .put("hasSplits", splits.isNotEmpty())
+                    .put("hasSharedLibs", sharedApkLibs.isNotEmpty())
             }
         }.getOrNull()
     }

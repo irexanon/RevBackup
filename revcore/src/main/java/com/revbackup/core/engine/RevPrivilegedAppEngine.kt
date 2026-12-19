@@ -128,24 +128,73 @@ class RevPrivilegedAppEngine(
         backend: RevDaemonClient.Backend? = null
     ): Boolean = withContext(Dispatchers.IO) {
         if (latestBackup == null) return@withContext true
-        if (app.versionCode > latestBackup.versionCode && latestBackup.versionCode > 0L) {
+        if (latestBackup.versionCode > 0L && app.versionCode != latestBackup.versionCode) {
             return@withContext true
         }
-        val latestMs = UnifiedManifestCodec.parseIsoToMs(latestBackup.createdAt)
-        val apkMtime = File(app.sourceDir).takeIf { it.exists() }?.lastModified() ?: 0L
+        if (latestBackup.versionName.isNotBlank() && app.versionName.isNotBlank() && app.versionName != latestBackup.versionName) {
+            return@withContext true
+        }
+        val latestDir = File(latestBackup.ref)
+        val sbaMeta = if (com.revbackup.core.sba.SbaLayoutManager.isSbaBackupDir(latestDir) &&
+            !com.revbackup.core.sba.SbaLayoutManager.isLegacyBackupDir(latestDir)
+        ) {
+            runCatching { com.revbackup.core.sba.SbaLayoutManager.readMetadata(latestDir) }.getOrNull()
+        } else null
+
+        val baseApkFile = File(app.sourceDir).takeIf { it.isFile }
+        if (sbaMeta != null) {
+            val savedBaseSize = sbaMeta.parts[com.revbackup.core.sba.SbaContainerFormat.PART_APP]?.sizeMirrored ?: 0L
+            if (savedBaseSize > 0L && baseApkFile != null && baseApkFile.length() != savedBaseSize) {
+                return@withContext true
+            }
+            val backupHasSplits = com.revbackup.core.sba.SbaLayoutManager.findPartFile(
+                latestDir, com.revbackup.core.sba.SbaContainerFormat.PART_SPLITS, app.packageName
+            ) != null
+            if (app.splitSourceDirs.isNotEmpty() != backupHasSplits) return@withContext true
+            val backupHasLibs = com.revbackup.core.sba.SbaLayoutManager.findPartFile(
+                latestDir, com.revbackup.core.sba.SbaContainerFormat.PART_LIBS, app.packageName
+            ) != null
+            val currentHasApkLibs = app.sharedLibs.any { it.endsWith(".apk", ignoreCase = true) }
+            if (currentHasApkLibs != backupHasLibs) return@withContext true
+        }
+
+        val latestMs = sbaMeta?.dateBackupUpdated?.takeIf { it > 0L }
+            ?: UnifiedManifestCodec.parseIsoToMs(latestBackup.createdAt)
+        val apkMtime = baseApkFile?.lastModified() ?: 0L
         if (latestMs > 0L && apkMtime > latestMs) return@withContext true
+        if (latestMs > 0L && app.lastUpdateTimeMs > latestMs) return@withContext true
         if (latestMs > 0L && app.splitSourceDirs.any { File(it).takeIf(File::exists)?.lastModified()?.let { m -> m > latestMs } == true }) {
             return@withContext true
         }
-        if (backend == RevDaemonClient.Backend.ROOT) {
-            val marker = File(unified.scopeRoot(BackupKind.APP, app.packageName), ".scan_marker")
-            if (!marker.exists()) return@withContext true
-            val ceDir = "/data/user/$userId/${app.packageName}"
-            val res = RootShell.execRoot(
-                "find ${RootShell.shellSingleQuote(ceDir)} -maxdepth 4 -newer ${RootShell.shellSingleQuote(marker.absolutePath)} ! -path '*/cache*' ! -path '*/code_cache*' -print -quit 2>/dev/null || true",
-                timeoutSec = 6
-            )
-            if (res.stdout.isNotBlank()) return@withContext true
+
+        if (backend != null) {
+            val isDaemonRoot = RevDaemonClient.isDaemonRootUid(context, backend)
+            if (sbaMeta != null) {
+                if (isDaemonRoot) {
+                    val savedDatMirrored = sbaMeta.parts[com.revbackup.core.sba.SbaContainerFormat.PART_DAT]?.sizeMirrored ?: -1L
+                    if (savedDatMirrored >= 0L) {
+                        val ceBytes = RevDaemonClient.measurePathBytes(context, backend, "/data/user/$userId/${app.packageName}").coerceAtLeast(0L)
+                        val deBytes = RevDaemonClient.measurePathBytes(context, backend, "/data/user_de/$userId/${app.packageName}").coerceAtLeast(0L)
+                        // sizeMirrored tracks exact packed file payload; any mismatch indicates modified app data
+                        if (ceBytes != savedDatMirrored && (ceBytes + deBytes) != savedDatMirrored) {
+                            return@withContext true
+                        }
+                    }
+                }
+                val extChecks = listOf(
+                    com.revbackup.core.sba.SbaContainerFormat.PART_EXTDAT to "/data/media/$userId/Android/data/${app.packageName}",
+                    com.revbackup.core.sba.SbaContainerFormat.PART_EXP to "/data/media/$userId/Android/obb/${app.packageName}",
+                    com.revbackup.core.sba.SbaContainerFormat.PART_MED to "/data/media/$userId/Android/media/${app.packageName}"
+                )
+                for ((code, remotePath) in extChecks) {
+                    val savedMirrored = sbaMeta.parts[code]?.sizeMirrored ?: continue
+                    val liveBytes = RevDaemonClient.measurePathBytes(context, backend, remotePath).coerceAtLeast(0L)
+                    if (liveBytes != savedMirrored) return@withContext true
+                }
+            } else if (isDaemonRoot) {
+                val ceBytes = RevDaemonClient.measurePathBytes(context, backend, "/data/user/$userId/${app.packageName}").coerceAtLeast(0L)
+                if (app.dataSizeBytes > 0L && ceBytes != app.dataSizeBytes) return@withContext true
+            }
         }
         false
     }
@@ -195,13 +244,11 @@ class RevPrivilegedAppEngine(
         var skipDataForLimit = false
         var preMeasuredCeBytes = -1L
         var preMeasuredDeBytes = -1L
-        val abundantVaultSpace = runCatching {
-            android.os.StatFs(store.backupsRoot.absolutePath).availableBytes >= 4L * 1024L * 1024L * 1024L
-        }.getOrDefault(false)
-        val needStrictSpaceEstimate = !cfg.skipSpaceChecks && cfg.spacePreflight && !abundantVaultSpace
+        val needStrictSpaceEstimate = !cfg.skipSpaceChecks && cfg.spacePreflight
+        val isDaemonRoot = RevDaemonClient.isDaemonRootUid(context, backend)
 
         val timer = StageTimer()
-        if (backend == RevDaemonClient.Backend.ROOT &&
+        if (isDaemonRoot &&
             (BackupItemType.DATA in request.items || BackupItemType.DATA_DE in request.items)
         ) {
             val dataLimitMb = partLimits.dataMb
@@ -1156,18 +1203,18 @@ class RevPrivilegedAppEngine(
         userId: Int,
         backend: RevDaemonClient.Backend
     ): Int {
-        if (userId == 0) {
-            val pmUid = runCatching { store.env.packageManager.getApplicationInfo(pkg, 0).uid }.getOrDefault(-1)
-            if (pmUid > 0) return pmUid
-        }
+        val pmUid = if (userId == 0) {
+            runCatching { store.env.packageManager.getApplicationInfo(pkg, 0).uid }.getOrDefault(-1)
+        } else -1
+        if (userId == 0 && pmUid > 0) return pmUid
 
         val state = RevDaemonClient.queryPackageState(context, backend, pkg, userId)
         val installed = state.optBoolean("installed", false)
         val hidden = state.optBoolean("hidden", false)
         val daemonUid = state.optInt("uid", -1)
 
-        if (hidden && !installed) {
-            error("ERR_PACKAGE_HIDDEN: Package $pkg exists in a hidden/uninstalled state for user $userId. Reinstall or unhide it before restoring data.")
+        if ((userId == 0 && pmUid <= 0 && installed) || (hidden && !installed)) {
+            error("ERR_PACKAGE_HIDDEN: Package $pkg is hidden from PackageManager queries, but is visible through elevated verification. Stopping restore.")
         }
         if (!installed) {
             error("ERR_PACKAGE_NOT_INSTALLED: Package $pkg is not installed for user $userId. Install the APK first.")
@@ -1281,6 +1328,7 @@ class RevPrivilegedAppEngine(
         inPlaceDowngrade: Boolean = false,
         includeMagiskDenyList: Boolean = false,
         allowInteractiveFallback: Boolean = true,
+        isBatchRestore: Boolean = false,
         targetUserIdOverride: Int = -1,
         installMutex: Mutex? = null,
         onProgress: (percent: Int, phase: String, item: String) -> Unit
@@ -1306,6 +1354,8 @@ class RevPrivilegedAppEngine(
                 spoofInstaller = spoofInstaller,
                 includeSsaid = includeSsaid,
                 allowDowngrade = allowDowngrade,
+                inPlaceDowngrade = inPlaceDowngrade,
+                isBatchRestore = isBatchRestore,
                 targetUserIdOverride = targetUserIdOverride,
                 installMutex = installMutex,
                 onProgress = onProgress
@@ -1556,6 +1606,13 @@ class RevPrivilegedAppEngine(
                 val statusStr = io.optString("status", "SUCCESS")
                 if (statusStr.equals("FAILED", ignoreCase = true) || statusStr.equals("SKIPPED", ignoreCase = true)) continue
                 if (type !in wantedKeys || type in unavailableIds || type == "apk") continue
+                if (isBatchRestore && pkg == "com.google.android.gms" && (type == "data" || type == "data_de")) {
+                    val gmsMsg = "Skipping Play services data in batch restore."
+                    runCatching { store.indexRepository.logDiagnostic("INFO", "RESTORE", pkg, gmsMsg) }
+                    extraSummary.add(gmsMsg)
+                    partOutcomes.add(PartOutcome(type, type.uppercase(), PartOutcomeStatus.SKIPPED, errorCode = "ERR_GMS_BATCH_SKIP", errorMessage = gmsMsg))
+                    continue
+                }
                 val daemonKind = io.optString("daemon", when {
                     io.optString("snapshot_id").isNotBlank() -> "revcore-snapshot"
                     io.optString("mirror_dir").isNotBlank() -> "revcore-mirror"

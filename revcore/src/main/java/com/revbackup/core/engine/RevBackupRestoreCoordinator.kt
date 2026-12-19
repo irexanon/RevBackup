@@ -216,7 +216,7 @@ internal class RevBackupRestoreCoordinator(
                 ) {
                     runCatching { appEngine.deleteBackup(placement.replaceRef!!) }
                 }
-                if (!request.manual && cfg.autoBackupKeep > 0 && rec.runStatus == OperationRunStatus.SUCCESS) {
+                if (cfg.autoBackupKeep > 0 && rec.runStatus == OperationRunStatus.SUCCESS) {
                     val retStrat = com.revbackup.core.store.RevMultipleBackupEngine.toRetentionStrategy(
                         strategy = effectiveStrategy,
                         maxBackups = cfg.autoBackupKeep,
@@ -417,7 +417,7 @@ internal class RevBackupRestoreCoordinator(
                                 ) {
                                     runCatching { appEngine.deleteBackup(placement.replaceRef!!) }
                                 }
-                                if (!req.manual && cfg.autoBackupKeep > 0 && rec.runStatus == OperationRunStatus.SUCCESS) {
+                                if (cfg.autoBackupKeep > 0 && rec.runStatus == OperationRunStatus.SUCCESS) {
                                     val retStrat = com.revbackup.core.store.RevMultipleBackupEngine.toRetentionStrategy(
                                         strategy = effectiveStrategy,
                                         maxBackups = cfg.autoBackupKeep,
@@ -782,6 +782,7 @@ internal class RevBackupRestoreCoordinator(
                                         inPlaceDowngrade = inPlaceDowngrade || cfgForBatch.inPlaceApkDowngrades,
                                         includeMagiskDenyList = includeMagiskDenyList || cfgForBatch.includeMagiskDenyList,
                                         allowInteractiveFallback = false,
+                                        isBatchRestore = true,
                                         targetUserIdOverride = batchTargetUserId,
                                         installMutex = installMutex,
                                         onProgress = progressCb

@@ -43,14 +43,26 @@ data class SbaPartMetadata(
     val passwordHash: String = ""
 )
 
+data class SbaAppOpState(
+    val op: String,
+    val mode: String
+)
+
 data class LocalMetadata(
     val packageName: String,
     val name: String,
     val versionCode: Long,
     val versionName: String,
     val installerPackage: String = "",
+    val userId: Int = 0,
     val ssaid: String = "",
     val permissions: List<SbaPermissionState> = emptyList(),
+    val appOps: List<SbaAppOpState> = emptyList(),
+    val uidAppOps: List<SbaAppOpState> = emptyList(),
+    val batteryWhitelisted: Boolean = false,
+    val notificationAllowed: Boolean? = null,
+    val notificationPolicyXml: String = "",
+    val appEnabledState: Int = 0,
     val accessibilityComponents: List<String> = emptyList(),
     val notificationAccessComponents: List<String> = emptyList(),
     val isProtected: Boolean = false,
@@ -59,44 +71,75 @@ data class LocalMetadata(
     val dateBackupUpdated: Long = dateBackup,
     val parts: Map<String, SbaPartMetadata> = emptyMap()
 ) {
-    fun toJsonBytes(): ByteArray {
-        val obj = JSONObject().apply {
-            put("packageName", packageName)
-            put("name", name)
-            put("versionCode", versionCode)
-            put("versionName", versionName)
-            put("installerPackage", installerPackage)
-            put("ssaid", ssaid)
-            put("protected", isProtected)
-            put("note", note)
-            put("dateBackup", dateBackup)
-            put("dateBackupUpdated", dateBackupUpdated)
-            put("permissions", JSONArray().apply {
-                permissions.forEach { p ->
+    private fun buildJsonObject(includeNotifXml: Boolean): JSONObject = JSONObject().apply {
+        put("packageName", packageName)
+        put("name", name)
+        put("versionCode", versionCode)
+        put("versionName", versionName)
+        put("installerPackage", installerPackage)
+        put("userId", userId)
+        put("ssaid", ssaid)
+        put("protected", isProtected)
+        put("note", note)
+        put("dateBackup", dateBackup)
+        put("dateBackupUpdated", dateBackupUpdated)
+        put("batteryWhitelisted", batteryWhitelisted)
+        if (notificationAllowed != null) put("notificationAllowed", notificationAllowed)
+        if (includeNotifXml && notificationPolicyXml.isNotBlank()) {
+            put("notificationPolicyXml", notificationPolicyXml)
+        }
+        put("appEnabledState", appEnabledState)
+        put("permissions", JSONArray().apply {
+            permissions.forEach { p ->
+                put(JSONObject().apply {
+                    put("id", p.id)
+                    put("granted", p.granted)
+                    put("flags", p.flags)
+                })
+            }
+        })
+        if (appOps.isNotEmpty()) {
+            put("appOps", JSONArray().apply {
+                appOps.forEach { ao ->
                     put(JSONObject().apply {
-                        put("id", p.id)
-                        put("granted", p.granted)
-                        put("flags", p.flags)
-                    })
-                }
-            })
-            put("accessibilityComponents", JSONArray(accessibilityComponents))
-            put("notificationAccessComponents", JSONArray(notificationAccessComponents))
-            put("parts", JSONObject().apply {
-                parts.forEach { (code, pm) ->
-                    put(code, JSONObject().apply {
-                        put("backupDate", pm.backupDate)
-                        put("backupSize", pm.backupSize)
-                        put("sizeMirrored", pm.sizeMirrored)
-                        put("requiredMinAppVersion", pm.requiredMinAppVersion)
-                        put("isEncrypted", pm.isEncrypted)
-                        put("encryptionMethod", pm.encryptionMethod)
-                        put("passwordHash", pm.passwordHash)
+                        put("op", ao.op)
+                        put("mode", ao.mode)
                     })
                 }
             })
         }
-        val bytes = obj.toString().toByteArray(Charsets.UTF_8)
+        if (uidAppOps.isNotEmpty()) {
+            put("uidAppOps", JSONArray().apply {
+                uidAppOps.forEach { ao ->
+                    put(JSONObject().apply {
+                        put("op", ao.op)
+                        put("mode", ao.mode)
+                    })
+                }
+            })
+        }
+        put("accessibilityComponents", JSONArray(accessibilityComponents))
+        put("notificationAccessComponents", JSONArray(notificationAccessComponents))
+        put("parts", JSONObject().apply {
+            parts.forEach { (code, pm) ->
+                put(code, JSONObject().apply {
+                    put("backupDate", pm.backupDate)
+                    put("backupSize", pm.backupSize)
+                    put("sizeMirrored", pm.sizeMirrored)
+                    put("requiredMinAppVersion", pm.requiredMinAppVersion)
+                    put("isEncrypted", pm.isEncrypted)
+                    put("encryptionMethod", pm.encryptionMethod)
+                    put("passwordHash", pm.passwordHash)
+                })
+            }
+        })
+    }
+
+    fun toJsonBytes(): ByteArray {
+        var bytes = buildJsonObject(includeNotifXml = true).toString().toByteArray(Charsets.UTF_8)
+        if (bytes.size > SbaContainerFormat.MAX_LOCAL_METADATA_BYTES && notificationPolicyXml.isNotBlank()) {
+            bytes = buildJsonObject(includeNotifXml = false).toString().toByteArray(Charsets.UTF_8)
+        }
         require(bytes.size <= SbaContainerFormat.MAX_LOCAL_METADATA_BYTES) {
             "LocalMetadata exceeds 100 KiB limit (${bytes.size} bytes)"
         }
@@ -116,6 +159,15 @@ data class LocalMetadata(
                         val o = arr.optJSONObject(i) ?: continue
                         add(SbaPermissionState(o.optString("id"), o.optBoolean("granted"), o.optInt("flags")))
                     }
+                }
+            }
+            fun readAppOps(key: String): List<SbaAppOpState> = buildList {
+                val arr = obj.optJSONArray(key) ?: return@buildList
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val op = o.optString("op")
+                    val mode = o.optString("mode")
+                    if (op.isNotBlank() && mode.isNotBlank()) add(SbaAppOpState(op, mode))
                 }
             }
             val acc = buildList {
@@ -150,8 +202,15 @@ data class LocalMetadata(
                 versionCode = obj.optLong("versionCode"),
                 versionName = obj.optString("versionName"),
                 installerPackage = obj.optString("installerPackage"),
+                userId = obj.optInt("userId", 0),
                 ssaid = obj.optString("ssaid"),
                 permissions = perms,
+                appOps = readAppOps("appOps"),
+                uidAppOps = readAppOps("uidAppOps"),
+                batteryWhitelisted = obj.optBoolean("batteryWhitelisted", false),
+                notificationAllowed = if (obj.has("notificationAllowed")) obj.optBoolean("notificationAllowed") else null,
+                notificationPolicyXml = obj.optString("notificationPolicyXml", ""),
+                appEnabledState = obj.optInt("appEnabledState", 0),
                 accessibilityComponents = acc,
                 notificationAccessComponents = notif,
                 isProtected = obj.optBoolean("protected"),
@@ -351,6 +410,49 @@ object SbaLayoutManager {
         return null
     }
 
+    /**
+     * Swift Backup v5.1.1 parity: when the chosen backup directory has no APK part, locate the newest
+     * sibling backup of [packageName] across [backupRoots] that contains a valid APK (`<pkg>.app` or legacy `apk.zip`).
+     */
+    fun findFallbackApkBackupDir(
+        backupRoots: List<File>,
+        packageName: String,
+        chosenDir: File
+    ): File? {
+        if (packageName.isBlank()) return null
+        val chosenCanon = runCatching { chosenDir.canonicalPath }.getOrDefault(chosenDir.absolutePath)
+        val candidates = mutableListOf<Pair<Long, File>>()
+        val dirsToScan = buildList {
+            chosenDir.parentFile?.takeIf { it.isDirectory }?.let { add(it) }
+            for (root in backupRoots) {
+                File(root, packageName).takeIf { it.isDirectory }?.let { add(it) }
+                File(root, "apps/$packageName").takeIf { it.isDirectory }?.let { add(it) }
+            }
+        }.distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
+
+        for (pkgParent in dirsToScan) {
+            for (snap in pkgParent.listFiles().orEmpty()) {
+                if (!snap.isDirectory || snap.name.startsWith(".")) continue
+                if (File(snap, ".pending_backup").exists()) continue
+                val canon = runCatching { snap.canonicalPath }.getOrDefault(snap.absolutePath)
+                if (canon == chosenCanon) continue
+                if (isSbaBackupDir(snap) && !isLegacyBackupDir(snap)) {
+                    if (findPartFile(snap, SbaContainerFormat.PART_APP, packageName) != null) {
+                        val ts = runCatching { readMetadata(snap).dateBackupUpdated }.getOrDefault(snap.lastModified())
+                        candidates.add(ts to snap)
+                    }
+                } else if (isLegacyBackupDir(snap)) {
+                    val hasLegacyApk = File(snap, "apk.zip").isFile ||
+                        snap.listFiles()?.any { f -> f.isFile && (f.name == "apk.zip" || f.name.startsWith("apk.zip.")) } == true
+                    if (hasLegacyApk) {
+                        candidates.add(snap.lastModified() to snap)
+                    }
+                }
+            }
+        }
+        return candidates.maxByOrNull { it.first }?.second
+    }
+
     fun isLegacyBackupDir(backupDir: File): Boolean =
         backupDir.isDirectory && File(backupDir, "manifest.json").isFile
 
@@ -443,7 +545,7 @@ object SbaLayoutManager {
             verified = true,
             sizeBytes = totalSize,
             dest = "local",
-            userId = 0,
+            userId = metadata.userId,
             runStatus = RunStatus.SUCCESS,
             parts = parts,
             note = metadata.note,

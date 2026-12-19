@@ -253,17 +253,20 @@ class RevAppBackupEngine(
 
                 val apkBytes = if (wantsApk) sourceFiles.sumOf { it.second.length() } else 0L
                 val cfg = store.readConfig()
-                val ampleFreeSpace = !request.dryRun && (
-                    cfg.skipSpaceChecks || !cfg.spacePreflight ||
-                        runCatching { StatFs(backupsRoot.absolutePath).availableBytes >= 4L * 1024L * 1024L * 1024L }.getOrDefault(false)
-                    )
-                val totalBytes = if (ampleFreeSpace) {
-                    apkBytes
-                } else {
-                    apkBytes + readableExtras.values.sumOf { calculateDirectorySize(it) }
+                val extraPartSizes = linkedMapOf<BackupItemType, Long>()
+                for ((etype, edir) in readableExtras) {
+                    extraPartSizes[etype] = calculateDirectorySize(edir)
                 }
-                if (!request.dryRun && apkBytes > 0L) {
-                    store.checkFreeSpaceBytes(apkBytes).getOrThrow()
+                val totalBytes = apkBytes + extraPartSizes.values.sum()
+                if (!request.dryRun) {
+                    if (apkBytes > 0L) {
+                        checkTargetFreeSpace(backupsRoot, apkBytes, cfg).getOrThrow()
+                    }
+                    for ((_, pBytes) in extraPartSizes) {
+                        if (pBytes > 0L) {
+                            checkTargetFreeSpace(backupsRoot, pBytes, cfg).getOrThrow()
+                        }
+                    }
                 }
 
                 val backedItems = buildList {
@@ -463,8 +466,8 @@ class RevAppBackupEngine(
             val excludeCache = !(request.backupCacheOverride ?: cfg.includeCache)
             readableExtras.entries.forEachIndexed { idx, (itemType, srcDir) ->
                 val partStart = System.currentTimeMillis()
-                val estPartBytes = if (ampleFreeSpace) 0L else calculateDirectorySize(srcDir)
-                val spaceCheck = if (estPartBytes > 0L) store.checkFreeSpaceBytes(estPartBytes) else Result.success(0L)
+                val estPartBytes = extraPartSizes[itemType] ?: calculateDirectorySize(srcDir)
+                val spaceCheck = checkTargetFreeSpace(backupsRoot, estPartBytes, cfg)
                 if (spaceCheck.isFailure) {
                     partsList.add(
                         UnifiedBackupPart(
@@ -773,6 +776,8 @@ class RevAppBackupEngine(
                     silentBackend = silentBackend,
                     installerPackage = installerPackage,
                     allowDowngrade = allowDowngrade,
+                    inPlaceDowngrade = inPlaceDowngrade,
+                    hasDependentParts = hasDependentParts,
                     targetUserId = if (targetUserIdOverride >= 0) targetUserIdOverride else 0,
                     installMutex = installMutex,
                     onProgress = onProgress
@@ -935,7 +940,41 @@ class RevAppBackupEngine(
                         val apkPart = unifiedMf.parts.firstOrNull { it.partId == "apk" }
                         val archiveName = apkPart?.archiveFile?.ifBlank { null }
                             ?: rawManifest.optString("archive_file", "apk.zip")
-                        val archiveFile = File(dir, archiveName)
+                        var archiveFile = File(dir, archiveName)
+                        if (!archiveFile.exists()) {
+                            val fallbackDir = SbaLayoutManager.findFallbackApkBackupDir(store.allBackupRoots(), pkg, dir)
+                            if (fallbackDir != null) {
+                                if (SbaLayoutManager.isSbaBackupDir(fallbackDir) && !SbaLayoutManager.isLegacyBackupDir(fallbackDir)) {
+                                    val fbMsg = "No APK in backup ${dir.name}. Installing APK from backup ${fallbackDir.name}"
+                                    runCatching { store.indexRepository.logDiagnostic("INFO", "RESTORE", pkg, fbMsg) }
+                                    val sbaFb = SbaLiveEngine.restoreAppLocalSba(
+                                        store = store,
+                                        dir = fallbackDir,
+                                        passphrase = passphrase,
+                                        selectedItems = setOf(BackupItemType.APK),
+                                        installer = installer,
+                                        silentBackend = silentBackend,
+                                        installerPackage = installerPackage,
+                                        allowDowngrade = allowDowngrade,
+                                        inPlaceDowngrade = inPlaceDowngrade,
+                                        hasDependentParts = effectiveHasDependentParts,
+                                        targetUserId = effectiveUserId,
+                                        installMutex = installMutex,
+                                        onProgress = onProgress
+                                    ).getOrThrow()
+                                    val fbApkPart = sbaFb.partResults.firstOrNull { it.partId == "apk" }
+                                    if (fbApkPart?.status == PartOutcomeStatus.FAILED) {
+                                        error(fbApkPart.errorMessage.ifBlank { sbaFb.summary })
+                                    }
+                                    return@runCatching "$fbMsg (${sbaFb.summary})" to (fbApkPart?.bytesProcessed ?: 0L)
+                                } else if (File(fallbackDir, "apk.zip").isFile) {
+                                    val fbMsg = "No APK in backup ${dir.name}. Installing APK from backup ${fallbackDir.name}"
+                                    runCatching { store.indexRepository.logDiagnostic("INFO", "RESTORE", pkg, fbMsg) }
+                                    summaryParts.add(fbMsg)
+                                    archiveFile = File(fallbackDir, "apk.zip")
+                                }
+                            }
+                        }
                         if (!archiveFile.exists()) error("ERR_MISSING_ARCHIVE: $archiveName not found")
 
                         val apkSizeEst = (apkPart?.sizeBytes?.takeIf { it > 0L } ?: archiveFile.length()).coerceAtLeast(1L)
@@ -1130,7 +1169,8 @@ class RevAppBackupEngine(
                         var downgradeInstallMsg: String? = null
                         if (isDowngrade && silentBackend != null && extractedApks.isNotEmpty()) {
                             val userId = effectiveUserId
-                            if (inPlaceDowngrade || silentBackend != RevDaemonClient.Backend.ROOT) {
+                            val isDaemonRoot = RevDaemonClient.isDaemonRootUid(context, silentBackend)
+                            if (inPlaceDowngrade || !isDaemonRoot) {
                                 onProgress(72, "downgrading-inplace", pkg)
                                 val dRes = RevDaemonClient.installApks(
                                     context = context,
@@ -1179,25 +1219,22 @@ class RevAppBackupEngine(
                                     runCatching { safetyDir.deleteRecursively() }
                                     error("ERR_DOWNGRADE_NO_SAFETY_APK: Refusing clean downgrade for $pkg because a restorable copy of the installed APK(s) could not be saved.")
                                 }
-                                // Snapshot private data tarball via RevCore daemon when reasonably sized before pm uninstall -k
+                                // Snapshot private CE data tarball via RevCore daemon before pm uninstall -k (no artificial 64 MiB cap)
                                 val ceDataPath = "/data/user/$userId/$pkg"
                                 val safetyDataTar = File(safetyDir, "pre_downgrade_data.tar.zst")
-                                val (freeBeforeSnap, _) = getStorageStats(safetyDir)
-                                if (freeBeforeSnap > 128L * 1024L * 1024L) {
-                                    val ceSize = RevDaemonClient.measurePathBytes(context, silentBackend, ceDataPath)
-                                    if (ceSize in 1L..(64L * 1024L * 1024L)) {
-                                        runCatching {
-                                            RevDaemonClient.backupAppDataTree(
-                                                context = context,
-                                                backend = silentBackend,
-                                                packageName = pkg,
-                                                sourceDataDir = ceDataPath,
-                                                sourceDeDataDir = "",
-                                                outArchivePath = safetyDataTar.absolutePath,
-                                                excludeCache = true,
-                                                codecSpec = "zstd:1"
-                                            )
-                                        }
+                                val ceSize = RevDaemonClient.measurePathBytes(context, silentBackend, ceDataPath)
+                                if (ceSize > 0L && checkTargetFreeSpace(safetyDir, ceSize, cfg).isSuccess) {
+                                    runCatching {
+                                        RevDaemonClient.backupAppDataTree(
+                                            context = context,
+                                            backend = silentBackend,
+                                            packageName = pkg,
+                                            sourceDataDir = ceDataPath,
+                                            sourceDeDataDir = "",
+                                            outArchivePath = safetyDataTar.absolutePath,
+                                            excludeCache = true,
+                                            codecSpec = "zstd:1"
+                                        )
                                     }
                                 }
                                 File(safetyDir, "meta.txt").writeText("pkg=$pkg\nuser=$userId\nfrom_vc=$installedVc\nto_vc=$backupVc\nts=${store.nowIso()}\n")

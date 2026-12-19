@@ -36,6 +36,7 @@ object RevDaemonClient {
     private val bindMutex = Mutex()
     @Volatile private var activeBackend: Backend? = null
     @Volatile private var cachedDaemon: IRevDaemon? = null
+    @Volatile private var cachedDaemonUid: Int = -1
     @Volatile private var lastBindErrorCode: String = "ERR_DAEMON_UNAVAILABLE"
     @Volatile private var lastBindErrorMessage: String = "Daemon unavailable"
     private var activeRootConn: ServiceConnection? = null
@@ -277,7 +278,22 @@ object RevDaemonClient {
 
     suspend fun ping(context: Context, backend: Backend): JSONObject? = withContext(Dispatchers.IO) {
         val res = callDaemonJson(context, backend) { it.ping() }
-        if (res.optBoolean("ok", false)) res else null
+        if (res.optBoolean("ok", false)) {
+            val uid = res.optInt("uid", -1)
+            if (uid >= 0) cachedDaemonUid = uid
+            res
+        } else {
+            null
+        }
+    }
+
+    suspend fun isDaemonRootUid(context: Context, backend: Backend): Boolean = withContext(Dispatchers.IO) {
+        if (backend == Backend.ROOT) return@withContext true
+        if (cachedDaemonUid >= 0 && isBoundAndAlive(backend)) {
+            return@withContext cachedDaemonUid == 0
+        }
+        val uid = ping(context, backend)?.optInt("uid", -1) ?: -1
+        uid == 0
     }
 
     suspend fun forceStop(
@@ -884,6 +900,7 @@ object RevDaemonClient {
             }
         }
         cachedDaemon = null
+        cachedDaemonUid = -1
         activeBackend = null
     }
 }
